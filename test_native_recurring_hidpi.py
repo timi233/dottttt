@@ -9,6 +9,7 @@ import unittest
 
 CASES = (
     "test_native_recurring_readability.RecurringReadability.test_exact_selected_plan_and_buttons_across_three_native_widths",
+    "test_native_recurring_readability.RecurringReadability.test_maximum_title_full_text_and_native_targets",
     "test_native_recurring_status_uncertain.NativeRecurringStatusUncertain.test_real_stop_commit_lost_reply_only_target_is_uncertain",
 )
 

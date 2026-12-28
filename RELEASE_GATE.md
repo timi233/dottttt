@@ -4,14 +4,13 @@
 
 ## 当前候选：能否交付
 
-**不能正式交付。** 最近一次已核实的托管证据只属于 [R107 的 `910c5e4`](https://github.com/timi233/dottttt/commit/910c5e45535ceb472615b285934a2a6c1900e619)；不把某个子任务通过算作整个平台通过。换提交或安装包后，必须重新标明证据适用范围。
+**不能正式交付。** 以下是 [R108 的 `3a3b1da`](https://github.com/timi233/dottttt/commit/3a3b1da39ca92c079ce320e1dd702dc8eb107e70) 的托管最终结果，不能外推到其他提交或正式安装包。单一步骤通过不等于整个平台通过。
 
-- **Windows：安装通过，整个工作流未通过。** [已安装应用](https://github.com/timi233/dottttt/actions/runs/52315162569/job/161795424055)及 Edge 手机页面组 34/34、键盘 32/32 通过。[源码回归](https://github.com/timi233/dottttt/actions/runs/52315162569/job/161795423534)共 2863 项，1055 项按环境跳过，1 项工作台测试夹具初始化错误；旧首写候选仍因源码变化拒绝运行。不改校验基线来取得绿灯。
-- **Ubuntu、Arch：实际开发包安装与重放通过，原生专项未全过。** [Ubuntu amd64](https://github.com/timi233/dottttt/actions/runs/52315162573/job/161795423617) 和 [Arch x86_64](https://github.com/timi233/dottttt/actions/runs/52315162573/job/161795423980)各 181/183 项，均有实际界面布局失败。[Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52315162555/job/161795423648) 2701 项、335 跳过、8 失败与 1 错误；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/52315162555/job/161795422879) 2701 项、397 跳过、10 失败与 1 错误。不是面向用户发行的安装包。
-- **macOS：普通冻结应用已实际运行，归档验收未通过。** [冻结应用](https://github.com/timi233/dottttt/actions/runs/52315162496/job/161795423373) 原生 Aqua Tk 穿越三个独立进程，包内容摘要 `173058fb8774e8580239266e1b49a5b1bce226d872c5b9b56de096f628b674ac` 不变；独立源码持有句柄读写 4/4，真实目录选择测试仍拒绝（rc=22，posted=0）。[源码](https://github.com/timi233/dottttt/actions/runs/52315162555/job/161795423479) 被取消，无本提交完整源码证据。不能把开发包当作签名发行。
+- **Windows：开发安装完成，Edge 历史回执仍有一处失败。** [安装作业](https://github.com/timi233/dottttt/actions/runs/52322881877/job/161821820831) 的手机页面 34/34、键盘 32/32 通过；历史回执组 1/2，预期的「不要重复发送」未在 5 秒内出现，提示区为空。作业 28 步成功、1 步失败、1 个清理步骤跳过。[普通源码](https://github.com/timi233/dottttt/actions/runs/52322881877/job/161821820232) 2864 项、1056 条件跳过、0 失败；随后旧首写候选因源码已变拒绝运行。两项都不证明 Windows 11 普通用户首写安全。
+- **Ubuntu、Arch：实际开发包安装与重放通过，源码布局仍失败。** [Ubuntu amd64](https://github.com/timi233/dottttt/actions/runs/52322881947/job/161821827243) 和 [Arch x86_64](https://github.com/timi233/dottttt/actions/runs/52322881947/job/161821826755) 均在第二个独立容器安装并重放成功；随后严格源码专项各 183/184。144 DPI 周期提醒停止回执不确定时，控件底边分别为 592、596，超出 560 像素边界。另行运行的[Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52322882005/job/161821820743) 与 [Arch 源码](https://github.com/timi233/dottttt/actions/runs/52322882005/job/161821820516) 各 2702 项，分别跳过 336、398；两者都在 2 倍缩放、Clam 主题下的 800×600 和 700×500 两个窗口尺寸未能完整显示 Word 结果保存按钮。
+- **macOS：普通源码与已安装开发应用通过，真实目录选择未通过。** [源码](https://github.com/timi233/dottttt/actions/runs/52322882005/job/161821820042) 2849 项、680 条件跳过、0 失败，后续专项也通过。[冻结 Apple silicon 应用](https://github.com/timi233/dottttt/actions/runs/52322882063/job/161821820082) 普通安装运行后整包内容 SHA-256 仍为 `b2ac4782945a395b77911b75a429bc6d7d050603ad16ee5127d6a591833ee0f4`；独立源码已持句柄读写 4/4。真实 Aqua 目录选择器仍无可验证的操作回执（rc=22，posted=0），不开放原生归档，也不等于已签名发行。
 
-
-R108 修复 R107 的高 DPI 回归：单行紧凑顶栏保留文字和键盘菜单，不挤占会话；首次启动的真实 144 DPI 夹具改为独立子进程，实测父显示器缩放及尺寸不变。周期提醒按钮按真实请求宽度排布，Word 保存按钮在紧凑 X11 窗口保留完整文字及高度。旧工作台夹具补齐真实构造器已有的 Excel 可用性字段。合并候选的私有非 root CJK Tk 定向 11/11，新增 144 DPI 周期提醒与扩展 Word 尺寸回归 2/2（周期测试独立子进程内两项原断言均通过）。这些是本地定向结果；整套托管 CI 与真实目标机仍是独立门槛。
+R109 独立见证在私有真实 Tk、HTTP 与 SQLite 中用已有系统字体精确复现 R108 的 Arch 高 DPI 像素截断。调整周期规则表单与列表的空间分配，保留真实可点命中，最长 160 字提醒全文可滚动；Word 选择和证据按实际像素并排，状态仍可完整读取。合并候选在系统字体与普通 DejaVu+CJK 两种配置各 2/2（含实际 144 DPI 和原件另存、取消、会话切换），另有直接相关的原生回归 5/5。Windows Edge 原失败同提交在独立 WebKit 未复现；仅增加固定标签、脱敏的失败时诊断，不改产品发送、不重试、不放宽 5 秒门槛。新托管结果仍待验证，不等同于这三个门槛已通过。
 
 | 待放行项 | 执行前必须具备 | 验收人员从实际入口应看到什么 |
 | --- | --- | --- |

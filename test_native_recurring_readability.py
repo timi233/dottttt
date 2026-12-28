@@ -27,10 +27,16 @@ LONG_ZONE = "America/Argentina/Buenos_Aires"
                      "requires a native Unix display and the ordinary local service")
 class RecurringReadability(unittest.TestCase):
     def test_exact_selected_plan_and_buttons_across_three_native_widths(self):
+        self.check_titles(TITLE)
+
+    def test_maximum_title_full_text_and_native_targets(self):
+        self.check_titles("首" + "合" * 158 + "尾", long=True)
+
+    def check_titles(self, title, *, long=False):
         db = Path(self.enterContext(TemporaryDirectory())).resolve() / "readability.sqlite"
         with closing(AssistantStore(db)) as store:
             epoch = store.recurring_rules()["epoch"]
-            common = dict(op="create", epoch=epoch, text=TITLE)
+            common = dict(op="create", epoch=epoch, text=title)
             store.recurring_change(dict(common, id=FIRST, zone="UTC+05:45", minute="08:30", weekday=None),
                                    at="2026-01-02T00:00:00+00:00")
             self.assertEqual(len(store.tick("2026-01-02T02:45:00+00:00")), 1)
@@ -89,7 +95,39 @@ class RecurringReadability(unittest.TestCase):
                     v.window.update_idletasks()
                     labels = [w for w in descend(v.window) if w.winfo_class() == "TLabel" and w.winfo_ismapped()]
                     rendered = "\n".join(str(w.cget("text")) for w in labels)
-                    for token in (TITLE, "计划时刻", "最近触发日", *expected):
+                    if long:
+                        reader = v.detail_reader
+                        self.assertTrue(reader.winfo_viewable())
+                        self.assertTrue(reader.instate(["readonly"]))
+                        self.assertEqual(reader.get(), title)
+                        self.assertIn("提醒全文", rendered)
+                        scroll, = [control for control in reader.master.winfo_children()
+                                   if control.winfo_class() == "TScrollbar"]
+                        for position in (1.0, 0.0):
+                            reader.tk.call(scroll.cget("command"), "moveto", position)
+                            v.window.update_idletasks()
+                            left, right = reader.xview()
+                            self.assertTrue(0 < left < right == 1 if position else 0 == left < right < 1)
+                        # The real table (not its heading or an overlay) and
+                        # the controls must still be reachable beside the text.
+                        v.list.see(rule)
+                        v.window.update_idletasks()
+                        bounds = v.list.bbox(rule, "state")
+                        self.assertTrue(bounds)
+                        x, y, w, h = bounds
+                        x, y = x+w//2, y+h//2
+                        self.assertEqual(v.list.identify_row(y), rule)
+                        self.assertEqual(v.list.identify_region(x, y), "cell")
+                        self.assertIs(v.window.winfo_containing(v.list.winfo_rootx()+x,
+                                                                v.list.winfo_rooty()+y), v.list)
+                        for control in (*v.buttons.values(), v.refresh_button, v.forget_button,
+                                        v.create_button, reader, scroll):
+                            self.assertIs(v.window.winfo_containing(
+                                control.winfo_rootx()+control.winfo_width()//2,
+                                control.winfo_rooty()+control.winfo_height()//2), control)
+                    else:
+                        self.assertIn(title, rendered)
+                    for token in ("计划时刻", "最近触发日", *expected):
                         self.assertIn(token, rendered, f"{width}px {rule[0]} selected")
                     for token in absent:
                         self.assertNotIn(token, rendered)

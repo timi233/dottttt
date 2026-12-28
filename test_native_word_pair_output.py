@@ -374,6 +374,7 @@ class NativePairedWord(TestCase):
                     from tkinter import ttk
                     fonts = [font.nametofont(name, root=root) for name in ("TkDefaultFont", "TkFixedFont")]
                     sizes = [face.cget("size") for face in fonts]
+                    families = [face.cget("family") for face in fonts]
                     style = ttk.Style(root)
                     theme = style.theme_use()
                     scaling = float(root.tk.call("tk", "scaling"))
@@ -389,11 +390,43 @@ class NativePairedWord(TestCase):
                                 style.theme_use(variant)
                                 with self.subTest(font_pt=14, theme=variant, scaling=scale):
                                     check_sizes()
+                        # A CJK family may request substantially taller native
+                        # text rows than a Latin primary with CJK fallback at
+                        # the same point size. No download or substitute fonts.
+                        installed = set(font.families(root))
+                        root.tk.call("tk", "scaling", 2.0)
+                        style.theme_use("clam")
+                        for family in ("DejaVu Sans", "Noto Sans CJK SC", "Noto Serif CJK SC"):
+                            if family in installed:
+                                with self.subTest(family=family, theme="clam", scaling=2.0):
+                                    for face in fonts:
+                                        face.configure(family=family, size=14)
+                                    check_sizes()
+                                    if family == "Noto Sans CJK SC":
+                                        # A long real heading/status cannot claim another
+                                        # row at the expense of either document action.
+                                        old_title, old_status = app.chat_title.get(), app.status.get()
+                                        try:
+                                            app.chat_title.set("合成长会话标题" * 3)
+                                            app.status.set("正在核对本地任务中的三份证据附件")
+                                            root.geometry("700x500")
+                                            root.update()
+                                            for widget in controls:
+                                                fully_visible(widget)
+                                            reader, = (w for w in app.attachment_history_button.master.winfo_children()
+                                                       if w.winfo_class() == "TEntry" and w.winfo_viewable())
+                                            fully_visible(reader)
+                                            self.assertEqual(str(reader["state"]), "readonly")
+                                            self.assertEqual(reader.get(), app.status.get())
+                                            self.assertIs(root.focus_get(), app.compose)
+                                        finally:
+                                            app.status.set(old_status)
+                                            app.chat_title.set(old_title)
                     finally:
                         style.theme_use(theme)
                         root.tk.call("tk", "scaling", scaling)
-                        for face, size in zip(fonts, sizes):
-                            face.configure(size=size)
+                        for face, size, family in zip(fonts, sizes, families):
+                            face.configure(size=size, family=family)
                         root.update()
 
                     # A tall native toolbar simulates an accessibility theme

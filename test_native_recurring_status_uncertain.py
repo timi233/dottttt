@@ -71,6 +71,23 @@ class NativeRecurringStatusUncertain(unittest.TestCase):
                 self.assertGreaterEqual(w.winfo_width(),w.winfo_reqwidth())
                 self.assertGreaterEqual(w.winfo_height(),w.winfo_reqheight())
 
+            # A mathematically on-screen rectangle is not sufficient if a later
+            # grid sibling covers it, or if only the table heading is visible.
+            for w in (v.text,v.day,v.minute,v.zone,v.create_button,*v.buttons.values(),
+                      v.refresh_button,v.forget_button):
+                for part in (0.25, 0.5, 0.75):
+                    x=w.winfo_rootx()+int(w.winfo_width()*part)
+                    y=w.winfo_rooty()+int(w.winfo_height()*part)
+                    self.assertIs(v.window.winfo_containing(x,y),w)
+            ident,=v.list.selection()
+            bounds=v.list.bbox(ident,"state")
+            self.assertTrue(bounds,"Selected rule must be reachable, not hidden under its heading")
+            x,y,width,height=bounds
+            x,y=x+width//2,y+height//2
+            self.assertEqual(v.list.identify_region(x,y),"cell")
+            self.assertEqual(v.list.identify_row(y),ident)
+            self.assertIs(v.window.winfo_containing(v.list.winfo_rootx()+x,v.list.winfo_rooty()+y),v.list)
+
         def drive(app):
             if not app.snapshot or "snapshot" in app.active:return False
             if not stages:

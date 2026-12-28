@@ -1653,42 +1653,47 @@ class _NativeRecurringRules:
                    f"{min(560, max(320, w.winfo_screenheight() - 80))}")
         w.transient(owner.root)
         w.protocol("WM_DELETE_WINDOW", w.withdraw)
-        outer = ttk.Frame(w, padding=12)
+        outer = ttk.Frame(w, padding=(6, 4))
         outer.pack(fill="both", expand=True)
-        outer.columnconfigure(1, weight=1)
-        outer.rowconfigure(6, weight=1)
-        intro = ttk.Label(outer, text="规则状态为上次读取。只在本机服务运行时提醒；重启须手动启用，不补发停用期间的提醒。",
-                         wraplength=510, justify="left")
-        intro.grid(row=0, columnspan=3, sticky="w", pady=(0, 7))
-        ttk.Label(outer, text="提醒内容").grid(row=1, column=0, sticky="w")
-        self.text = ttk.Entry(outer)
-        self.text.grid(row=1, column=1, columnspan=2, sticky="ew")
-        ttk.Label(outer, text="重复").grid(row=2, column=0, sticky="w")
-        self.day = ttk.Combobox(outer, values=self.days, state="readonly", width=8)
+        outer.columnconfigure(0, weight=1)
+        # Only the list absorbs free or missing height; even a lost receipt
+        # must leave a real native heading and a selectable rule underneath.
+        outer.rowconfigure(2, weight=1)
+        intro = ttk.Label(outer, text="仅本机服务运行时提醒；重启须手动启用，不补发。",
+                          wraplength=510, justify="left")
+        intro.grid(row=0, sticky="w")
+        form = ttk.Frame(outer)
+        form.grid(row=1, sticky="ew")
+        form.columnconfigure(1, weight=1)
+        ttk.Label(form, text="提醒内容").grid(row=0, column=0, sticky="w")
+        self.text = ttk.Entry(form)
+        self.text.grid(row=0, column=1, columnspan=3, sticky="ew")
+        ttk.Label(form, text="重复").grid(row=1, column=0, sticky="w")
+        self.day = ttk.Combobox(form, values=self.days, state="readonly", width=6)
         self.day.current(0)
-        self.day.grid(row=2, column=1, sticky="w")
-        ttk.Label(outer, text="时间（24 小时）").grid(row=3, column=0, sticky="w")
-        self.minute = ttk.Entry(outer, width=8)
+        self.day.grid(row=1, column=1, sticky="w")
+        ttk.Label(form, text="时间(24h)").grid(row=1, column=2, sticky="e")
+        self.minute = ttk.Entry(form, width=5)
         self.minute.insert(0, "09:00")
-        self.minute.grid(row=3, column=1, sticky="w")
-        ttk.Label(outer, text="时区").grid(row=4, column=0, sticky="w")
-        self.zone = ttk.Combobox(outer, values=("UTC", "Asia/Shanghai", "UTC+08:00"), width=22)
+        self.minute.grid(row=1, column=3, sticky="e")
+        ttk.Label(form, text="时区").grid(row=2, column=0, sticky="w")
+        self.zone = ttk.Combobox(form, values=("UTC", "Asia/Shanghai", "UTC+08:00"), width=8)
         self.zone.set("UTC")
-        self.zone.grid(row=4, column=1, columnspan=2, sticky="ew")
-        self.create_button = ttk.Button(outer, text="创建并启用", command=self.create)
-        self.create_button.grid(row=2, column=2, sticky="e")
-        ttk.Separator(outer).grid(row=5, columnspan=3, sticky="ew", pady=9)
+        self.zone.grid(row=2, column=1, sticky="ew")
+        self.create_button = ttk.Button(form, text="创建并启用", command=self.create, width=0)
+        self.create_button.grid(row=2, column=2, columnspan=2, sticky="e")
         list_frame = ttk.Frame(outer)
-        list_frame.grid(row=6, columnspan=3, sticky="nsew")
+        list_frame.grid(row=2, sticky="nsew")
         self.list = ttk.Treeview(list_frame, show="headings", selectmode="browse",
-                                 columns=("state", "when", "text"), height=6)
+                                 columns=("state", "when", "text"), height=1)
         # The table is for choosing a rule; its second column is a compact wall
         # time, not a clipped time zone. Exact zone and history are in the
         # wrapping selection detail. Size the clock column in this Tk's font.
         from tkinter import font
         table_font = font.Font(root=w, font=ttk.Style(w).lookup("Treeview", "font") or "TkDefaultFont")
+        outer.rowconfigure(2, minsize=self.list.winfo_reqheight())
         clock_width = max(table_font.measure(day + " 88:88") for day in self.days) + 18
-        for name, title, width in (("state", "状态", 55), ("when", "计划时刻", clock_width), ("text", "提醒内容", 230)):
+        for name, title, width in (("state", "状态", max(55, table_font.measure("待核对") + 8)), ("when", "计划时刻", clock_width), ("text", "提醒内容", 230)):
             self.list.heading(name, text=title)
             self.list.column(name, width=width, minwidth=45 if name == "text" else width, stretch=name == "text")
         scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.list.yview)
@@ -1696,18 +1701,44 @@ class _NativeRecurringRules:
         self.list.pack(fill="both", expand=True)
         self.list.configure(yscrollcommand=scroll.set)
         self.detail = ttk.Label(outer, wraplength=510, justify="left")
-        self.detail.grid(row=7, columnspan=3, sticky="w", pady=(5, 1))
+        self.detail.grid(row=3, sticky="ew", pady=(1, 0))
+        # A valid rule may be 160 CJK characters. Keep the native reader at
+        # one text row rather than letting it push the plan/actions offscreen.
+        # The long form is read-only/copyable, reachable by tab, Home/End and
+        # an actual scrollbar. It shows the stored text, not an ellipsis.
+        detail_font = font.Font(root=w, font=ttk.Style(w).lookup("TLabel", "font") or "TkDefaultFont")
+        reader = ttk.Frame(outer)
+        reader.columnconfigure(1, weight=1)
+        ttk.Label(reader, text="提醒全文").grid(row=0, column=0, sticky="w")
+        full_text = tk.StringVar(master=w)
+        self.detail_reader = ttk.Entry(reader, textvariable=full_text, state="readonly", width=1)
+        self.detail_reader.grid(row=0, column=1, sticky="ew")
+        scroll_text = ttk.Scrollbar(reader, orient="horizontal", command=self.detail_reader.xview)
+        scroll_text.grid(row=1, column=1, sticky="ew")
+        self.detail_reader.configure(xscrollcommand=scroll_text.set)
+        def show_detail():
+            text = self.detail.cget("text")
+            if detail_font.measure(text) + 4 > max(1, outer.winfo_width() - 12):
+                if full_text.get() != text:
+                    full_text.set(text)
+                    self.detail_reader.xview_moveto(0)
+                self.detail.grid_remove()
+                reader.grid(row=3, sticky="ew", pady=(1, 0))
+            else:
+                reader.grid_remove()
+                self.detail.grid()
+        self._fit_detail = show_detail
         self.plan = ttk.Label(outer, wraplength=510, justify="left")
-        self.plan.grid(row=8, columnspan=3, sticky="w")
+        self.plan.grid(row=4, sticky="ew")
         bar = ttk.Frame(outer)
-        bar.grid(row=9, columnspan=3, sticky="ew", pady=3)
+        bar.grid(row=5, sticky="ew", pady=1)
         self.buttons = {}
         for op, name in (("start", "启用"), ("stop", "停用"), ("delete", "删除…")):
             self.buttons[op] = ttk.Button(bar, text=name, command=lambda action=op: self.change(action))
         self.refresh_button = ttk.Button(bar, text="刷新 / 核对", command=self.refresh)
         self.forget_button = ttk.Button(bar, text="结束核对…", command=self.forget)
         self.notice = ttk.Label(outer, wraplength=510, justify="left")
-        self.notice.grid(row=10, columnspan=3, sticky="w", pady=(4, 0))
+        self.notice.grid(row=6, sticky="ew")
 
         controls = (*self.buttons.values(), self.refresh_button, self.forget_button)
         for index, button in enumerate(controls):
@@ -1732,6 +1763,7 @@ class _NativeRecurringRules:
                 button.grid_configure(row=row, column=col, pady=(0, 2))
             for label in (intro, self.detail, self.plan, self.notice):
                 label.configure(wraplength=max(1, min(510, available - 4)))
+            self._fit_detail()
         bar.bind("<Configure>", fit_controls)
         self.rows, self.epoch, self.pending, self.busy = {}, None, None, False
         # All input edits, including paste/space, combobox changes, and
@@ -1770,15 +1802,16 @@ class _NativeRecurringRules:
                 self.list.set(ident, "state", status)
         row = self.selected()
         self.detail.configure(text=row["text"] if row else "选择一条规则后可查看完整内容。")
+        self._fit_detail()
         if row:
             day = self.days[0 if row["weekday"] is None else row["weekday"] + 1]
             zone = row["zone"]
             fixed = zone == "UTC" or re.fullmatch(r"UTC[+-][0-9]{2}:[0-9]{2}", zone) is not None
             self.plan.configure(text="\n".join((
-                f"计划时刻（规则时区）：{day} {row['minute']}",
-                f"{zone} · " + ("固定偏移，不随夏令时变化" if fixed else "地区时区，按当地时区规则变化"),
+                f"计划时刻：{day} {row['minute']}",
+                f"{zone} · " + ("固定偏移" if fixed else "地区时区"),
                 "最近触发日（规则时区）：" + (row["last_day"] or "尚无记录"),
-                ("状态待核对 · 下次实际触发时刻未核对" if row["id"] == uncertain else
+                ("状态待核对；下次实际触发时刻未核对" if row["id"] == uncertain else
                  "上次读取：已启用 · 下次实际触发时刻未核对" if row["active"] else
                  "上次读取：未启用时不会触发。"),
             )))
@@ -1928,7 +1961,7 @@ class _NativeRecurringRules:
 
     def uncertain(self, reason):
         self.busy = False
-        self.notice.configure(text=f"{str(reason)[:160]} 操作结果未确认，请刷新核对。不会重发。")
+        self.notice.configure(text=f"{str(reason)[:160]} · 未确认，刷新核对，不重发。")
         self.sync()
 
     def forget(self):
@@ -2235,6 +2268,8 @@ class AssistantWindow:
             conv, text="本机服务已变化，旧首发无法核对，可能已保存。", wraplength=300)
 
         compact = False
+        paired_word_preview = False
+        heading_status = None
         layout_pending = False
         last_sash_budget = None
 
@@ -2242,7 +2277,7 @@ class AssistantWindow:
             return int(root.tk.call("font", "metrics", widget["font"], "-linespace"))
 
         def fit_chat():
-            nonlocal compact, layout_pending, last_sash_budget
+            nonlocal compact, paired_word_preview, heading_status, layout_pending, last_sash_budget
             layout_pending = False
             word_open = bool(self.attachment_word_actions.winfo_manager())
             table_open = bool(self.attachment_table_actions.winfo_manager())
@@ -2278,6 +2313,13 @@ class AssistantWindow:
                 extra_wide += 3 + 2 * linespace(self.attachment_card) + (2 if word_open else 0)
             toolbar_height = self.attachment_bar.winfo_reqheight()
             full_needed = conv.winfo_reqheight() + (toolbar_height - 1 if self._attachment_results_only else 0)
+            picker, preview = self.attachment_picker_bar, self.attachment_card.frame
+            if paired_word_preview and word_open:
+                # The natural vertical height is the decision baseline whether
+                # the selector and the preview currently share a row or not.
+                full_needed += min(picker.winfo_reqheight(), preview.winfo_reqheight())
+            if heading_status is not None:
+                full_needed += status_label.winfo_reqheight() + (2 if tight_chrome else 7)
             short_needed = full_needed if compact else full_needed - extra_wide
             short = conv.winfo_height() < short_needed + extra_wide
 
@@ -2302,6 +2344,49 @@ class AssistantWindow:
                     self.attachment_bar.pack(fill="x")
             elif result_view:
                 self._label_attachment_history()
+            tray_width = self.attachment_tray.winfo_width()
+            reader_width = tray_width - picker.winfo_reqwidth() - 8
+            beside = bool(root.tk.call("tk", "windowingsystem") == "x11"
+                          and word_open and result_view and picker.winfo_manager()
+                          and reader_width >= max(preview.winfo_reqwidth(), tray_width // 3))
+            if beside != paired_word_preview:
+                paired_word_preview = beside
+                if beside:
+                    # Keep the same picker, evidence reader and actions; GTK/Tk
+                    # fonts can make stacking all three taller than the viewport.
+                    # Pack the two original save actions across the full bottom
+                    # first, then let the preview use the remaining row width.
+                    self.attachment_word_actions.pack_configure(side="bottom", before=picker)
+                    picker.pack_configure(side="left", fill="y")
+                    preview.pack_configure(side="left", fill="both", expand=True, padx=(8, 0))
+                else:
+                    preview.pack_configure(side="top", fill="x", expand=False, padx=0)
+                    if picker.winfo_manager():
+                        picker.pack_configure(side="top", fill="x", before=preview)
+                    if word_open:
+                        self.attachment_word_actions.pack_configure(side="top", after=preview)
+            # Share the chat heading instead of taking a whole line from the
+            # preview. Long statuses stay accessible in a selectable native
+            # field; the full chat name remains in the existing thread reader.
+            # Other tabs always retain their ordinary global status.
+            dock = None
+            if beside and self.tabs.select() == str(self.chat_tab):
+                natural = sum(w.winfo_reqwidth() for w in chat_heading.pack_slaves()
+                              if w not in (status_label, status_reader))
+                dock = (status_label if chat_heading.winfo_width() >= natural + status_label.winfo_reqwidth() + 6
+                        else status_reader)
+            if dock is not heading_status:
+                heading_status = dock
+                if dock is status_reader:
+                    status_label.pack_forget()
+                    status_reader.pack(side="right", before=chat_title_label, padx=(0, 6))
+                else:
+                    status_reader.pack_forget()
+                    if dock is status_label:
+                        status_label.pack(in_=chat_heading, side="right", before=chat_title_label, padx=(0, 6), pady=0)
+                    else:
+                        status_label.pack(in_=outer, side="bottom", before=self.tabs, anchor="w",
+                                          padx=0, pady=(2 if tight_chrome else 7, 0))
             if short == compact:
                 return
             compact = short
@@ -2349,6 +2434,10 @@ class AssistantWindow:
         status_label = ttk.Label(outer, textvariable=self.status, wraplength=860)
         status_label.pack(side="bottom", anchor="w", pady=(7, 0), before=self.tabs)
 
+        status_reader = ttk.Entry(chat_heading, width=12, state="readonly", takefocus=True,
+                                  exportselection=False, textvariable=self.status)
+        status_label.bind("<Configure>", schedule_chat_layout, add="+")
+        self.tabs.bind("<<NotebookTabChanged>>", schedule_chat_layout, add="+")
         self._workspace_style = _style_native_workspace(self, outer, top, side, conv, connection_label, status_label)
         tight_chrome = False
 
@@ -2367,7 +2456,8 @@ class AssistantWindow:
             else:
                 title_label.configure(text="Dottttt   个人助手")
                 if not connection_label.winfo_manager():
-                    connection_label.pack(anchor="w", before=status_label, pady=(3, 3 if tight_chrome else 9))
+                    connection_label.pack(anchor="w", before=self.tabs if heading_status is not None else status_label,
+                                          pady=(3, 3 if tight_chrome else 9))
 
         connection_var = self.connection
         connection_trace = connection_var.trace_add("write", show_connection)
@@ -2412,7 +2502,8 @@ class AssistantWindow:
             self.chat_tab.configure(padding=(8, 4 if tight_chrome else 8))
             if connection_label.winfo_manager():
                 connection_label.pack_configure(pady=(3, 3 if tight_chrome else 9))
-            status_label.pack_configure(pady=(2 if tight_chrome else 7, 0))
+            if heading_status is None:
+                status_label.pack_configure(pady=(2 if tight_chrome else 7, 0))
             show_connection()
 
         root.bind("<Configure>", fit_window_chrome, add="+")

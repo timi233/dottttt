@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 import unittest
 
 from playwright.sync_api import expect, sync_playwright
@@ -9,6 +10,55 @@ from playwright.sync_api import expect, sync_playwright
 from assistant_desktop import AssistantAPI, BASE, thread_path
 from test_task_alerts import running_httpd
 from evidence.browser.reconciled_turn_fault_wire import reconciled_turn_fault
+
+
+# Passive evidence only. Print no bodies, arbitrary console strings, URLs,
+# conversation IDs or draft text; do not read the service/DOM after a failure.
+class FirstReceiptTrace:
+    labels = {"rcpt-key-prompt", "rcpt-key-other", "rcpt-submit", "rcpt-notice-warning",
+              "rcpt-notice-other", "rcpt-notice-empty"}
+    script = """addEventListener('keydown', e => {
+      if (e.ctrlKey && e.key === 'Enter') console.debug(e.target?.id === 'prompt' ?
+        'rcpt-key-prompt' : 'rcpt-key-other');
+    }, true);
+    addEventListener('submit', e => {
+      if (e.target.id === 'sendForm') console.debug('rcpt-submit');
+    }, true);
+    addEventListener('DOMContentLoaded', () => {
+      const notice = document.getElementById('notice');
+      if (notice) new MutationObserver(() => {
+        const s = notice.textContent;
+        console.debug(s.includes('不要重复发送') ? 'rcpt-notice-warning' :
+                      s ? 'rcpt-notice-other' : 'rcpt-notice-empty');
+      }).observe(notice, {childList:true, characterData:true, subtree:true});
+    }, {once:true});"""
+
+    def __init__(self, page, url):
+        self.url, self.events, self.start = url, [], None
+        page.add_init_script(self.script)
+        page.on("console", lambda msg: self.record(msg.text) if msg.text in self.labels else None)
+        page.on("request", lambda req: self.network("request", req))
+        page.on("response", lambda res: self.network(f"headers-{res.status}", res.request))
+        page.on("requestfailed", lambda req: self.network("failed", req))
+        page.on("requestfinished", lambda req: self.network("finished", req))
+
+    def record(self, label):
+        if self.start is not None and len(self.events) < 32:
+            self.events.append(f"{round((monotonic()-self.start)*1000)}ms:{label}")
+
+    def network(self, stage, req):
+        if req.method == "POST" and req.url == self.url + "/proposals":
+            self.record("preview-" + stage)
+        elif req.method == "POST" and req.url == self.url + "/turns":
+            self.record("turn-" + stage)
+        elif req.method == "GET" and req.url.startswith(self.url + "/turns/"):
+            self.record("lookup-" + stage)
+
+    def failure_note(self, wire, warnings):
+        return (f"First-receipt boundary: phases={self.events}; "
+                f"server tracked-handler entries={len(wire.posts)}, "
+                f"verified post-commit drops={len(wire.receipts)}, "
+                f"lookup replies reached={len(wire.checks)}, page errors={len(warnings)}")
 
 
 class ReconciledHistoryBrowser(unittest.TestCase):
@@ -36,6 +86,7 @@ class ReconciledHistoryBrowser(unittest.TestCase):
             attempts, checks = [], []
             warnings = []
             page.on("pageerror", lambda error: warnings.append(str(error)))
+            trace = FirstReceiptTrace(page, base + path)
             page.goto(base + "/assistant")
             page.get_by_role("button", name="Original synthetic thread", exact=True).click()
             expect(page.locator("#chatTitle")).to_have_text("Original synthetic thread")
@@ -51,8 +102,15 @@ class ReconciledHistoryBrowser(unittest.TestCase):
                 with reconciled_turn_fault(server, thread, explicit=True) as wire:
                     editor = page.locator("#prompt")
                     editor.fill(original)
+                    trace.start = monotonic()
                     page.keyboard.press("Control+Enter")
-                    expect(page.locator("#notice")).to_contain_text("不要重复发送")
+                    try:
+                        expect(page.locator("#notice")).to_contain_text("不要重复发送")
+                    except AssertionError as error:
+                        error.add_note(trace.failure_note(wire, warnings))
+                        raise
+                    finally:
+                        trace.start = None
                     check = page.get_by_role("button", name="核对上一条消息是否已保存", exact=True)
                     expect(check).to_be_enabled()
                     expect(editor).to_have_value(original)
