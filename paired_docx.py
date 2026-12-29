@@ -34,6 +34,8 @@ class WordSection:
     task_id: str
     title: str
     paragraphs: tuple[str, ...]
+    # Zero-based body paragraphs grouped with their successor by the author.
+    keep_with_next: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +75,9 @@ def _check(task_id, section):
     size = _size(section.title, _MAX_TITLE)
     if type(section.paragraphs) is not tuple or not 1 <= len(section.paragraphs) <= _MAX_PARAGRAPHS:
         raise ValueError("expected a bounded tuple of paragraphs")
+    if (type(section.keep_with_next) is not tuple or len(section.keep_with_next) >= len(section.paragraphs)
+            or any(type(i) is not int or not 0 <= i < len(section.paragraphs) - 1 for i in section.keep_with_next)):
+        raise ValueError("invalid paragraph grouping")
     for paragraph in section.paragraphs:
         size += _size(paragraph, _MAX_PARAGRAPH)
         if size > _MAX_TEXT:
@@ -80,15 +85,17 @@ def _check(task_id, section):
     return _comparison(section.title), _comparison(" ".join(section.paragraphs))
 
 
-def _paragraph(text, *, title=False):
+def _paragraph(text, *, title=False, keep_next=False):
+    keep = "<w:keepNext/>" if keep_next else ""
     layout = ('<w:pPr><w:keepNext/><w:spacing w:after="240"/><w:outlineLvl w:val="0"/></w:pPr>'
-              if title else '<w:pPr><w:spacing w:after="120"/></w:pPr>')
+              if title else f'<w:pPr>{keep}<w:keepLines/><w:spacing w:after="120"/></w:pPr>')
     style = '<w:rPr><w:b/><w:sz w:val="36"/></w:rPr>' if title else '<w:rPr><w:sz w:val="24"/></w:rPr>'
     return f'<w:p>{layout}<w:r>{style}<w:t xml:space="preserve">{escape(text)}</w:t></w:r></w:p>'
 
 
 def _package(section):
-    body = _paragraph(section.title, title=True) + "".join(_paragraph(p) for p in section.paragraphs)
+    body = _paragraph(section.title, title=True) + "".join(
+        _paragraph(p, keep_next=i in section.keep_with_next) for i, p in enumerate(section.paragraphs))
     xml = f'<w:document xmlns:w="{_W}"><w:body>{body}</w:body></w:document>'
     output = BytesIO()
     with ZipFile(output, "w") as archive:

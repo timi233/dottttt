@@ -42,9 +42,12 @@ class WordPairRequest(EvidencePacket):
         rows = self.rows(expected=expected)
         report = [f"逐份核对字段「{self.field}」。仅报告原文，不推断事实。"]
         followup = [f"以下仅列「{self.field}」待人工复核的项，不是新建待办。"]
+        keep_with_next = []
         for row in rows:
             # Structured witnesses, not a split or duplicate of rendered chat prose.
             # Unexpected characters fail closed in the bounded Word renderer.
+            # The finding and its separate digest are one visual record, even at a page boundary.
+            keep_with_next.append(len(report))
             label = f"附件 {row.attachment} · {row.filename or '文件名未显示'}"
             if row.witness is None:
                 action = _ACTION[row.reason]
@@ -56,6 +59,6 @@ class WordPairRequest(EvidencePacket):
             report.append(f"原件 SHA-256：{row.sha256}")
         if len(followup) == 1:
             followup.append("本次没有发现需复核的项；这不代表已核实原文所述事实。")
-        sections = (WordSection(task_id, WORD_PAIR_TITLES[0], tuple(report)),
+        sections = (WordSection(task_id, WORD_PAIR_TITLES[0], tuple(report), tuple(keep_with_next)),
                     WordSection(task_id, WORD_PAIR_TITLES[1], tuple(followup)))
         return render_word_pair(task_id, sections), sum(row.witness is None for row in rows)

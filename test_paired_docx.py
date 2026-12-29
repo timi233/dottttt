@@ -1,5 +1,6 @@
 """Synthetic, in-memory tests: two Word packages, not two views of one text."""
 from dataclasses import FrozenInstanceError, replace
+from hashlib import sha256
 from io import BytesIO
 from unittest import TestCase
 from unittest.mock import patch
@@ -7,6 +8,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from paired_docx import WordSection, render_word_pair
+from record_word_pair import WordPairRequest
 
 TASK = "0" * 31 + "a"
 OTHER = "0" * 31 + "b"
@@ -53,6 +55,44 @@ class PairedWordTests(TestCase):
         with self.assertRaises(FrozenInstanceError):
             a.content = b.content
 
+    def test_long_multilingual_report_rows_stay_with_their_own_digest_on_page_breaks(self):
+        # An actual eight-file fixture: at the default LibreOffice page boundary,
+        # the last filename used to begin on page 1 and lose its ordinal on page 2.
+        request = WordPairRequest.parse("生成两份 Word：核对「负责人」", expected=8)
+        names, hashes = [], []
+        value = "华东人工样本 équipe de vérification — 対象調書 受付 Révision «Atlas»"
+        for i in range(8):
+            repeats = 0 if i == 2 else (2 if i < 4 else 3)
+            name = (f"{i+1:02d} 合成记录 dépôt 月次確認 " + "往来材料 Planungsunterlagen " * repeats
+                    + "— 交接表." + ("md", "txt", "log")[i % 3])
+            records = ["编号：synthetic fixture", f"内部旁注：OMIT-NONFIELD-{i}"]
+            records += (["负责人：" + value] if i in (5, 7) else
+                        ["负责人：合成 Alpha", "负责人：合成 Beta"] if i == 3 else ["项目：合成"])
+            raw = ("\r\n" if i % 2 == 0 else "\n").join(records).encode()
+            digest = sha256(raw).hexdigest()
+            names.append(name)
+            hashes.append(digest)
+            request.admit(name, raw, digest, i + 1)
+        (report, review), unresolved = request.outputs(TASK, expected=8)
+        self.assertEqual(unresolved, 6)
+        for doc in (report, review):
+            with ZipFile(BytesIO(doc.content)) as archive:
+                rows = ET.fromstring(archive.read("word/document.xml")).findall(f"{W}body/{W}p")
+            for pos, para in enumerate(rows[1:], start=1):
+                # The introduction must not chain successive records into a single block.
+                should_join = doc.slot == 1 and pos >= 2 and pos % 2 == 0
+                self.assertEqual(para.find(f"{W}pPr/{W}keepNext") is not None, should_join)
+                self.assertIsNotNone(para.find(f"{W}pPr/{W}keepLines"))
+        report_text = read_package(report.content)
+        review_text = read_package(review.content)
+        for i, (name, digest) in enumerate(zip(names, hashes)):
+            label = f"附件 {i+1} · {name}"
+            self.assertEqual(report_text[2+2*i],
+                             label + (f" · 第 3 行 · 原文字段值：{value}" if i in (5, 7)
+                                      else "：无法确认可引用的值。"))
+            self.assertEqual(report_text[3+2*i], f"原件 SHA-256：{digest}")
+            self.assertEqual(any(p.startswith(label + "：") for p in review_text), i not in (5, 7))
+
     def test_same_request_is_byte_stable_and_editing_one_never_changes_the_other(self):
         a, b = render_word_pair(TASK, (A, B))
         self.assertEqual((a, b), render_word_pair(TASK, (A, B)))
@@ -86,7 +126,8 @@ class PairedWordTests(TestCase):
                       replace(B, paragraphs=("x" * 4096,) * 5),
                       replace(B, paragraphs=("a\x00b",)), replace(B, paragraphs=("a\u202eb",)),
                       replace(B, paragraphs=("a\ud800b",)), replace(B, paragraphs=("a\uffffb",)),
-                      replace(B, paragraphs=("a\nb",)), replace(B, paragraphs=("a\u2028b",))):
+                      replace(B, paragraphs=("a\nb",)), replace(B, paragraphs=("a\u2028b",)),
+                      replace(B, keep_with_next=(-1,)), replace(B, keep_with_next=(len(B.paragraphs)-1,))):
             with self.subTest(fields=(len(right.title), len(right.paragraphs))), patch("paired_docx._package") as make:
                 with self.assertRaises(ValueError):
                     render_word_pair(TASK, (A, right))

@@ -78,6 +78,19 @@ def _task_display_state(task):
     return partial or STATES.get(state, state)
 
 
+def _collecting_cue(task):
+    # Show attachment receipts, not processing progress. Manual batches
+    # have no target; never imply a count for a text-only task.
+    ready, expected = task.get("ready"), task.get("expected")
+    if task.get("state") != "collecting" or type(ready) is not int or ready < 0:
+        return ""
+    if expected is None:
+        return f"已收{ready}份"
+    if type(expected) is int and expected > 0 and ready <= expected:
+        return f"{ready}/{expected}"
+    return ""
+
+
 class ClientError(Exception):
     pass
 
@@ -587,9 +600,10 @@ class Desktop:
         self.find_entry.pack(side="left", fill="x", expand=True)
         self.find_next = ttk.Button(search, text="下一项", width=-1, command=self._find_task)
         self.find_next.pack(side="left", padx=(3, 0))
-        self.find_status = tk.StringVar(master=root, value="要求、文件名、状态或编号")
+        self.find_status = tk.StringVar(master=root, value="要求 / 文件名 / 状态 / 进度 / 编号")
         ttk.Label(left, textvariable=self.find_status).pack(anchor="w")
         self._find_index = {}
+        self._find_progress = {}
         self._find_matches = ()
         self.find_next.state(["disabled"])
         trace = self.find_query.trace_add("write", lambda *_: self._update_task_find())
@@ -999,7 +1013,7 @@ class Desktop:
     def _update_task_find(self):
         words = unicodedata.normalize("NFKC", self.find_query.get()).casefold().split()
         self._find_matches = tuple(i for i, text in self._find_index.items()
-                                   if words and all(w in text for w in words))
+                                   if words and all(w in text or w == self._find_progress.get(i) for w in words))
         self._show_find_count()
 
     def _show_find_count(self):
@@ -1009,7 +1023,7 @@ class Desktop:
         elif self.find_query.get().strip():
             message = f"{len(matches)} 项匹配"
         else:
-            message = "要求、文件名、状态或编号"
+            message = "要求 / 文件名 / 状态 / 进度 / 编号"
         self.find_status.set(message)
         self.find_next.state(["!disabled" if matches else "disabled"])
 
@@ -1056,6 +1070,7 @@ class Desktop:
         prefixes = Counter((stage, title[:8]) for i, stage, title in rows)
         suffixes = Counter(i[-8:] for i in self.items)
         self._find_index = {}
+        self._find_progress = {}
         for n, (iid, stage, title) in enumerate(rows):
             suffix = iid[-8:]
             key = suffix if suffixes[suffix] == 1 else iid
@@ -1068,7 +1083,10 @@ class Desktop:
             self._find_index[iid] = unicodedata.normalize(
                 "NFKC", f"{title} {stage} #{iid} #{suffix} {names}").casefold()
             prefix = f"#{key} · " if prefixes[stage, title[:8]] > 1 else ""
-            label = f"{prefix}{stage}  ·  {title[:28]}{'…' if len(title) > 28 else ''}"
+            cue = _collecting_cue(task)
+            self._find_progress[iid] = cue
+            stage_label = f"{cue} {stage}" if cue else stage
+            label = f"{prefix}{stage_label}  ·  {title[:28]}{'…' if len(title) > 28 else ''}"
             if self.tree.exists(iid):
                 self.tree.item(iid, text=label)
                 self.tree.move(iid, "", n)

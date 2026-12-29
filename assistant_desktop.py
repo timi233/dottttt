@@ -2679,7 +2679,8 @@ class AssistantWindow:
             self._reminder_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
             self._cancel_plan_button.configure(state="disabled")
         if key == "followups":
-            self._followup_new_button, self._followup_plan_button = buttons[:2]
+            self._followup_new_button, self._followup_plan_button, self._followup_complete_button = buttons
+            self._followup_complete_button.configure(state="disabled")
             self._followup_plan_button.configure(state="disabled")
             self._followup_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
         if key == "alerts":
@@ -5442,7 +5443,15 @@ class AssistantWindow:
             detail._step_entry = None
             pair = self._visible_followup_pair(row) if row else None
             self._followup_plan_button.configure(state="normal" if pair and pair["reminder"] else "disabled")
+            self._followup_complete_button.configure(state="normal" if row and row.get("state") == "open" else "disabled")
         if row and key == "followups":
+            # Read the same already-checked overview, not a reminder status or
+            # the time this list happened to refresh.
+            status = self.labels.get(row["state"], "待核对") if pair else "待核对"
+            summary = "跟进状态：" + status
+            if pair and row["state"] == "done" and _completed_followup_receipt(row, row):
+                summary += "\n完成时间（本机）：" + reminder_plan_clock(row["completed_at"])[0]
+            value = summary + "\n\n" + value
             value += "\n\n关联提醒：" + self._followup_plan_label(pair)
             if row.get("due_at") is not None:
                 local_clock, utc_clock = reminder_plan_clock(row.get("due_at"))

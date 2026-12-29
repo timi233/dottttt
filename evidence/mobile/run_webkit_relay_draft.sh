@@ -46,6 +46,7 @@ case "${1:-relay-draft}" in
   result-keyboard) module=evidence.browser.check_workbench_result_keyboard_webkit ;;
   result-switch) module=evidence.browser.check_workbench_result_switch_webkit ;;
   result-jump) module=evidence.browser.check_workbench_result_jump_webkit ;;
+  relation-followup-return) module=evidence.browser.check_relation_followup_return_webkit ;;
   mobile-task-record) module=evidence.browser.check_workbench_mobile_record_webkit ;;
   workbench-task-finder) module=evidence.browser.check_workbench_task_finder_webkit ;;
   workbench-filename-finder) module=evidence.browser.check_workbench_filename_finder_webkit ;;
@@ -139,6 +140,7 @@ case "${1:-relay-draft}" in
   local-unreadable-original) module=evidence.browser.check_local_unreadable_attachment_webkit ;;
   text-filter-hint) module=evidence.browser.check_text_filter_hint_webkit ;;
   manual-relation-entry) module=evidence.browser.check_manual_relation_entry_webkit; fixture_python="$(type -P python3)" ;;
+  relation-plan-correction) module=evidence.browser.check_relation_plan_correction_webkit ;;
   relation-plan-chat) module=evidence.browser.check_relation_plan_webkit ;;
   relation-plan-stale) module=evidence.browser.check_relation_plan_stale_webkit ;;
   row-relation-chat) module=evidence.browser.check_row_relation_chat_webkit ;;
