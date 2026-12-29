@@ -7,6 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from weakref import ref
 
 from assistant_desktop import AssistantAPI
 from assistant_store import AssistantStore
@@ -41,13 +42,16 @@ class OneOffTwins(unittest.TestCase):
                 for child in tk.splitlist(tk.call("winfo", "children", node)):
                     yield child
                     yield from visit(child)
+            pending = None
             def decline():
+                nonlocal pending
+                pending = None
                 if not int(tk.call("winfo", "exists", name)):
-                    app.root.after(5, decline)
+                    pending = app.root.after(5, decline)
                     return
                 app.root.update_idletasks()
                 if not int(tk.call("winfo", "ismapped", name)):
-                    app.root.after(5, decline)
+                    pending = app.root.after(5, decline)
                     return
                 try:
                     labels = [c for c in visit(name) if tk.call("winfo", "class", c) in ("TLabel", "Label")
@@ -55,15 +59,23 @@ class OneOffTwins(unittest.TestCase):
                     outcome.append("\n".join(str(tk.call(c, "cget", "-text")) for c in labels))
                 finally:
                     tk.call(name + ".no", "invoke")
+            callback_refs = (ref(visit), ref(decline))
             alarm = app.root.after(2500, lambda: tk.call("destroy", name)
                                    if int(tk.call("winfo", "exists", name)) else None)
             try:
-                app.root.after(5, decline)
+                pending = app.root.after(5, decline)
                 driver.click(pane, "撤回所选")
             finally:
-                app.root.after_cancel(alarm)
+                try:
+                    app.root.after_cancel(alarm)
+                    if pending is not None:
+                        app.root.after_cancel(pending)
+                finally:
+                    # Recursive closures own the Tcl interpreter. Release their
+                    # self-references on Tk's thread, not in some later worker GC.
+                    decline = visit = None
             self.assertEqual(len(outcome), 1)
-            return outcome[0]
+            return outcome[0], callback_refs
 
         def drive(app):
             if not app.snapshot or app.active:
@@ -94,7 +106,10 @@ class OneOffTwins(unittest.TestCase):
                 self.assertIs(app.root.focus_get(), box)
                 self.assertEqual(app.selected_record("reminders")["id"], ident)
                 label, body = box.get(idx), detail.get("1.0", "end-1c")
-                observed[ident] = (label, body, declined_dialog(app, pane))
+                message, callback_refs = declined_dialog(app, pane)
+                observed[ident] = (label, body, message)
+                self.assertTrue(all(handle() is None for handle in callback_refs),
+                                "closed dialog still owns a Tk callback")
                 if ident in ids[:2] and ident in label and ident in body:
                     from tkinter import font
                     font_used = font.Font(root=app.root, font=box.cget("font"))

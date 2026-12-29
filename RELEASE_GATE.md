@@ -4,11 +4,14 @@
 
 ## 当前候选：能否交付
 
-**不能正式交付。** 以下是 R134 [`9786d85`](https://github.com/timi233/dottttt/commit/9786d85ed16f52f82a60ecf73ce7b20b1bfd2a99) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
+**不能正式交付。** 以下是 R135 [`4271342`](https://github.com/timi233/dottttt/commit/427134266486ab9aea1f4d010e0196cbb8995892) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
 
-- **Windows：普通安装通过，普通源码未通过。** [安装作业](https://github.com/timi233/dottttt/actions/runs/52499910034/job/162418865307) 合成手机 34/34、键盘 32/32、另一宿主与手机组 13/13、已安装 Edge Word 核对 3/3。[源码作业](https://github.com/timi233/dottttt/actions/runs/52499910034/job/162418864990) 2901 项、1825 通过、1075 条件跳过、1 错误，首条合成手机消息等待 HTTP 响应头在原 6 秒期限内超时；后续模型载荷比较未执行，单次取样不能证明根因或是否产生副作用。旧首写候选仍因 `assistant_store.py` 基线不同拒绝运行。托管服务器不是 Windows 11 标准用户环境。
-- **Ubuntu、Arch：普通源码及双开发包通过。** [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52499909836/job/162418865227) 2739 项、2395 通过、344 条件跳过、0 失败；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/52499909836/job/162418864847) 2739 项、2333 通过、406 条件跳过、0 失败，后续专项通过。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52499909805/job/162418864563) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52499909805/job/162418865072) 附加验收均 188/188；非正式发行验收。
-- **macOS：R134 源码与冻结包均取消，未通过；实际目录选择仍未通过。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52499909836/job/162418865173) 与 [冻结包作业](https://github.com/timi233/dottttt/actions/runs/52499909905/job/162418865038) 均取消，无报告执行步骤，原因未证实。R131 [冻结包作业](https://github.com/timi233/dottttt/actions/runs/52472039086/job/162325788551) 普通安装回放及已持句柄读写 4/4 通过；真实 Aqua 目录选择仍为 `rc=22, posted=0`，未验证选中目录与持有句柄一致。签名、公证、正式分发仍未验收。
+- **Windows：普通源码及开发安装通过；独立首写候选未运行。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52509680304/job/162451999033) 普通全量 2903 项、1826 通过、1077 条件跳过、0 失败；随后旧首写候选因 `assistant_store.py` 基线不同拒绝运行，整个作业仍失败。[安装作业](https://github.com/timi233/dottttt/actions/runs/52509680304/job/162451999443) 通过，合成手机 34/34、另一宿主与手机组 13/13、键盘 32/32、Edge Word 3/3；不是 Windows 11 标准用户证据。
+- **Ubuntu：开发包通过，源码全量中止。** [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52509680260/job/162452000117) 实际 Tk 回归过程中 Tcl 报告异线程删除异步处理器并退出 134；新增同名提醒测试已报告通过，随后附件恢复测试开始后进程终止，不能据此推定附件功能有错。没有完整全量计数。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52509680560/job/162451999459) 188/188。
+- **Arch：源码及开发包通过。** [源码](https://github.com/timi233/dottttt/actions/runs/52509680260/job/162452000034) 2741 项、2334 通过、407 条件跳过、0 失败，后续专项通过；[Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52509680560/job/162451998834) 188/188。
+- **macOS：普通源码通过，真实目录选择仍未通过。** [源码](https://github.com/timi233/dottttt/actions/runs/52509680260/job/162451999832) 2888 项、2188 通过、700 条件跳过、0 失败，后续专项通过。[冻结包作业](https://github.com/timi233/dottttt/actions/runs/52509680224/job/162451998244) 普通安装与已持句柄读写 4/4 通过，真实 Aqua 目录选择仍为 `rc=22, posted=0`；签名、公证、正式分发未验收。
+
+R136：仅修复新增原生提醒测试的生命周期，不更改产品、授权或原有期限。独立隔离实际 Tk 验证发现原测试在四次关闭弹窗后仍保留 8 个递归回调引用；受控后台垃圾回收复现同一 Tcl 错误（退出 134）。修复后在 Tk 所属线程取消残留定时器、解除回调自引用，新增弱引用释放断言；相同受控验证退出 0、残留 0。合并后独立 Tk 8.6.16 提醒与相邻附件恢复用例 2/2（3.734 秒）。尚待 R136 托管确认，不将本地实验视为 Ubuntu 全量已通过。
 
 R134：纯文本附件的明确带数量与引号等值筛选支持中英文自然问法，混合 Office 筛选仍不支持；原生工作台刷新保留用户浏览的历史位置；Web 通知列表可用键盘只读浏览，同文同刻提醒显示精确编号。合并实际 HTTP、Tk、WebKit 和提醒投影相邻验证 6/6；原生附件按槽位核对已独立验证，无需改动。R133 开发安装的 Actions 产物列表为空，不代表同批安装物可下载，仍无正式分发证据。
 
