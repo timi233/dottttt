@@ -1538,6 +1538,7 @@ def _style_native_workspace(app, outer, top, side, conv, connection, status):
     disabled, disabled_bg = "#526158", "#e4e9e2"
     style.configure("Work.TNotebook", background=canvas, borderwidth=0, tabmargins=0)
     style.configure("Work.TNotebook.Tab", padding=(8, 4), borderwidth=0, relief="flat", focuscolor=focus)
+    style.configure("Compact.Work.TNotebook.Tab", padding=(0, 4))
     style.map("Work.TNotebook.Tab", background=[("selected", forest), ("active", active), ("!selected", canvas)],
               foreground=[("selected", paper), ("!selected", muted)],
               focuscolor=[("selected", paper), ("!selected", focus)])
@@ -2130,6 +2131,7 @@ class AssistantWindow:
         # that durable recurring templates are inert after a service restart.
         self._recurring_resume_button = ttk.Button(outer, command=self.open_recurring_rules)
         self.tabs = ttk.Notebook(outer)
+        self.tabs.enable_traversal()
         self.tabs.pack(fill="both", expand=True)
         self.chat_tab = ttk.Frame(self.tabs, padding=8)
         self.tabs.add(self.chat_tab, text=" 对话 ")
@@ -2486,6 +2488,7 @@ class AssistantWindow:
         status_label.bind("<Configure>", schedule_chat_layout, add="+")
         self.tabs.bind("<<NotebookTabChanged>>", schedule_chat_layout, add="+")
         self._workspace_style = _style_native_workspace(self, outer, top, side, conv, connection_label, status_label)
+        self.tabs.bind("<Configure>", self._fit_native_tab_labels, add="+")
         tight_chrome = False
 
         def wrap_compact_title(event):
@@ -2582,6 +2585,22 @@ class AssistantWindow:
         self.root.after(0, lambda: self.refresh(True))
         self.root.after(7000, self.tick)
 
+    def _fit_native_tab_labels(self, _event=None):
+        """Trade horizontal padding for full labels, not for a smaller font."""
+        if not getattr(self, "_workspace_style", False):
+            return  # Keep system themes native.
+        tabs = self.tabs
+        if str(tabs.cget("style")) not in ("Work.TNotebook", "Compact.Work.TNotebook"):
+            return
+        pages = tabs.tabs()
+        font = self.ttk.Style(tabs).lookup("Work.TNotebook.Tab", "font") or "TkDefaultFont"
+        # Work tabs have 8px of padding and a 1px focus ring on either side.
+        needed = sum(tabs.tk.getint(tabs.tk.call("font", "measure", font, tabs.tab(page, "text"))) + 18
+                     for page in pages)
+        wanted = "Compact.Work.TNotebook" if tabs.winfo_width() < needed else "Work.TNotebook"
+        if str(tabs.cget("style")) != wanted:
+            tabs.configure(style=wanted)
+
     def open_mobile_devices(self):
         from mobile_pairing_dialog import MobilePairingDialog
 
@@ -2601,7 +2620,10 @@ class AssistantWindow:
         self.tabs.add(frame, text=f" {title} ")
         if key == "reminders":
             self._reminder_summary = self.ttk.Label(frame, text="提醒状态待核对 · 本机服务须保持运行", justify="left")
-            self._reminder_summary.pack(anchor="w")
+            self._reminder_summary.configure(anchor="w")
+            self._reminder_summary.pack(fill="x")
+            self._reminder_overview_text = str(self._reminder_summary.cget("text"))
+            self._reminder_summary.bind("<Configure>", self._fit_reminder_summary)
         else:
             self.ttk.Label(frame, text=hint).pack(anchor="w")
         if key == "memory":
@@ -2648,6 +2670,12 @@ class AssistantWindow:
                 button.configure(state="disabled")
         if key == "reminders":
             self._reminder_new_button, self._cancel_plan_button, self._recurring_button = buttons
+            for button in buttons:
+                button.configure(width=0)
+            self._earliest_reminder_id = None
+            self._earliest_reminder_button = self.ttk.Button(
+                bar, text="查看最早", width=0, state="disabled", command=self._view_earliest_reminder)
+            self._earliest_reminder_button.pack(side="left")
             self._reminder_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
             self._cancel_plan_button.configure(state="disabled")
         if key == "followups":
@@ -2673,7 +2701,29 @@ class AssistantWindow:
         box.pack(fill="x")
         detail = ScrolledText(frame, wrap="word", height=4, width=40, state="disabled", padx=8, pady=8)
         detail.pack(fill="both", expand=True, pady=(8, 0))
-        if key in ("reminders", "followups"):
+        if key in ("followups", "alerts"):
+            # The compact screen needs space for both windows: a seven-row
+            # list at large DPI can leave less than four visible lines of
+            # detail. Size the list against the actual allocated reading area,
+            # preserving current content, font, and keyboard selection.
+            for control in buttons:
+                control.configure(width=0)
+            def fit_record_list(_event):
+                if not box.winfo_ismapped() or not detail.winfo_ismapped():
+                    return
+                current = max(1, int(box.cget("height")))
+                edges = 2 * (int(box.cget("highlightthickness")) + int(box.cget("borderwidth")))
+                row = max(1, (box.winfo_reqheight() - edges) // current)
+                line = max(1, int(detail.tk.call("font", "metrics", detail.cget("font"), "-linespace")))
+                inset = 2 * sum(int(detail.cget(k)) for k in ("pady", "borderwidth", "highlightthickness"))
+                available = box.winfo_height() + detail.winfo_height() - edges - inset
+                count = max(2, min(7, (available - 6 * line) // row))
+                if current != count:
+                    box.configure(height=count)
+            for widget in (box, detail):
+                widget.bind("<Configure>", fit_record_list, add="+")
+                widget.bind("<Map>", fit_record_list, add="+")
+        if key in ("reminders", "followups", "alerts"):
             # Navigate from the chosen plan to its read-only text, not the
             # scrollbar. Tab must also leave a Text widget without editing it.
             detail.configure(takefocus=True, exportselection=False)
@@ -5296,7 +5346,10 @@ class AssistantWindow:
             count = sum(r.get("state") == "open" for r in rows)
         if key == "memory":
             count = total  # Tab count is the saved total; the field shows local matches.
-        self.tabs.tab(frame, text=f" {title} ({count}) ")
+        caption = f" {title} ({count}) "
+        if self.tabs.tab(frame, "text") != caption:
+            self.tabs.tab(frame, text=caption)
+            self._fit_native_tab_labels()
 
     def panel_detail(self, key):
         _, _, box, detail = self.panels[key]
@@ -7444,6 +7497,46 @@ class AssistantWindow:
 
         return PendingReview(self.root, title="未确认的提醒").result
 
+    def _fit_reminder_summary(self, _event=None):
+        # Keep each complete local/UTC timestamp and its offset together.
+        # Reflow only the already displayed groups; resizing never reads plans.
+        label = self._reminder_summary
+        width = label.winfo_width() - 2
+        font = label.cget("font") or self.ttk.Style(label).lookup("TLabel", "font") or "TkDefaultFont"
+        lines = []
+        for group in self._reminder_overview_text.splitlines():
+            line = ""
+            for phrase in group.split(" · "):
+                combined = f"{line} · {phrase}" if line else phrase
+                if line and width > 0 and label.tk.call("font", "measure", font, combined) > width:
+                    lines.append(line)
+                    line = phrase
+                else:
+                    line = combined
+            lines.append(line)
+        text = "\n".join(lines)
+        if label.cget("text") != text:
+            label.configure(text=text)
+
+    def _view_earliest_reminder(self):
+        # Navigation in the already painted list, never a read, scheduling
+        # operation or implicit re-selection when the overview changes.
+        target = self._earliest_reminder_id
+        self._sync_reminder_overview()
+        frame, _, box, _ = self.panels["reminders"]
+        ids = getattr(box, "_row_ids", ())
+        if (not target or self._earliest_reminder_id != target or self.tabs.select() != str(frame)
+                or ids != [row_id(row) for row in self.snapshot.get("reminders", ())] or target not in ids):
+            return
+        index = ids.index(target)
+        box.selection_clear(0, "end")
+        box.selection_set(index)
+        box.selection_anchor(index)
+        box.activate(index)
+        box.see(index)
+        self.panel_detail("reminders")
+        box.focus_set()
+
     def _sync_reminder_overview(self):
         # The list is ordered oldest first, including history. Expose the
         # earliest *recorded pending* plan without reordering the exact rows
@@ -7451,6 +7544,7 @@ class AssistantWindow:
         scope = self._followup_receipt_scope()
         observed = self._followup_plan_overview
         text = "提醒状态待核对 · 本机服务须保持运行"
+        earliest_id = None
         if (self._intro_snapshot_ok and scope is not None and observed is not None
                 and observed[0] == (scope, self._followup_revision, self._reminder_revision, self._alert_revision)
                 and not ({"create-reminder", "change-reminders", "create-followup", "change-followups"} & self.active)
@@ -7484,8 +7578,12 @@ class AssistantWindow:
                     if local != "时间无法核对" and utc_clock != "时间无法核对":
                         text = (f"{prefix} · 最早计划（同刻 {pending.count(earliest)} 条） · 本机服务须保持运行"
                                 f"\n本机 {local} · UTC {utc_clock}")
-        if self._reminder_summary.cget("text") != text:
-            self._reminder_summary.configure(text=text)
+                        earliest_id = next(row["id"] for row in rows
+                                           if row["state"] == "scheduled" and row["due_at"] == earliest)
+        self._earliest_reminder_id = earliest_id
+        self._earliest_reminder_button.configure(state="normal" if earliest_id else "disabled")
+        self._reminder_overview_text = text
+        self._fit_reminder_summary()
 
     def _sync_recurring_resume_cue(self):
         button = self._recurring_resume_button

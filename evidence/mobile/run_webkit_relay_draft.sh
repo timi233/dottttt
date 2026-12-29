@@ -10,6 +10,7 @@ case "${1:-relay-draft}" in
   enrolled-invite-detach) module=evidence.mobile.test_enrolled_invite_detach ;;
   phone-long-reply-jump) module=evidence.mobile.test_phone_long_reply_jump_webkit ;;
   phone-reference-reading) module=evidence.mobile.test_phone_reference_reading_webkit ;;
+  phone-connection-layout) module=evidence.mobile.test_phone_connection_layout_webkit ;;
   phone-preferred-text-size) module=evidence.mobile.test_phone_preferred_text_size_webkit ;;
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
   workbench-source-reading-intent) module=evidence.browser.check_workbench_source_reading_intent_webkit ;;
@@ -132,6 +133,7 @@ case "${1:-relay-draft}" in
   relation-followup-chat) module=evidence.browser.check_relation_followup_webkit ;;
   relation-compare-chat) module=evidence.browser.check_relation_comparison_webkit ;;
   chat-file-drop) module=evidence.browser.check_chat_file_drop_webkit ;;
+  chat-zoom-reading) module=evidence.browser.check_chat_zoom_reading_webkit ;;
   staged-file-labels) module=evidence.browser.check_staged_file_labels_webkit ;;
   chat-file-selection-feedback) module=evidence.browser.check_chat_file_selection_feedback_webkit ;;
   local-unreadable-original) module=evidence.browser.check_local_unreadable_attachment_webkit ;;

@@ -16,6 +16,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 .action-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto;padding:.65rem;background:#f2f5f2}.action-path{display:block;overflow-wrap:anywhere;user-select:all}
 .proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
 #sendForm[data-file-drop="ready"]{outline:2px dashed var(--green);outline-offset:-2px}.chat-files{margin:.5rem 0 .15rem;min-width:0}.chat-files .line{margin:0}.chat-file-list{list-style:none;display:grid;gap:.32rem;padding:0;margin:.45rem 0}.chat-file-list:empty{margin:0}.chat-file-list li{display:flex;align-items:flex-start;justify-content:space-between;gap:.4rem;padding:.15rem .45rem;border-radius:8px;background:#eef5ef;min-width:0}.chat-file-list span{min-width:0;overflow-wrap:anywhere}.chat-file-list button{flex:none;font-size:.8rem}.chat-files #chatFileStatus{margin:.28rem 0;overflow-wrap:anywhere}.chat-files #chatFileStatus:empty{margin:0}
+#chatAddFiles{scroll-margin-block:6px}
 #chatFileRepair label,#chatFileRepair input{display:block;min-width:0;max-width:100%}#chatFileStatus{overflow-wrap:anywhere}
 .resume-box{margin:.45rem 0 .75rem;padding:.7rem;border:1px solid var(--line);background:#f5faf5;border-radius:10px;min-width:0}.resume-box .line{margin-top:.5rem}.resume-box p{margin-top:.25rem}.resume-box h4{font-size:.95rem;margin:0}.resume-files{list-style:none;padding:0;margin:.5rem 0;max-height:12rem;overflow:auto}.resume-files li{padding:.2rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.resume-box #chatResumeStatus{overflow-wrap:anywhere}
 .relation-plan{max-width:100%}.relation-plan .relation-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.4rem}.relation-plan input{display:block;width:100%;min-width:0;margin-top:.2rem}.relation-plan-mode[aria-pressed="true"]{background:#e0eee6;border-color:var(--green);color:var(--green);font-weight:600}.relation-query{border-left:2px solid var(--green);background:var(--paper);border-radius:4px;padding:.4rem .55rem;overflow-wrap:anywhere}.relation-plan p,.relation-plan li{overflow-wrap:anywhere}.relation-plan #chatRelationPlanFiles{list-style:decimal;padding-left:1.25rem}.inline-relation-followup{display:grid;gap:.35rem;min-width:0}.inline-relation-followup input{width:100%;min-width:0}.inline-relation-followup p,.inline-relation-followup li,.inline-relation-followup pre{overflow-wrap:anywhere}.inline-relation-followup pre{white-space:pre-wrap;font:inherit;font-size:.85rem;margin:.15rem 0}.inline-task{width:100%;display:grid;gap:.35rem}.inline-task .line{min-width:0}.inline-task-result{margin:.15rem 0;font:inherit;font-size:.86rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:19rem;overflow:auto;background:white;padding:.6rem;border-left:3px solid var(--green);border-radius:5px}.inline-task .wrap{font-size:.91rem}.inline-task a{font-size:.83rem}.inline-xlsx-preview{min-width:0;border-left:2px solid var(--green);padding:.45rem .6rem;background:#f2f5f2;border-radius:5px}.inline-xlsx-preview .line{margin:0}.inline-xlsx-value{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:.25rem 0}.inline-xlsx-status{overflow-wrap:anywhere;margin:.2rem 0}
@@ -1628,14 +1629,17 @@ function renderChatFiles(){
   // card; a fully wrapped long name must not bury either on a narrow screen.
   info.append(meta,tag('br'),file.name);li.append(info);
   if(!locked){
-   const remove=btn('移除',()=>{
+   const remove=btn('移除',event=>{
     if(chatFileDraft()!==draft||sending||threadBusy||draft.attempt)return;
     draft.files.splice(i,1);draft.readFailure=null;draft.note='';
     if(!draft.files.length)chatFileDrafts.delete(draft.thread);
     $('send').disabled=!state.ready||sending||threadBusy;
     $('chatOnly').disabled=sending||threadBusy;
     $('sendStatus').textContent='Ctrl / ⌘ + Enter 发送';
-    renderChatFiles();$('chatAddFiles').focus({preventScroll:true});
+    renderChatFiles();
+    // Keep pointer readers in place; a keyboard activation needs its next focus in view.
+    const add=$('chatAddFiles');add.focus({preventScroll:true});
+    if(event?.detail===0)add.scrollIntoView({block:'nearest',inline:'nearest'});
    });
    remove.setAttribute('aria-label','移除附件 '+(i+1)+'：'+file.name);
    remove.setAttribute('aria-describedby',meta.id);li.append(remove);

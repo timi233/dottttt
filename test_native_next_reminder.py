@@ -93,6 +93,7 @@ class NativeNextReminder(unittest.TestCase):
                 self.assertTrue(all(metrics.measure(line)<=w.winfo_width() for line in str(w.cget("text")).splitlines()))
                 self.assertLessEqual(w.winfo_rooty()+w.winfo_height(),app.root.winfo_rooty()+app.root.winfo_height())
                 self.assertLessEqual(w.winfo_rootx()+w.winfo_width(),frame.winfo_rootx()+frame.winfo_width())
+            self.assertEqual(app._earliest_reminder_button.instate(["disabled"]), not bool(count))
             self.assertTrue(detail.winfo_viewable())
             self.assertEqual(posts,[])
             return box

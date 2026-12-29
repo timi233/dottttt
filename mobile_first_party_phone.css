@@ -24,6 +24,13 @@ body{margin:0}
 .fp-connection button:disabled,.fp-connection button[aria-disabled="true"]{color:#4f6457;background:#eef1ec}
 @media(min-width:720px){.fp-connection{padding-inline:20px}.fp-phone{padding-top:18px}}
 
+/* When the viewport is narrow relative to the user's chosen type size,
+   give the status a full line before laying out its existing actions. */
+@media (max-width:18em){
+  .fp-connection{grid-template-columns:minmax(0,1fr)}
+  .fp-connection-actions{flex-direction:row;flex-wrap:wrap}
+}
+
 /* The loopback attachment card uses the existing phone palette and assets. */
 .fp-attachments[hidden],.fp-attachments [hidden]{display:none!important}
 .fp-attachments,.fp-attachments *{box-sizing:border-box}

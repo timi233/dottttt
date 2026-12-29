@@ -715,19 +715,24 @@ class Desktop:
                 self.source_selection.configure(values=[])
                 self.source_selection.set("")
                 self.sources.pack_forget()
+        # Settled history cannot receive uploads or be started again. Leave
+        # its short-window space for the reader instead of two disabled buttons.
+        show_upload = not t or t.get("state") != "complete"
+        if not show_upload and self.upload_actions.winfo_manager():
+            self.upload_actions.pack_forget()
+        elif show_upload and not self.upload_actions.winfo_manager():
+            before = self.sources if self.sources.winfo_manager() else self.output
+            self.upload_actions.pack(fill="x", pady=10, before=before)
         if t and self.word_available and word_originals(withheld_sources(t)):
             if not self.word_reask_btn.winfo_manager():
                 # A completed Word task cannot receive more uploads. Reuse
                 # that space instead of crowding out sources in short windows.
-                self.upload_actions.pack_forget()
                 self.source_selection.configure(width=15)
                 self.word_reask_btn.grid(row=0, column=2, padx=(6, 0))
             self.word_reask_btn.configure(state="disabled" if self.busy else "normal")
         elif self.word_reask_btn.winfo_manager():
             self.word_reask_btn.grid_forget()
             self.source_selection.configure(width=22)
-            before = self.sources if self.sources.winfo_manager() else self.output
-            self.upload_actions.pack(fill="x", pady=10, before=before)
         self.paint_source_action()
         self.paint_output(t)
         for btn, allowed in [(self.refresh_btn, True), (self.jump_result_btn, self._result_line is not None),
