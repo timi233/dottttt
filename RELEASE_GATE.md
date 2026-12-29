@@ -4,11 +4,13 @@
 
 ## 当前候选：能否交付
 
-**不能正式交付。** 以下是 R145 [`f00e48b6`](https://github.com/timi233/dottttt/commit/f00e48b623bc4005e4c5e9e3c74f9e1f282d206d) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
+**不能正式交付。** 以下是 R146 [`f9a821fe`](https://github.com/timi233/dottttt/commit/f9a821fe0dd483a6d73bbc950f5f3b549e4fb8c1) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
 
-- **Windows：普通源码与开发安装通过；旧首写候选仍拒绝。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52584581670/job/162710013239) 2911 项、1830 通过、1081 条件跳过、0 失败；旧首写候选因 `assistant_store.py` 基线不同拒绝执行，整个作业仍失败。[安装作业](https://github.com/timi233/dottttt/actions/runs/52584581670/job/162710013642) 通过。托管 Windows 服务器不是 Windows 11 标准用户证据。
-- **Ubuntu、Arch：双开发包通过，Arch 常规源码有一处失败。** [Ubuntu](https://github.com/timi233/dottttt/actions/runs/52584581692/job/162710014623) 2749 项、2404 通过、345 条件跳过、0 失败，后续专项也通过；[Arch](https://github.com/timi233/dottttt/actions/runs/52584581692/job/162710014156) 2749 项、2341 通过、407 条件跳过、1 失败（历史任务文件名查找显示两项而非一项）。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52584581752/job/162710013231) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52584581752/job/162710013887) 各 188/188。
-- **macOS：普通源码通过，实际目录选择未通过。** [源码](https://github.com/timi233/dottttt/actions/runs/52584581692/job/162710014910) 2896 项、2192 通过、704 条件跳过、0 失败；[冻结包](https://github.com/timi233/dottttt/actions/runs/52584581653/job/162710015456) 普通冻结包与已持句柄读写 4/4 通过，实际 Aqua 目录选择仍为 `rc=22, posted=0`。签名、公证、正式分发未验收。
+- **Windows：普通源码通过；开发安装的手机组出现一处失败，旧首写候选仍拒绝。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52592549782/job/162737497546) 2911 项、1830 通过、1081 条件跳过、0 失败；旧首写候选因 `assistant_store.py` 基线不同拒绝执行，整个作业仍失败。[安装作业](https://github.com/timi233/dottttt/actions/runs/52592549782/job/162737498199) 中 Edge 合成手机页面组 33/34，430px 的回复查询按钮在原 5 秒期限内仍隐藏，原因未明；其余已运行的安装专项通过。托管 Windows 服务器不是 Windows 11 标准用户证据。
+- **Ubuntu、Arch：常规源码及双开发包通过。** [Ubuntu](https://github.com/timi233/dottttt/actions/runs/52592549821/job/162737498468) 2749 项、2404 通过、345 条件跳过、0 失败；[Arch](https://github.com/timi233/dottttt/actions/runs/52592549821/job/162737498518) 2749 项、2342 通过、407 条件跳过、0 失败，先前查找回归通过；后续专项均通过。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52592549709/job/162737497609) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52592549709/job/162737496764) 各 188/188。
+- **macOS：普通源码通过，实际目录选择未通过。** [源码](https://github.com/timi233/dottttt/actions/runs/52592549821/job/162737498027) 2896 项、2192 通过、704 条件跳过、0 失败；[冻结包](https://github.com/timi233/dottttt/actions/runs/52592549754/job/162737497274) 普通冻结包与已持句柄读写 4/4 通过，实际 Aqua 目录选择仍为 `rc=22, posted=0`。签名、公证、正式分发未验收。
+
+R147：Windows 合成手机页未显示回复查询按钮的原断言与原 5 秒期限不变。仅在失败后快照既有有界请求类别、受控结果枚举、模拟回执状态和两个固定界面阶段；不记录正文、路径、凭据或任意错误文字，不额外发送、重试或放宽期限。独立无网络 Mock 对照调用实际测试方法，区分尚未提交完成与已处理但未显示回执的两类合成情况，原断言仍失败，脱敏及单次调用核对 2/2。未复现真实 430px Edge 失败，不证明产品根因或修复，仅待未来自然失败时观察；真实手机与模型仍未验收。
 
 R146：Arch 旧测试以短十六进制词 a7/b8 查找文件。独立实际 Tk 和 HTTP 用固定合成任务编号确定复现同一错误：两个任务的编号都含短词，且都有另一文件名关键词，正确产生两项匹配。托管实际编号未记录，不能认定为已证明的唯一根因。仅修夹具，将两项歧义作为额外断言（不切任务），再用文件名独有的非十六进制前缀查找唯一结果，保留全部原选择、草稿、零额外网络请求等断言和原时限。合并后隔离 Linux Tk 新夹具 1/1（1.876 秒），未改产品逻辑、权限、数据或模型。托管 Arch 待复验。
 

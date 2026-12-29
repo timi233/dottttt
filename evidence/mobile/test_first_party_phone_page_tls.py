@@ -1421,7 +1421,26 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                     with _observe_turn(page, wire.chat.endpoint.origin) as trace:
                         self.send(page, message)
                         check = page.locator("[data-el=check]")
-                        expect(check).to_be_visible()
+                        try:
+                            expect(check).to_be_visible()
+                        except (AssertionError, BrowserError):
+                            # Capture the existing per-turn observations before the
+                            # two explanatory DOM reads. No new action, recovery,
+                            # retry, or change to the original visibility budget.
+                            events, script_error = trace()
+                            adapter = selected.turn_results()[adapter_start:adapter_start + 8]
+                            drop_consumed = not wire.drop_reply_ack.is_set()
+                            connection = _observed_phase(page, "#connection-title", _CONNECTION_PHASE)
+                            composer = _observed_phase(page, "[data-el=state]", _COMPOSER_PHASE)
+                            # Collapse arbitrary browser error strings to one label.
+                            stages = tuple((route, stage if type(stage) is int or
+                                            stage in ("started", "finished") else "failed")
+                                           for route, stage in events)
+                            raise AssertionError(
+                                f"lost-reply check unavailable: width={width}; "
+                                f"drop_consumed={drop_consumed}; adapter={adapter}; browser={stages}; "
+                                f"script_error={script_error}; connection={connection}; composer={composer}"
+                            ) from None
                         expect(page.locator("[data-el=retry]")).to_be_hidden(timeout=1000)
                         expect(page.locator("#connection-title")).to_have_text("暂未取回回复")
                         events, _ = trace()
