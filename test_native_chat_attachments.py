@@ -400,6 +400,7 @@ class TestNativeChatAttachments(TestCase):
         from tkinter import ttk
         from test_attachment_typed_field import book, typed_row, word
         root, app = self.root(), None
+        original_scale = root.tk.call("tk", "scaling")
         try:
             with TemporaryDirectory() as directory, running_service(Path(directory) / "order.sqlite") as port:
                 api, control = RecordingAPI(port), AssistantAPI(port)
@@ -412,6 +413,7 @@ class TestNativeChatAttachments(TestCase):
                     path.write_bytes(raw)
                     paths.append(path)
                 root.tk.call("tk", "scaling", 2.0)
+                self.assertGreater(float(root.tk.call("tk", "scaling")), 1.9)
                 app = InstalledWindow(root, api)
                 root.geometry("700x500")
                 self.pump(root, lambda: app.chat_id == owner and not app.active)
@@ -477,9 +479,15 @@ class TestNativeChatAttachments(TestCase):
                     self.assertEqual(sent, [item.data for item in expected])
                     self.assertEqual(len(control.tasks()), 1)
         finally:
-            self.close(root, app)
-            app = root = None
-            gc.collect()
+            # X11 keeps the screen scale after this root is destroyed. Leave
+            # other native windows at the exact DPI they inherited on entry.
+            try:
+                root.tk.call("tk", "scaling", original_scale)
+                self.assertEqual(root.tk.call("tk", "scaling"), original_scale)
+            finally:
+                self.close(root, app)
+                app = root = None
+                gc.collect()
 
     def test_pending_thread_row_selection_cannot_remove_another_chats_original(self):
         root, app = self.root(), None
