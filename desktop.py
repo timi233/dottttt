@@ -1028,8 +1028,17 @@ class Desktop:
         self.paint()
 
     def display(self, items, focus=None):
+        old_ids = self.tree.get_children()
+        reading_top = None
+        if (focus is None and self.selected in old_ids and self.tree.winfo_ismapped()
+                and self.tree.selection() == (self.selected,) and not self.tree.bbox(self.selected)):
+            # The user scrolled the list away from the open receipt. Keep
+            # the top batch, not its old numeric index: newer rows may arrive.
+            top = round(self.tree.yview()[0] * len(old_ids))
+            if 0 <= top < len(old_ids):
+                reading_top = old_ids[top]
         self.items = {t["batch_id"]: t for t in items}
-        for iid in self.tree.get_children():
+        for iid in old_ids:
             if iid not in self.items:
                 self.tree.delete(iid)
         rows = [(i, _task_display_state(t), " ".join(t["instruction"].split()))
@@ -1052,13 +1061,18 @@ class Desktop:
             else:
                 self.tree.insert("", "end", iid=iid, text=label)
         if focus not in self.items:
+            if self.selected not in self.items:
+                reading_top = None
             focus = self.selected if self.selected in self.items else next(iter(self.items), None)
         self.selected = focus
         self._update_task_find()
         if focus:
             self.tree.focus(focus)
             self.tree.selection_set(focus)
-            self.tree.see(focus)
+            if reading_top in self.items:
+                self.tree.yview_moveto(self.tree.index(reading_top) / len(self.items))
+            else:
+                self.tree.see(focus)
         self.paint()
 
     def async_call(self, label, work, done):

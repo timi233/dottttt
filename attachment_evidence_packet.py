@@ -46,6 +46,15 @@ _MATCH_ZH_END = re.compile(
 _MATCH_EN = re.compile(
     rf"which (?:of (?:(?:the|these) )?(?:{_NAT_EN_COUNT} )??)?{_NAT_EN_FILES} "
     rf"list (?P<field>{_NAT_QUOTED.pattern}) as +", _FLAGS)
+# Count-first aliases must still identify a complete quoted equality, not a
+# general request about a value. Preserve both literal operands unchanged.
+_MATCH_COUNTED_ZH = re.compile(
+    rf"(?:请问[，, ]*)?(?:在)?这 *(?P<count>{_CN_NUMBER}) *份(?:附件|文件)(?:里|中)[，,] *"
+    rf"(?P<field>{_NAT_QUOTED.pattern}) *等于 *")
+_MATCH_COUNTED_ZH_END = re.compile(r" *的是哪些(?:附件|文件)?[？?]")
+_MATCH_COUNTED_EN = re.compile(
+    rf"among these {_NAT_EN_COUNT} {_NAT_EN_FILES}, which (?:ones )?have "
+    rf"(?P<field>{_NAT_QUOTED.pattern}) equal to +", _FLAGS)
 _COVERAGE_HELP = ("请一次指定一个原文字段，例如：哪些附件缺少「负责人」字段？"
                   "只核对字段是否存在，不筛选部分附件。")
 _COVERAGE_ZH = re.compile(
@@ -60,7 +69,8 @@ _COVERAGE_EN = re.compile(
 def _match_question(text):
     # Require both operands to be literal and quoted. Never interpret a
     # second condition, subset, extra task or placeholder as a source value.
-    for head, end in ((_MATCH_ZH, _MATCH_ZH_END), (_MATCH_EN, _EN_END)):
+    for head, end in ((_MATCH_ZH, _MATCH_ZH_END), (_MATCH_EN, _EN_END),
+                      (_MATCH_COUNTED_ZH, _MATCH_COUNTED_ZH_END), (_MATCH_COUNTED_EN, _EN_END)):
         match = head.match(text)
         if match:
             quoted = _NAT_QUOTED.match(text, match.end())
