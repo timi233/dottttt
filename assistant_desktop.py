@@ -2114,13 +2114,15 @@ class AssistantWindow:
         top = ttk.Frame(outer)
         top.pack(fill="x")
         title_label = ttk.Label(top, text="Dottttt   个人助手", font=("TkDefaultFont", 16, "bold"))
-        title_label.pack(side="left")
         file_button = ttk.Button(top, text="多文件工作台 ↗", command=self.open_files)
         file_button.pack(side="right")
         refresh_button = ttk.Button(top, text="刷新", command=lambda: self.refresh(True))
         refresh_button.pack(side="right", padx=8)
         self.mobile_button = ttk.Button(top, text="手机与设备", command=self.open_mobile_devices)
         self.mobile_button.pack(side="right")
+        # Reserve each action's real requested width before allocating the
+        # status title. A long status must wrap, never push an action offscreen.
+        title_label.pack(side="left", fill="x", expand=True)
         self.connection = tk.StringVar(value=f"连接本机服务 127.0.0.1:{api.port}…")
         connection_label = ttk.Label(outer, textvariable=self.connection)
         connection_label.pack(anchor="w", pady=(3, 9))
@@ -2481,6 +2483,16 @@ class AssistantWindow:
         self._workspace_style = _style_native_workspace(self, outer, top, side, conv, connection_label, status_label)
         tight_chrome = False
 
+        def wrap_compact_title(event):
+            # Use Tk's actual remaining width (including native DPI and
+            # button padding), not a character count or fixed pixel cutoff.
+            if tight_chrome and event.width > 4:
+                available = event.width - 4
+                if int(title_label.cget("wraplength")) != available:
+                    title_label.configure(wraplength=available)
+
+        title_label.bind("<Configure>", wrap_compact_title, add="+")
+
         def show_connection(*_):
             # Collapse the address, not the model status. An existing thread's
             # transcript has no onboarding hint; configured is not connected.
@@ -2491,12 +2503,15 @@ class AssistantWindow:
                                                  if connected else display))
             if tight_chrome and connected:
                 model = self.snapshot.get("model_enabled")
-                title_label.configure(text=("模型已配置 · 未检查连通性" if model is True else
-                                            "本机已连 · 模型未启用" if model is False else
-                                            "本机已连 · 模型状态未确认"))
+                title_label.configure(font="TkHeadingFont",
+                                      wraplength=max(0, title_label.winfo_width() - 4),
+                                      text=("模型已配置 · 未检查连通性" if model is True else
+                                          "本机已连 · 模型未启用" if model is False else
+                                          "本机已连 · 模型状态未确认"))
                 connection_label.pack_forget()
             else:
-                title_label.configure(text="Dottttt   个人助手")
+                title_label.configure(text="Dottttt   个人助手", wraplength=0,
+                                      font=("TkDefaultFont", 16, "bold"))
                 if not connection_label.winfo_manager():
                     connection_label.pack(anchor="w", before=self.tabs if heading_status is not None else status_label,
                                           pady=(3, 3 if tight_chrome else 9))

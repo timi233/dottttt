@@ -51,6 +51,13 @@ class FirstRunHeader(unittest.TestCase):
             for width in (1024, 700, 1024, 700):
                 root.geometry(f"{width}x500"); root.update_idletasks()
                 self.assertEqual(root.winfo_width(), width)
+                # Making room for the actions must not clip or hide the
+                # offline model status on either resize direction.
+                heading, = (w for w in phone.master.winfo_children() if w.winfo_class() == "TLabel")
+                self.assertIn("模型未启用", str(heading.cget("text")))
+                self.assertTrue(heading.winfo_viewable())
+                self.assertGreaterEqual(heading.winfo_width(), heading.winfo_reqwidth())
+                self.assertGreaterEqual(heading.winfo_height(), heading.winfo_reqheight())
                 for w in actions:
                     self.assertTrue(w.winfo_viewable(), w["text"])
                     self.assertGreaterEqual(w.winfo_width(), w.winfo_reqwidth(),
