@@ -1442,19 +1442,22 @@ function paintRelationPlan(){
   const scope=Object.freeze({epoch:state.memory_create_epoch,thread:active,draft,raw,files:Object.freeze(files)});
   if(currentRelationScope(scope)){
    const candidate=proposeRowRelation(raw,files.length);
-   if(candidate)relationOffer=Object.freeze({scope,candidate:Object.freeze(candidate)});
+   // An empty composer can open the same editor by hand. Never infer
+   // fields from the filenames, or offer to rewrite a nonmatching draft.
+   if(candidate||raw==='')relationOffer=Object.freeze({scope,candidate:candidate?Object.freeze(candidate):null});
   }
  }
  const button=$('chatRelationPlanOpen'),offer=relationOffer;
+ button.textContent=offer&&!offer.candidate?'填写按表行核对计划':'预览按表行核对计划';
  button.hidden=button.disabled=!offer;
  button.onclick=offer?()=>{
   if(relationOffer!==offer||relationPlan||!currentRelationScope(offer.scope)||button.disabled)return;
   const plan={scope:offer.scope,composing:new Set(),mode:relationFieldFiles(offer.scope.files)?'equal':null};
   relationPlan=plan;relationOffer=null;button.hidden=button.disabled=true;button.onclick=null;
   button.setAttribute('aria-expanded','true');
-  $('chatRelationPlanOriginal').textContent=plan.scope.raw;
+  $('chatRelationPlanOriginal').textContent=plan.scope.raw||'原草稿为空。请按原件填写下面三个名称。';
   $('chatRelationPlanFiles').replaceChildren(...plan.scope.files.map((f,i)=>tag('li','附件 '+(i+1)+' · '+f.name+'（'+f.size+' 字节）')));
-  const values=[offer.candidate.entity_field,offer.candidate.entity,offer.candidate.target_field];
+  const values=offer.candidate?[offer.candidate.entity_field,offer.candidate.entity,offer.candidate.target_field]:['','',''];
   // A delayed IME/input event for a previous plan must target only its
   // detached editor, never this plan's newly created field with the same ID.
   relationFieldIds.forEach((id,i)=>{
@@ -1522,7 +1525,7 @@ function paintMixedFieldExample(){
  const input=$('prompt'),draft=chatFileDraft(),files=draft?.files.slice()??[];
  const eligible=accept=>Boolean(draft&&active===draft.thread&&chatFileDraft()===draft&&
   state.ready&&state.inline_attachments_enabled&&state.threads.some(t=>idOf(t)===active)&&
-  !sending&&!threadBusy&&!draft.attempt&&!fileWork&&!separateEditor&&!promptComposing&&input.value===''&&
+  !sending&&!threadBusy&&!draft.attempt&&!fileWork&&!separateEditor&&!relationPlan&&!promptComposing&&input.value===''&&
   draft.files.length===files.length&&draft.files.every((f,i)=>f===files[i])&&accept(files));
  function offer(id,accept,example,field){
   const button=$(id);
@@ -3058,13 +3061,17 @@ function captureFollowupPlanOverview(snapshot){
  followupPlanOverview={epoch:snapshot.memory_create_epoch,generation:followupGeneration,pairs:new Map([...indexFollowupPlans(snapshot)].map(([id,pair])=>
   [id,{followup:{...pair.followup},reminder:pair.reminder===null?null:{...pair.reminder}}]))};
 }
-function followupPlanLabel(id,index){
- const unknown='关联提醒：状态待核对',old=followupPlanOverview,current=index.get(id);
+function verifiedFollowupPair(id,index){
+ const old=followupPlanOverview,current=index.get(id);
  if(!old||!current||!followupScopeCurrent(old.epoch,old.generation)||followupPointer?.id===id||
-    pendingFollowupCompletions.has(id)||unverifiedFollowups.has(id)||reminderCancelChecks.has(current.followup.reminder_id))return unknown;
+    pendingFollowupCompletions.has(id)||unverifiedFollowups.has(id)||reminderCancelChecks.has(current.followup.reminder_id))return null;
  const observed=old.pairs.get(id);
- if(!observed||!pairIdentity(observed,current)||!pairForward(observed,current)||!pairForward(current,observed))return unknown;
- const plan=observed.reminder;
+ if(!observed||!pairIdentity(observed,current)||!pairForward(observed,current)||!pairForward(current,observed))return null;
+ return observed;
+}
+function followupPlanLabel(pair){
+ if(!pair)return '关联提醒：状态待核对';
+ const plan=pair.reminder;
  return '关联提醒：'+(plan===null?'未设置提醒':{scheduled:'待触发 · 本机服务须保持运行',
   fired:'已触发 · 不代表通知已读',cancelled:'已撤回 · 不会触发'}[plan.state]);
 }
@@ -3097,8 +3104,10 @@ function paintFollowupPlanStatuses(){
  const index=indexFollowupPlans(state);
  for(const label of labels){
   const id=label.closest('li')?.dataset.followupId;
-  const text=followupPlanLabel(id,index);
+  const pair=verifiedFollowupPair(id,index),text=followupPlanLabel(pair);
   if(label.textContent!==text)label.textContent=text;
+  const link=label.parentElement.querySelector('[data-linked-reminder]');
+  if(link)link.hidden=!pair?.reminder||pair.reminder.id!==link.dataset.linkedReminder;
  }
 }
 function putFollowupPair(snapshot,pair){
@@ -3554,7 +3563,7 @@ function drawReminders(rows){
   const key=JSON.stringify([epoch,generation,r,phase,creation,pendingFollowupPlan(r.id),completionStatus,missing,unmatched,changed,currentTerminal,blocked]);
   let li=reminderCards.get(key);
   if(!li){
-   li=tag('li',null,'record');if(isTaskId(r.id)){li.dataset.reminderId=r.id;li.tabIndex=-1}
+   li=tag('li',null,'record');if(isTaskId(r.id)){li.dataset.reminderId=r.id;li.id='reminder-record-'+r.id;li.tabIndex=-1}
    reminderCardIdentity.set(li,r);
    if(creation&&!phase){li.append(tag('p',pendingFollowupPlan(r.id)?'关联跟进创建回执待核对':'提醒创建回执待核对'),tag('small','只读核对原编号；可能已经生效。'))}
    else{
@@ -4383,7 +4392,7 @@ function drawFollowups(){
    followupCardIdentity.set(li,{epoch,generation,row:r});
    if(creation){li.append(tag('p','跟进创建回执待核对'),tag('small','只读核对原编号；关联提醒可能已经生效。'))}
    else{
-    const planStatus=tag('p',followupPlanLabel(r.id,plans),'mutestatus wrap');planStatus.dataset.followupPlanStatus='';
+    const planStatus=tag('p',followupPlanLabel(verifiedFollowupPair(r.id,plans)),'mutestatus wrap');planStatus.dataset.followupPlanStatus='';
     li.append(tag('p',textOf(r)),planStatus);
     if(r.due_at!==null&&r.due_at!==undefined)li.append(tag('p',followupPlanClock(r.due_at),'mutestatus wrap'));
     li.append(tag('small','下一步：'+r.next_step));
@@ -4395,6 +4404,22 @@ function drawFollowups(){
      else row.append(tag('small','原跟进信息不一致，不能确认完成状态。'));
     }else if(decision(r)==='open')row.append(btn('标为完成',()=>void completeFollowup(r,epoch,generation)));
     li.append(row);
+    if(isTaskId(r.reminder_id)){
+     const link=tag('a','查看关联提醒');link.href='#reminder-record-'+r.reminder_id;
+     link.dataset.linkedReminder=r.reminder_id;link.hidden=true;
+     link.addEventListener('click',event=>{
+      event.preventDefault();
+      if(link.hidden||!link.isConnected||!followupScopeCurrent(epoch,generation))return;
+      const plan=verifiedFollowupPair(r.id,indexFollowupPlans(state))?.reminder;
+      if(!plan||plan.id!==r.reminder_id)return;
+      const cards=$('reminders').querySelectorAll('[data-reminder-id="'+plan.id+'"]'),
+       target=cards.length===1?cards[0]:null,shown=target&&reminderCardIdentity.get(target);
+      if(!sameReminderCreate(plan,shown)||plan.state!==shown.state||plan.cancelled_at!==shown.cancelled_at)return;
+      $('reminderPanel').open=true;
+      target.focus({preventScroll:true});target.scrollIntoView({block:'nearest',inline:'nearest'});
+     });
+     li.append(link);
+    }
    }
   }
   cards.set(key,{li,check});

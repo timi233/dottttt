@@ -69,6 +69,17 @@ _PER_FILE_VALUE_QUESTIONS = (
 )
 
 
+# Scope-first imperatives list raw values per original, never a common
+# value or comparison. Parse every remaining character as a quoted list.
+_SCOPE_FIRST_VALUE_LISTS = (
+    (re.compile(r"这([两二三四五六七八2-8])份附件[，,] *(?:请)?逐份列出 *"),
+     re.compile(r"的(?:原文值|原始值)[。.]?")),
+    (re.compile(r"for each of these (two|three|four|five|six|seven|eight|[2-8]) attachments, "
+                r"(?:please )?list the original values of ", re.ASCII | re.IGNORECASE),
+     re.compile(r"[.]?")),
+)
+
+
 @dataclass(frozen=True, slots=True)
 class MixedFieldValues:
     """Explicit original-value listing, distinct from comparison and model questions."""
@@ -85,6 +96,13 @@ class MixedFieldValues:
                 if match:
                     field = _natural_label(match["label"], frozenset())
                     return cls((field,), _source_count(match["count"]))
+        for start, end in _SCOPE_FIRST_VALUE_LISTS:
+            match = start.match(text)
+            if match:
+                if len(text) > 1024 or _unsafe(text):
+                    raise ValueError("请逐份列出明确的原文字段。")
+                keys = tuple(_quoted_fields(text[match.end():], end))
+                return cls(keys, _source_count(match[1]))
         prefix = re.match(r"(?:请)?逐份列出这([一两二三四五六七八九十0-9]{1,4})份附件(?:[中里]的?|的) *(?:字段 *)?", text)
         # This narrow operation never takes over generic summarization or
         # the existing single-field location/comparison questions.

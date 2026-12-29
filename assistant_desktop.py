@@ -6803,12 +6803,46 @@ class AssistantWindow:
         class MemoryTextDialog(simpledialog.Dialog):
             def body(dialog, frame):
                 ttk.Label(frame, text=question, wraplength=420, justify="left").pack(anchor="w", pady=(0, 7))
-                dialog.entry = ttk.Entry(frame, width=44)
-                dialog.entry.pack(fill="x", expand=True)
-                dialog.entry.insert(0, initialvalue)
-                dialog.entry.selection_range(0, "end")
+                area = ttk.Frame(frame)
+                area.pack(fill="both", expand=True)
                 dialog.feedback = ttk.Label(frame, text="记忆正文：1 至 2048 字。", wraplength=420, justify="left")
                 dialog.feedback.pack(anchor="w", fill="x", pady=(7, 0))
+                dialog.multiline = False
+
+                def open_multiline(value, cursor="1.0"):
+                    dialog.multiline = True
+                    editor = self.tk.Text(area, width=44, height=6, wrap="word", undo=True, padx=5, pady=4)
+                    dialog.entry = editor
+                    scroll = ttk.Scrollbar(area, orient="vertical", command=editor.yview, takefocus=False)
+                    editor.configure(yscrollcommand=scroll.set)
+                    scroll.pack(side="right", fill="y")
+                    editor.pack(fill="both", expand=True)
+                    editor.insert("1.0", value)
+                    editor.edit_reset()
+                    editor.mark_set("insert", cursor)
+                    editor.see("insert")
+                    editor.bind("<Tab>", self.traverse_composer)
+                    editor.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
+                    if self.root.tk.call("tk", "windowingsystem") == "x11":
+                        editor.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
+                    dialog.feedback.configure(text="记忆正文：1 至 2048 字。回车换行；选“保存”才会提交。")
+
+                if "\n" in initialvalue:
+                    open_multiline(initialvalue)
+                else:
+                    entry = dialog.entry = ttk.Entry(area, width=44)
+                    entry.pack(fill="x", expand=True)
+                    entry.insert(0, initialvalue)
+                    entry.selection_range(0, "end")
+                    def expand():
+                        value, position = entry.get(), entry.index("insert")
+                        entry.destroy()
+                        expand_button.destroy()
+                        open_multiline(value, f"1.0 + {position} chars")
+                        dialog.initial_focus = dialog.entry
+                        dialog.entry.focus_set()
+                    expand_button = ttk.Button(area, text="多行编辑", command=expand)
+                    expand_button.pack(anchor="e", pady=(4, 0))
                 return dialog.entry
 
             def buttonbox(dialog):
@@ -6828,13 +6862,13 @@ class AssistantWindow:
                         event.widget.invoke()
                     return "break"
 
-                for widget in (dialog.entry, save, cancel):
+                for widget in ((save, cancel) if dialog.multiline else (dialog.entry, save, cancel)):
                     widget.bind("<Return>", activate)
                     widget.bind("<KP_Enter>", activate)
                 dialog.bind("<Escape>", dialog.cancel)
 
             def validate(dialog):
-                value = dialog.entry.get().strip()
+                value = (dialog.entry.get("1.0", "end-1c") if dialog.multiline else dialog.entry.get()).strip()
                 if not value or len(value) > 2048 or "\0" in value:
                     dialog.feedback.configure(text=f"当前 {len(value)} 字。请输入 1 至 2048 字，且不能包含空字符。原输入未丢弃，也未提交。")
                     return False
