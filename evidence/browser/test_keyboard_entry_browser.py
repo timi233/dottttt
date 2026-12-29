@@ -13,7 +13,7 @@ from http.client import RemoteDisconnected
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Timer, get_ident, local
-from time import monotonic
+from time import monotonic, monotonic_ns
 from unittest import TestCase, main
 from unittest.mock import patch
 from uuid import uuid4
@@ -517,11 +517,11 @@ def passive_poll_history(server, *hidden_in_creation_order):
 
 class LostReplyProbe:
     """Only observe this fixture's original dispatch; never query or retry on failure."""
-    def __init__(self):
+    def __init__(self, *, clock_ns=None):
         self.guard, self.active = Lock(), set()
         self.returned = self.raised = 0
         self.statuses = []
-        self.admission = AdmissionOutcome(lost_reply=True)
+        self.admission = AdmissionOutcome(lost_reply=True, clock_ns=clock_ns)
         self.first_admission = False
 
     def admit(self, original, *args, **kwargs):
@@ -537,6 +537,7 @@ class LostReplyProbe:
 
     @contextmanager
     def dispatch(self):
+        self.admission.on_dispatch()
         ident = get_ident()
         with self.guard:
             self.active.add(ident)
@@ -1211,7 +1212,7 @@ class OrdinaryKeyboardBrowser(TestCase):
         page.on("requestfailed", failed_write)
         page.on("response", status_response)
 
-        probe = LostReplyProbe()
+        probe = LostReplyProbe(clock_ns=monotonic_ns if commit else None)
         with lose_tracked_turn_reply(self.service, thread, commit=commit, probe=probe) as wire:
             page.locator("#prompt").fill(text)
             page.keyboard.press("Control+Enter")
@@ -1225,10 +1226,11 @@ class OrdinaryKeyboardBrowser(TestCase):
                     expect(page.locator("#prompt")).to_have_value(text)
                 expect(page.locator("#send")).to_be_enabled()
             except AssertionError as exc:
+                admission_at_failure = probe.admission.after_failure()
                 exc.add_note(f"Lost turn receipt: browser POSTs={len(attempted)}, "
                              f"browser failed POSTs={len(failed)}, server phases={[label for label, _ in wire]!r}, "
                              f"status GETs={len(lookups)} {status_codes!r}, page errors={len(self.errors)}; "
-                             f"{probe.snapshot()}; first admission={probe.admission.after_failure()}; "
+                             f"{probe.snapshot()}; first admission={admission_at_failure}; "
                              f"same-service background: {_background_sample(self.service)}")
                 raise
         [payload] = attempted
