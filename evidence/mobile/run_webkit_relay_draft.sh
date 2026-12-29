@@ -8,8 +8,10 @@ case "${1:-relay-draft}" in
   enrolled-readiness) module=evidence.mobile.test_enrolled_readiness_presenter_webkit ;;
   enrolled-native-browser) module=evidence.mobile.test_enrolled_native_browser_webkit ;;
   enrolled-invite-detach) module=evidence.mobile.test_enrolled_invite_detach ;;
+  phone-reference-reading) module=evidence.mobile.test_phone_reference_reading_webkit ;;
   phone-preferred-text-size) module=evidence.mobile.test_phone_preferred_text_size_webkit ;;
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
+  recurring-duplicate-identity) module=evidence.browser.check_recurring_duplicate_identity_webkit ;;
   recurring-keep-focus) module=evidence.browser.check_recurring_keep_focus_webkit ;;
   recurring-resume-cue) module=evidence.browser.check_recurring_resume_cue_webkit ;;
   recurring-readability) module=evidence.browser.check_recurring_readability_webkit ;;
@@ -31,6 +33,7 @@ case "${1:-relay-draft}" in
   workbench-create-late-edit) module=evidence.browser.check_workbench_create_late_edit_webkit ;;
   workbench-create-count) module=evidence.browser.check_workbench_create_count_webkit ;;
   workbench-create-receipt) module=evidence.browser.check_workbench_create_receipt_webkit ;;
+  workbench-export-receipt) module=evidence.browser.check_workbench_export_receipt_webkit ;;
   result-keyboard) module=evidence.browser.check_workbench_result_keyboard_webkit ;;
   result-switch) module=evidence.browser.check_workbench_result_switch_webkit ;;
   result-jump) module=evidence.browser.check_workbench_result_jump_webkit ;;

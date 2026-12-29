@@ -5372,11 +5372,17 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
   for(const id of ['rcText','rcRepeat','rcTime','rcZone'])$(id).disabled=busy;
   const list=$('rcRules'),focus=list.contains(document.activeElement)?document.activeElement.dataset.rcId:null;
   const rows=snapshot?.rules??[];
+  // Two independently saved rules may have the same text and plan. Display
+  // their exact receipt IDs only on those otherwise indistinguishable cards.
+  const planKey=r=>JSON.stringify([r.text,r.weekday,r.minute,r.zone]),counts=new Map();
+  for(const r of rows){const k=planKey(r);counts.set(k,(counts.get(k)||0)+1)}
   list.replaceChildren();
   if(!rows.length)list.append(tag('li',snapshot?'还没有周期规则。':'尚未读取规则。','meta'));
   for(const r of rows){
    const li=tag('li',null,'record rc-rule'),when=(r.weekday===null?'每天':'每'+days[r.weekday])+' '+r.minute+' · '+r.zone;
    const uncertain=[busyTarget,held].some(pointer=>pointer?.epoch===snapshot.epoch&&pointer.id===r.id);
+   const identity=counts.get(planKey(r))>1?'同名同计划 · 规则编号：'+r.id:'';
+   const controlName=label=>label+'：'+r.text+'，'+when+(identity?'，'+identity:'');
    const head=tag('div',null,'rc-rule-head');
    head.append(tag('p',r.text),tag('span',uncertain?'状态待核对':r.active?'已启用':'未启用',
     'rc-badge'+(!uncertain&&r.active?' active':'')));
@@ -5386,10 +5392,11 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
     tag('small',fixed?'固定偏移 · 不随夏令时变化':'地区时区 · 随当地时区规则变化'));
    const history=tag('small','最近触发日（规则时区）：'+(r.last_day??'尚无记录'),'rc-rule-history');
    li.append(head,plan,history);
+   if(identity)li.append(tag('small',identity,'rc-rule-history'));
    li.append(tag('small',uncertain||r.active?'下次实际触发时刻未核对。':'未启用时不会触发。','rc-rule-history'));
    const actions=tag('div',null,'line');
    const b=btn(r.active?'停用':'启用',()=>{if(list.contains(b))void operate(r.active?'stop':'start',r)});b.disabled=disabled;
-   b.dataset.rcId=r.id;b.setAttribute('aria-label',(r.active?'停用':'启用')+'：'+r.text+'，'+when);
+   b.dataset.rcId=r.id;b.setAttribute('aria-label',controlName(r.active?'停用':'启用'));
    actions.append(b);
    if(!r.active){
     const removing=removal===r;
@@ -5399,6 +5406,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
      if(removing){if(removal===r)void operate('delete',r);return}
      removal=r;paint();$('rcRules').querySelector('[data-rc-cancel]')?.focus();
     },'danger');
+    if(identity)remove.setAttribute('aria-label',controlName(remove.textContent));
     remove.dataset.rcDeleteId=r.id;remove.disabled=disabled;actions.append(remove);
     if(removing){const cancel=btn('保留规则',()=>{
       if(removal!==r||!list.contains(cancel)||!snapshot?.rules.includes(r))return;
@@ -5407,6 +5415,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
       // not start an inactive rule when the user just chose to keep it.
       list.querySelector('[data-rc-delete-id="'+r.id+'"]')?.focus();
      });
+     if(identity)cancel.setAttribute('aria-label',controlName(cancel.textContent));
      cancel.dataset.rcCancel='';actions.append(cancel)}
    }
    li.append(actions);list.append(li);

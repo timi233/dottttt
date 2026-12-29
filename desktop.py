@@ -41,7 +41,32 @@ def incomplete_field_listing_label(result):
         return "部分核对"
     if re.match(r"(?:[2-8] 份附件 · 未完成任何字段 · |未完成字段请求 · )完整字段 0/[1-8]。", head):
         return "未完成字段核对"
-    return ""
+    # A mixed comparison (as opposed to a raw-value listing) reports a
+    # disposition per field. Only inspect the generated disposition line:
+    # the same words may legitimately appear in an original value.
+    match = re.fullmatch(r"([2-8]) 份原件 · ([2-8]) 个原文字段逐份对照 · 未调用模型", head)
+    if not match:
+        return ""
+    count, total = map(int, match.groups())
+    files = result.get("files")
+    sections = result["text"].split("\n\n")
+    if type(files) is not list or len(files) != count or len(sections) != total + 1 or sections[0] != head:
+        return ""
+    missing, fields = 0, set()
+    for index, section in enumerate(sections[1:], 1):
+        lines = section.split("\n", 2)
+        label = re.fullmatch(rf"字段 {index} · 「([\w][\w ./\-]{{0,63}})」", lines[0])
+        if len(lines) != 3 or not label or label[1] in fields:
+            return ""
+        field = label[1]
+        fields.add(field)
+        if lines[1] == "证据不全，无法判定一致或冲突，不显示该字段的部分值。":
+            missing += 1
+        elif lines[1] != f"字段「{field}」记录的值不同，未选择其中任何一份作为答案。":
+            agree = re.escape(f"已逐份核对字段「{field}」：{count} 份原件均记录为 ")
+            if not re.fullmatch(agree + r'"(?:[^"\\]|\\.)*"。', lines[1]):
+                return ""
+    return "未完成字段核对" if missing == total else "部分核对" if missing else ""
 
 
 def _task_display_state(task):
@@ -878,6 +903,10 @@ class Desktop:
                     if view.compare(start, "==", end):
                         end = f"{start} +1c"
                     view.tag_add("source_line", start, end)
+                    # The visible locator and the next keyboard selection must
+                    # start at the same original character.
+                    view.tag_remove("sel", "1.0", "end")
+                    view.mark_set("insert", start)
                     view.see(start)
                     message.set(f"已定位到 Word 正文第 {number} 段。" if word else f"已定位到原文第 {number} 行。")
                     return "break"
@@ -886,6 +915,8 @@ class Desktop:
                 line_entry.bind("<Return>", jump)
             view.pack(fill="both", expand=True, padx=10, pady=6)
             view.insert("1.0", text or ("这份 Word 没有正文段落。" if word else "这是空文件。"))
+            view.mark_set("insert", "1.0")
+            view.yview_moveto(0)
             view.configure(state="disabled")
             btn = ttk.Button(popup, text="关闭原文", command=popup.destroy)
             btn.pack(pady=(0, 6))

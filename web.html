@@ -6,6 +6,7 @@
 #downloadResult{display:inline-flex;align-items:center;margin:3px 0 9px;padding:7px 12px;border:1px solid #b8d0c0;border-radius:7px;background:#edf5ee;color:#174c37;font-size:.88rem;font-weight:650;text-decoration:none}#downloadResult:hover{background:#e1eee4}#downloadResult:focus-visible{outline:3px solid #559cdb;outline-offset:2px}
 #sources li{display:flex;align-items:baseline;gap:6px 10px;flex-wrap:wrap}#sources button{font-size:.82rem;padding:4px 8px}#sourcePreview{margin-top:12px;padding:10px;border:1px solid #d3dfd7;border-radius:8px}#sourcePreview h3{margin:0;overflow-wrap:anywhere}
 #hint.withheld{font-weight:650;color:#79471c}
+#exportStatus:empty{display:none}
 #createReceiptStatus:empty,#continuedDraftStatus:empty{min-height:0;margin:0}
 #reviewTaskRecords{margin:0 0 10px}
 #taskRecordsHeading:focus{outline:2px solid #377459;outline-offset:3px}
@@ -113,7 +114,8 @@
 <p class="muted" id="withheldNote" hidden>这次没有给出结论：尚不能核实附件能否支持这个问题。可打开原文核对，或指定需要逐份核对的原文字段。</p>
 <p class="muted wrap" id="withheldNextStep" hidden>这不代表原件里没有答案。可在下方的「原始附件」查看或下载原件。若要核对按「字段：值」书写的 TXT、LOG 或 MD，可点「＋ 新任务」，例如问：<strong>每份附件的负责人是谁？</strong>只核对原文，不作推断。</p>
 <p class="muted" id="draftNote" hidden>这是一份模型草稿。附件清单只说明使用了哪些文件，不代表草稿中的说法有原文支持。</p>
-<a id="downloadResult" download="workbench-result.md" hidden>下载结果与来源（Markdown）</a>
+<a id="downloadResult" download="workbench-result.md" aria-describedby="exportStatus" hidden>下载结果与来源（Markdown）</a>
+<p id="exportStatus" class="muted wrap" role="status"></p>
 <div class="bar" id="wordCitationLinks" role="group" aria-label="查看 Word 引用原文" hidden></div>
 <div class="bar" id="xlsxCitationLinks" role="group" aria-label="核对 Excel 引用" hidden>
 <label for="xlsxCitationCell">结果中的单元格</label><select id="xlsxCitationCell"></select>
@@ -859,6 +861,43 @@ function drawWordCheck(task,withheld){
  open.hidden=!valid;
  if(valid)open.href='#task='+origin;else open.removeAttribute('href');
 }
+// Export the one explicitly chosen, server-verified snapshot. A non-200
+// response is an in-page refusal, never a JSON error saved as Markdown.
+let exportTask=null,exportRequest=null;
+function exportState(taskId){
+ if(taskId===exportTask)return;
+ exportRequest?.abort();exportRequest=null;exportTask=taskId;
+ el('exportStatus').textContent='';
+}
+el('downloadResult').onclick=async e=>{
+ // Keep the normal link target for the browser's own context-menu actions.
+ if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+ e.preventDefault();
+ const id=exportTask,link=e.currentTarget,filename='workbench-result.md';
+ const path='/api/tasks/'+id+'/result.md',status=el('exportStatus');
+ if(!id||id!==selected||link.hidden||link.getAttribute('href')!==path||exportRequest)return;
+ const request=new AbortController();exportRequest=request;
+ const current=()=>exportRequest===request&&exportTask===id&&selected===id&&!link.hidden;
+ status.textContent='正在准备当前任务的 Markdown 文件…';
+ try{
+  const r=await fetch(path,{signal:request.signal,cache:'no-store',redirect:'error'});
+  if(!current())return;
+  if(r.status!==200||r.headers.get('Content-Type')?.split(';')[0].trim()!=='text/markdown'||
+     r.headers.get('Content-Disposition')!=='attachment; filename='+filename){
+   status.textContent=r.status===409?'未下载：此刻无法核对结果与来源。':'未下载：未收到有效的结果文件。';
+   return;
+  }
+  const data=await r.blob();
+  if(!current())return;
+  if(!data.size||String(data.size)!==r.headers.get('Content-Length'))throw Error();
+  const url=URL.createObjectURL(data),save=document.createElement('a');
+  try{
+   save.href=url;save.download=filename;document.body.append(save);save.click();
+  }finally{save.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
+  status.textContent='已交给浏览器下载：'+filename+'。保存情况请查看浏览器下载记录。';
+ }catch{if(current())status.textContent='未下载：未能取得完整的结果文件。';}
+ finally{if(exportRequest===request)exportRequest=null}
+};
 function draw(){
  el('new').disabled=busy;drawTaskList();
  const task=items.find(t=>t.batch_id===selected);
@@ -872,6 +911,7 @@ function draw(){
  attach.hidden=!canAttach;
  if(canAttach)attach.href='/assistant#attach='+task.batch_id;else attach.removeAttribute('href');
  const download=el('downloadResult'),canDownload=task?.state==='complete'&&task.result&&/^[a-f0-9]{32}$/.test(task.batch_id);
+ exportState(canDownload?task.batch_id:null);
  download.hidden=!canDownload;
  if(canDownload)download.href='/api/tasks/'+task.batch_id+'/result.md';else download.removeAttribute('href');
  const r=task?.result,withheld=task?.state==='complete'&&

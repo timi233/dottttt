@@ -401,9 +401,9 @@ const MARKUP = `
             aria-keyshortcuts="Control+Enter Meta+Enter" disabled><span>发送</span><span aria-hidden="true">↗</span></button>
         </div>
         <details class="mc-previous" data-el="previous" hidden>
-          <summary>对照上一条回复</summary>
+          <summary data-el="previousTitle">对照上一条回复</summary>
           <p class="mc-previous-note">仅供对照，这条回复不会随新消息发送。</p>
-          <p data-el="previousReply"></p>
+          <p data-el="previousReply" tabindex="0" role="region"></p>
         </details>
       </form>
     </div>
@@ -431,6 +431,8 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
   const content = template.content.firstElementChild;
   const elements = Object.fromEntries([...content.querySelectorAll('[data-el]')].map(node => [node.dataset.el, node]));
   const prefix = 'mobile-conversation-' + (++instance);
+  elements.previousTitle.id = prefix + '-previous-title';
+  elements.previousReply.setAttribute('aria-labelledby', elements.previousTitle.id);
   elements.question.id = prefix + '-question';
   elements.questionToggle.setAttribute('aria-controls', elements.question.id);
   elements.draft.id = prefix + '-draft';

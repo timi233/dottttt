@@ -4,13 +4,13 @@
 
 ## 当前候选：能否交付
 
-**不能正式交付。** 以下是 R126 [`7f5ae77`](https://github.com/timi233/dottttt/commit/7f5ae77b422741131f056732158d59ad3082c7c4) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
+**不能正式交付。** 以下是 R127 [`b87e301`](https://github.com/timi233/dottttt/commit/b87e301751857a10a88ed764738a29520a86025d) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
 
-- **Windows：普通安装通过，源码回归失败 1 项。** [安装作业](https://github.com/timi233/dottttt/actions/runs/52447842924/job/162246374137) 全部步骤成功，合成手机组 34/34、键盘组 32/32。[源码作业](https://github.com/timi233/dottttt/actions/runs/52447842924/job/162246374482) 普通回归 2888 项，1818 通过、1069 条件跳过、1 失败；同名文件保持断言未按现有 Windows 路径归一化规则比较。随后旧首写候选仍因 `assistant_store.py` 基线不同拒绝运行。托管服务器不是 Windows 11 标准用户环境。
-- **Ubuntu、Arch：完整源码通过；Arch 开发包通过；Ubuntu 开发包附加验收 187/188。** [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52447842954/job/162246374618) 2726 项、2384 通过、342 条件跳过、0 失败；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/52447842954/job/162246374725) 2726 项、2322 通过、404 条件跳过、0 失败，两个作业后续专项通过。[Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52447842940/job/162246374174) 开发安装专项 188/188。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52447842940/job/162246374546) 构建、安装和回放通过，但附加专项第二次 Excel 原件核对未观察到预期请求；原因未确定。不得计为完整验收。
-- **macOS：普通源码和普通冻结应用安装通过，实际目录选择未通过。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52447842954/job/162246374290) 普通回归 2873 项、2181 通过、692 条件跳过、0 失败，后续专项通过。[冻结包作业](https://github.com/timi233/dottttt/actions/runs/52447842985/job/162246373996) 普通安装回放及已持句柄读写 4/4 通过；真实 Aqua 目录选择仍为 `rc=22, posted=0`，未验证选中目录与持有句柄一致。签名、公证、正式分发仍未验收。
+- **Windows：普通安装及普通源码回归通过。** [安装作业](https://github.com/timi233/dottttt/actions/runs/52453601776/job/162265364027) 全部步骤成功，合成手机组 34/34、键盘组 32/32。[源码作业](https://github.com/timi233/dottttt/actions/runs/52453601776/job/162265364234) 普通回归 2888 项，1819 通过、1069 条件跳过、0 失败；随后旧首写候选仍因 `assistant_store.py` 基线不同拒绝运行。托管服务器不是 Windows 11 标准用户环境。
+- **Ubuntu、Arch：完整源码和开发包通过。** [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52453601739/job/162265364004) 2726 项、2384 通过、342 条件跳过、0 失败；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/52453601739/job/162265364204) 2726 项、2322 通过、404 条件跳过、0 失败，两个作业后续专项通过。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52453601754/job/162265364400) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52453601754/job/162265364021) 附加验收均 188/188；未将其解释为 R126 偶发失败的已证实根因。非正式发行验收。
+- **macOS：普通源码和普通冻结应用安装通过，实际目录选择未通过。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52453601739/job/162265364330) 普通回归 2873 项、2181 通过、692 条件跳过、0 失败，后续专项通过。[冻结包作业](https://github.com/timi233/dottttt/actions/runs/52453601699/job/162265364093) 普通安装回放及已持句柄读写 4/4 通过；真实 Aqua 目录选择仍为 `rc=22, posted=0`，未验证选中目录与持有句柄一致。签名、公证、正式分发仍未验收。
 
-本轮仅修正两个测试：Windows 使用产品既有源键归一化规则；Excel 测试将选择和已映射按钮的单次点击分开，保留精确请求、回执、数量及超时断言。合并后隔离实际 Tk/HTTP 定向 2/2 通过。Ubuntu 原失败未在本地复现，不能以本地通过消除托管失败，仍待独立托管验证。
+R127 两项测试调整已在对应托管套件中通过，未改变产品功能或正式放行条件。
 
 | 待放行项 | 执行前必须具备 | 验收人员从实际入口应看到什么 |
 | --- | --- | --- |

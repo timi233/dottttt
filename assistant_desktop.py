@@ -2697,7 +2697,20 @@ class AssistantWindow:
         self.attach_button = ttk.Button(bar, text="＋ 附件", command=self.choose_chat_attachments, state="disabled")
         self.attach_button.pack(side="left")
         self.attachment_summary = tk.StringVar(value="新建会话后可加入附件")
-        ttk.Label(bar, textvariable=self.attachment_summary).pack(side="left", padx=(7, 0))
+        summary_label = ttk.Label(bar, textvariable=self.attachment_summary, justify="left")
+        summary_label.pack(side="left", padx=(7, 0))
+
+        def fit_first_attachment_hint(_event):
+            # A first-time owner must be able to read the sequence before
+            # clicking: the new conversation is confirmed before picking files.
+            # Keep the action fixed and wrap only its first-run explanation.
+            available = bar.winfo_width() - self.attach_button.winfo_reqwidth() - 7
+            wrap = max(1, available - 4) if self.chat_id is None and available > 0 else 0
+            if summary_label.winfo_pixels(str(summary_label["wraplength"]) or "0") != wrap:
+                summary_label.configure(wraplength=wrap)
+
+        bar.bind("<Configure>", fit_first_attachment_hint, add="+")
+        self.attach_button.bind("<Configure>", fit_first_attachment_hint, add="+")
         self.attachment_link = ttk.Button(bar, text="查看附件任务 ↗", command=self.open_chat_attachment_task)
         self.attachment_history_button = ttk.Button(history_before.master if history_before is not None else area,
                                                     text="本会话的附件记录", style=result_button_style,
