@@ -24,7 +24,7 @@ class MixedFieldValuesWeb(TestCase):
         self.poll();self.choose(a)
         self.b.act("(()=>{const p=new DataTransfer();for(const [n,s] of "+json.dumps(data)+
                    "){p.items.add(new File([Uint8Array.from(atob(s),c=>c.charCodeAt(0))],n))}"
-                   "$('prompt').value="+json.dumps(Q)+";filePickerThread=active;"
+                   "$('prompt').value="+json.dumps(Q.replace("附件中","附件里的"))+";filePickerThread=active;"
                    "$('chatFilePicker').files=p.files;$('chatFilePicker').dispatchEvent(new Event('change'));})()")
         self.b.expect("$('chatFiles').children.length===3&&!$('send').disabled","three actual files not staged")
         with self.observe() as traffic:
@@ -58,7 +58,7 @@ class MixedFieldValuesWeb(TestCase):
         raws=[[n,b64encode(raw).decode()] for n,raw,_ in rows]
         self.b.act("(()=>{const p=new DataTransfer();for(const [n,s] of "+json.dumps(raws)+
                    "){p.items.add(new File([Uint8Array.from(atob(s),c=>c.charCodeAt(0))],n))}"
-                   "$('prompt').value="+json.dumps(Q)+";filePickerThread=active;"
+                   "$('prompt').value="+json.dumps(Q.replace("附件中","附件中的"))+";filePickerThread=active;"
                    "$('chatFilePicker').files=p.files;$('chatFilePicker').dispatchEvent(new Event('change'));})()")
         self.b.expect("$('chatFiles').children.length===3&&!$('send').disabled","three actual partial originals not staged")
         self.b.act("$('send').click()")

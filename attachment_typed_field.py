@@ -67,7 +67,7 @@ class MixedFieldValues:
     def parse(cls, instruction):
         from literal_fields import _quoted_fields, _source_count, _unsafe
         text = instruction.strip()
-        prefix = re.match(r"(?:请)?逐份列出这([一两二三四五六七八九十0-9]{1,4})份附件(?:中|的) *(?:字段 *)?", text)
+        prefix = re.match(r"(?:请)?逐份列出这([一两二三四五六七八九十0-9]{1,4})份附件(?:[中里]的?|的) *(?:字段 *)?", text)
         # This narrow operation never takes over generic summarization or
         # the existing single-field location/comparison questions.
         if not prefix or not re.search(r"的(?:原文值|原始值)", text):

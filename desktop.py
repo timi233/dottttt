@@ -1202,11 +1202,37 @@ class Desktop:
                                              filetypes=filetypes)
         if not paths or not batch:
             return
-        if not self.word_available and any(Path(path).suffix.lower() == ".docx" for path in paths):
-            self.status.set("当前本机服务未声明支持添加 Word；本次没有发送任何附件。")
+        # Chooser filters are hints, not validation. Check every name before
+        # uploading even the first file: a valid prefix could fill the last
+        # slot and start an irreversible, incomplete selection. Do not read
+        # file contents here; LocalAPI.upload still validates the actual file.
+        for path in paths:
+            file = Path(path)
+            suffix = file.suffix.lower()
+            if suffix == ".docx" and not self.word_available:
+                reason = "当前本机服务未声明支持添加 Word"
+            elif suffix == ".xlsx" and not self.xlsx_available:
+                reason = "当前本机服务未声明支持添加 Excel"
+            elif suffix not in (*EXTENSIONS, ".xlsx", ".docx"):
+                reason = f"不支持所选文件的格式：{file.name}"
+            else:
+                continue
+            self.status.set(f"{reason}；本次没有发送任何附件。请重新选择。")
             return
         def work():
+            from inbox import MAX_FILES
             t = self.api.task(batch)
+            if t["state"] == "collecting":
+                # Snapshot only. New names prove at least this many new
+                # events; a familiar name neither proves nor rules out a
+                # replay. The service still checks the full original, and
+                # concurrent changes may still interrupt the upload loop.
+                files = t["files"]
+                remaining = (t["expected"] if t["expected"] is not None else MAX_FILES) - len(files)
+                new_names = {Path(p).name for p in paths} - {f["filename"] for f in files}
+                if len(new_names) > remaining:
+                    return t, (f"此任务还能收 {remaining} 个新文件，本次至少选了 {len(new_names)} 个新文件。"
+                               "本次没有发送任何附件。请重新选择。")
             for i, path in enumerate(paths, 1):
                 self.events.put(("progress", None, f"正在添加 {i}/{len(paths)}：{Path(path).name}"))
                 try:

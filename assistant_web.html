@@ -3180,7 +3180,12 @@ async function completeFollowup(target,epoch,generation){
  const current=()=>followupScopeCurrent(epoch,generation)&&!pending.has(lock)&&!unverifiedFollowups.has(id)&&
   followupPointer?.id!==id&&exactFollowupRow(target)?.state==='open';
  if(!isTaskId(id)||!current())return;
- if(!confirm('标为完成？该事项未响的提醒会撤回。')||!current())return;
+ // Completion also dismisses this item's fired unread notice. Describe
+ // both possible outcomes rather than assuming the snapshot is still current.
+ const effect=target.reminder_id===null&&target.due_at===null?'此事项未设置关联提醒。':
+  '未触发的关联提醒会撤回；如已触发，其未读通知会移出未读列表。';
+ const review='将这条跟进标为完成？\n'+effect+'\n事项编号：'+id+'\n事项：'+target.text;
+ if(!confirm(review)||!current())return;
  const check={row:target,epoch,retired:false};
  pending.add(lock);pendingFollowupCompletions.set(id,check);drawReminders(state.reminders);
  const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),followupReceiptTimeout);
@@ -4269,7 +4274,9 @@ function drawFollowups(){
     const planStatus=tag('p',followupPlanLabel(r.id,plans),'mutestatus wrap');planStatus.dataset.followupPlanStatus='';
     li.append(tag('p',textOf(r)),planStatus);
     if(r.due_at!==null&&r.due_at!==undefined)li.append(tag('p',followupPlanClock(r.due_at),'mutestatus wrap'));
-    li.append(tag('small','下一步：'+r.next_step));const row=tag('div',null,'line');row.append(tag('small',stateNames[decision(r)]));
+    li.append(tag('small','下一步：'+r.next_step));
+    if(isTaskId(r.id))li.append(tag('p','事项编号：'+r.id,'mutestatus wrap'));
+    const row=tag('div',null,'line');row.append(tag('small',stateNames[decision(r)]));
     if(check){
      if(check.retired||check.epoch!==epoch)row.append(tag('small',changedFollowupService));
      else if(exact)row.append(btn('核对完成状态',()=>void checkFollowupCompletion(check.row)));

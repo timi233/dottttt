@@ -92,6 +92,80 @@ class PerFileWorkbenchNative(TestCase):
         self.assertEqual(len(api.tasks()), 1)
         model.assert_not_called()
 
+    def test_invalid_later_selection_leaves_partial_batch_open_for_corrected_files(self):
+        directory, api, view, model, wait_for = self.workbench()
+        task = api.create(EVIDENCE_EXAMPLE, 2)["batch_id"]
+        def original(name, body):
+            path = directory / name
+            path.write_text(body, encoding="utf-8")
+            return str(path)
+        kept = original("已收.txt", "负责人：甲")
+        wrong = original("不应先写入.txt", "负责人：错")
+        unsupported = original("不支持.pdf", "合成数据")
+        correct = original("重新选择.txt", "负责人：乙")
+        api.upload(task, kept)
+        view.refresh_btn.invoke()
+        wait_for(lambda: view.selected == task)
+        self.assertEqual(view.items[task]["ready"], 1)
+        draft = "下一项任务还未提交"
+        view.prompt.insert("1.0", draft)
+        # A native picker filter is only a hint: an OS chooser can return a
+        # typed filename. The valid prefix would otherwise seal the batch.
+        with patch.object(api, "upload", wraps=api.upload) as upload, \
+                patch("tkinter.filedialog.askopenfilenames", return_value=(wrong, unsupported)):
+            view.add_btn.invoke()
+            wait_for(lambda: not view.busy)
+            current = api.task(task)
+            self.assertEqual((current["state"], [f["filename"] for f in current["files"]]),
+                             ("collecting", [Path(kept).name]))
+            upload.assert_not_called()
+        self.assertIn("不支持.pdf", view.status.get())
+        self.assertIn("本次没有发送任何附件", view.status.get())
+        self.assertTrue(view.add_btn.instate(["!disabled"]))
+        with patch("tkinter.filedialog.askopenfilenames", return_value=(correct,)):
+            view.add_btn.invoke()
+        wait_for(lambda: view.items[task]["state"] == "complete")
+        self.assertEqual([f["filename"] for f in api.task(task)["files"]],
+                         [Path(kept).name, Path(correct).name])
+        self.assertEqual(view.prompt.get("1.0", "end-1c"), draft)
+        self.assertEqual(len(api.tasks()), 1)
+        model.assert_not_called()
+
+    def test_too_many_distinct_new_names_does_not_seal_batch_but_replay_plus_one_fits(self):
+        directory, api, view, model, wait_for = self.workbench()
+        task = api.create(EVIDENCE_EXAMPLE, 2)["batch_id"]
+        kept, extra, correct = [directory / name for name in ("最初.txt", "多选.txt", "正确.txt")]
+        for p in (kept, extra, correct):
+            p.write_text("负责人：" + p.stem, encoding="utf-8")
+        view.refresh_btn.invoke()
+        wait_for(lambda: view.selected == task)
+        self.assertEqual(view.items[task]["ready"], 0)
+        # Another client fills one slot *after* this view's list; do not
+        # use the cached display to permit a selection that cannot fit.
+        api.upload(task, kept)
+        with patch.object(api, "upload", wraps=api.upload) as upload, \
+                patch("tkinter.filedialog.askopenfilenames", return_value=(str(extra), str(correct))):
+            view.add_btn.invoke()
+            wait_for(lambda: not view.busy)
+            current = api.task(task)
+            self.assertEqual((current["state"], [f["filename"] for f in current["files"]]),
+                             ("collecting", [kept.name]))
+            upload.assert_not_called()
+        self.assertIn("还能收 1", view.status.get())
+        self.assertIn("本次没有发送任何附件", view.status.get())
+        self.assertEqual(view.items[task]["ready"], 1)
+        # Two selections for one slot are valid when one is an exact
+        # replay. Never deduplicate by display name or skip the real proof.
+        with patch.object(api, "upload", wraps=api.upload) as upload, \
+                patch("tkinter.filedialog.askopenfilenames", return_value=(str(kept), str(correct))):
+            view.add_btn.invoke()
+            wait_for(lambda: view.items[task]["state"] == "complete")
+            self.assertEqual([c.args for c in upload.call_args_list],
+                             [(task, str(kept)), (task, str(correct))])
+        self.assertEqual([f["filename"] for f in api.task(task)["files"]], [kept.name, correct.name])
+        self.assertEqual(len(api.tasks()), 1)
+        model.assert_not_called()
+
     def test_long_file_list_has_direct_keyboard_result_navigation(self):
         directory, api, view, model, wait_for = self.workbench()
         key = api.create(EVIDENCE_EXAMPLE, 8)["batch_id"]

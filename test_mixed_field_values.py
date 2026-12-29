@@ -131,6 +131,66 @@ class MixedFieldValues(TestCase):
                 self.assertNotIn(hidden,result["text"])
         self.model.assert_not_called()
 
+    def test_natural_locative_three_originals_export_and_cold_reopen(self):
+        reports = []
+        rows = material()
+        with running_service(self.path) as port:
+            for locative in ("中的", "里的"):
+                prompt = Q.replace("附件中", "附件"+locative)
+                with self.subTest(locative=locative):
+                    task, _, result = self.start(port, rows, prompt=prompt)
+                    self.assertEqual(result["mode"], "literal-fields")
+                    self.assertEqual(result["files"], [
+                        {"filename": name, "sha256": digest} for name, _, digest in rows])
+                    report = result["text"]
+                    self.assertIn("完整字段 3/3", report)
+                    for exact in ('附件 1 · "三号盘点.txt" · 第 3 行："MDL-712"',
+                                  '附件 2 · "四号盘点.docx" · 正文第 2 段："MDL-714"',
+                                  '附件 3 · "清单.xlsx" · 工作表 "项目"，字段 A8 / 值 B8："MDL-716"',
+                                  '"000915"〔原文类型：文本〕', '"917"〔原文类型：数值（未格式化）〕'):
+                        self.assertIn(exact, report)
+                    self.assertNotIn("MDL-711", report)
+                    code, md = self.call(port, task+"/result.md")
+                    self.assertEqual(code, 200)
+                    self.assertIn(report.encode(), md)
+                    reports.append((task, result, md))
+        with running_service(self.path) as port:
+            for task, result, md in reports:
+                self.assertEqual(self.call(port, task)[1]["result"], result)
+                self.assertEqual(self.call(port, task+"/result.md"), (200, md))
+        self.model.assert_not_called()
+
+    def test_old_unanswered_locative_result_is_not_reinterpreted_on_restart(self):
+        from attachment_typed_field import MixedFieldValues
+        question = Q.replace("附件中", "附件里的")
+        original = MixedFieldValues.parse
+        with patch.object(MixedFieldValues, "parse", side_effect=lambda q:
+                          None if q == question else original(q)):
+            with running_service(self.path) as port:
+                task, _, old = self.start(port, material(), prompt=question)
+                self.assertEqual(old["mode"], "attachment-withheld")
+                self.assertNotIn("MDL-712", old["text"])
+                code, md = self.call(port, task+"/result.md")
+                self.assertEqual(code, 200)
+        with running_service(self.path) as port:
+            self.assertEqual(self.call(port, task)[1]["result"], old)
+            self.assertEqual(self.call(port, task+"/result.md"), (200, md))
+        self.model.assert_not_called()
+
+    def test_locative_aliases_preserve_scope_and_exact_field_boundaries(self):
+        from attachment_typed_field import MixedFieldValues
+        from server import desktop_lookup
+        canonical = MixedFieldValues.parse(Q)
+        for word in ("中", "中的", "里", "里的", "的"):
+            question = Q.replace("附件中", "附件"+word)
+            self.assertEqual(desktop_lookup(question, expected=3), canonical)
+            for altered in (question+"但只列最新一份", question.replace("「设备型号」", "前两份「设备型号」"),
+                            question.replace("「报价」", "「设备型号」")):
+                with self.subTest(altered=altered), self.assertRaises(ValueError):
+                    desktop_lookup(altered, expected=3)
+            with self.assertRaises(ValueError):
+                desktop_lookup(question, expected=2)
+
     def test_parser_never_ignores_added_condition_or_wrong_source_count(self):
         from attachment_typed_field import MixedFieldValues
         from server import desktop_lookup
