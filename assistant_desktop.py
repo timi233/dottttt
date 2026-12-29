@@ -2482,8 +2482,8 @@ class AssistantWindow:
         tight_chrome = False
 
         def show_connection(*_):
-            # In a short connected window, the address is redundant. Keep
-            # offline mode in the title and keep full connection errors visible.
+            # Collapse the address, not the model status. An existing thread's
+            # transcript has no onboarding hint; configured is not connected.
             connected = self.connection.get().startswith("127.0.0.1:")
             if self._workspace_style:
                 display = self.connection.get()
@@ -2491,7 +2491,9 @@ class AssistantWindow:
                                                  if connected else display))
             if tight_chrome and connected:
                 model = self.snapshot.get("model_enabled")
-                title_label.configure(text="本机助手" if model is not False else "离线助手")
+                title_label.configure(text=("模型已配置 · 未检查连通性" if model is True else
+                                            "本机已连 · 模型未启用" if model is False else
+                                            "本机已连 · 模型状态未确认"))
                 connection_label.pack_forget()
             else:
                 title_label.configure(text="Dottttt   个人助手")

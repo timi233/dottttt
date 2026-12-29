@@ -584,7 +584,7 @@ class Desktop:
         self.find_entry.pack(side="left", fill="x", expand=True)
         self.find_next = ttk.Button(search, text="下一项", width=-1, command=self._find_task)
         self.find_next.pack(side="left", padx=(3, 0))
-        self.find_status = tk.StringVar(master=root, value="任务要求、状态或编号")
+        self.find_status = tk.StringVar(master=root, value="要求、文件名、状态或编号")
         ttk.Label(left, textvariable=self.find_status).pack(anchor="w")
         self._find_index = {}
         self._find_matches = ()
@@ -1001,7 +1001,7 @@ class Desktop:
         elif self.find_query.get().strip():
             message = f"{len(matches)} 项匹配"
         else:
-            message = "任务要求、状态或编号"
+            message = "要求、文件名、状态或编号"
         self.find_status.set(message)
         self.find_next.state(["!disabled" if matches else "disabled"])
 
@@ -1051,8 +1051,14 @@ class Desktop:
         for n, (iid, stage, title) in enumerate(rows):
             suffix = iid[-8:]
             key = suffix if suffixes[suffix] == 1 else iid
+            # Index only filenames already shown in this task's detail view.
+            # Do not inspect original bytes, rendered answers or their digests.
+            task = self.items[iid]
+            visible_files = withheld_sources(task) or task.get("files") or ()
+            names = " ".join(f["filename"] for f in visible_files
+                             if isinstance(f, dict) and isinstance(f.get("filename"), str))
             self._find_index[iid] = unicodedata.normalize(
-                "NFKC", f"{title} {stage} #{iid} #{suffix}").casefold()
+                "NFKC", f"{title} {stage} #{iid} #{suffix} {names}").casefold()
             prefix = f"#{key} · " if prefixes[stage, title[:8]] > 1 else ""
             label = f"{prefix}{stage}  ·  {title[:28]}{'…' if len(title) > 28 else ''}"
             if self.tree.exists(iid):

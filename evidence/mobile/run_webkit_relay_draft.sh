@@ -11,6 +11,7 @@ case "${1:-relay-draft}" in
   phone-reference-reading) module=evidence.mobile.test_phone_reference_reading_webkit ;;
   phone-preferred-text-size) module=evidence.mobile.test_phone_preferred_text_size_webkit ;;
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
+  workbench-source-reading-intent) module=evidence.browser.check_workbench_source_reading_intent_webkit ;;
   workbench-mixed-withheld) module=evidence.browser.check_workbench_mixed_withheld_webkit ;;
   mixed-comparison-status) module=evidence.browser.check_mixed_comparison_status_webkit ;;
   recurring-duplicate-identity) module=evidence.browser.check_recurring_duplicate_identity_webkit ;;
@@ -63,6 +64,7 @@ case "${1:-relay-draft}" in
   followup-form-error) module=evidence.browser.check_followup_form_error_webkit ;;
   followup-linked-reminder) module=evidence.browser.check_followup_linked_reminder_webkit ;;
   followup-navigation-focus) module=evidence.browser.check_followup_navigation_focus_webkit ;;
+  followup-draft-visit) module=evidence.browser.check_followup_draft_visit_webkit ;;
   reminder-create-receipt) module=evidence.browser.check_reminder_create_receipt_webkit ;;
   reminder-create-epoch) module=evidence.browser.check_reminder_create_epoch_webkit ;;
   legacy-create-pointer) module=evidence.browser.check_legacy_create_pointer_webkit ;;

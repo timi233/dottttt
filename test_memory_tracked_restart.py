@@ -10,7 +10,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock, Thread
+from time import monotonic_ns
 import unittest
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from assistant_desktop import AssistantAPI as DesktopClient
@@ -53,7 +55,14 @@ def _recording_model():
     attempts = {}
     gate = Lock()
 
-    def captured():
+    def captured(*, count_only=False):
+        if count_only:  # Failure-only: don't wait on or copy another worker's payload.
+            if not gate.acquire(blocking=False):
+                return None
+            try:
+                return len(calls)
+            finally:
+                gate.release()
         with gate:
             return tuple(calls)
 
@@ -95,14 +104,31 @@ def _recording_model():
 
 
 class MemoryTrackedRestartTests(unittest.TestCase):
-    def web(self, port, route, payload=None):
+    def web(self, port, route, payload=None, *, pending_probe=None):
         headers = {"Content-Type": "application/json"}
         if payload is not None:
             headers.update({"Origin": f"http://127.0.0.1:{port}", "Sec-Fetch-Site": "same-origin"})
         with closing(HTTPConnection("127.0.0.1", port, timeout=6)) as conn:
             conn.request("GET" if payload is None else "POST", route,
                          None if payload is None else json.dumps(payload).encode(), headers)
-            response = conn.getresponse()
+            start = monotonic_ns() if pending_probe is not None else None
+            try:
+                response = conn.getresponse()
+            except TimeoutError as exc:
+                if pending_probe is not None:
+                    try:
+                        elapsed_ms = (monotonic_ns() - start) // 1_000_000
+                        before, capture = pending_probe
+                        count = capture(count_only=True)
+                        # This is a snapshot after the timeout, not proof of the
+                        # dummy response or of any database commit.
+                        sample = "unavailable" if count is None else str(count)
+                        exc.add_note(f"Restart turn: response header wait {elapsed_ms} ms; "
+                                     f"synthetic requests recorded: before={before}, at sample={sample}; "
+                                     "durable result unknown")
+                    except Exception:  # Never supplant the original error.
+                        exc.add_note("Restart turn: timeout diagnostic unavailable")
+                raise
             data = json.loads(response.read())
             self.assertEqual(response.status, 200)
             return data
@@ -167,12 +193,14 @@ class MemoryTrackedRestartTests(unittest.TestCase):
                 self.assertEqual((retried_b["turn"]["state"], retried_b["turn"]["attempts"]),
                                  ("complete", 2))
                 self.assertEqual(self.web(port, *beta_retry), retried_b)
-                self.assertEqual(len(capture()), 3, "retry replay must not call the model again")
+                before_alpha = len(capture())
+                self.assertEqual(before_alpha, 3, "retry replay must not call the model again")
                 self.assert_wire(capture()[-1], [BETA], [EDIT, KEEP], exclude=(OLD, ALPHA, ALPHA_RETRY),
                                  assistant_history=[])
 
                 operation_a = str(uuid4())
-                pending_a = self.web(port, *self.turn(a, {"id": operation_a, "text": ALPHA_RETRY}))
+                pending_a = self.web(port, *self.turn(a, {"id": operation_a, "text": ALPHA_RETRY}),
+                                     pending_probe=(before_alpha, capture))
                 self.assertEqual((pending_a["turn"]["state"], pending_a["turn"]["attempts"],
                                   pending_a["turn"]["retryable"]), ("unknown", 1, True))
                 self.assert_wire(capture()[-1], [ALPHA, ALPHA_RETRY], [EDIT, KEEP], exclude=(BETA,),
@@ -208,6 +236,46 @@ class MemoryTrackedRestartTests(unittest.TestCase):
                     self.assertEqual([row["role"] for row in rows],
                                      ["user", "assistant", "user", "assistant"])
                 self.assertEqual(len(capture()), 6)
+
+
+class HeaderWaitDiagnostic(unittest.TestCase):
+    def test_timeout_reports_only_monotonic_wait_and_recorded_count(self):
+        for count, expected in ((3, "3"), (4, "4"), (None, "unavailable")):
+            with self.subTest(count=count):
+                cause = TimeoutError("synthetic timeout")
+                capture = Mock(return_value=count)
+                with patch(__name__ + ".HTTPConnection") as connect, \
+                        patch(__name__ + ".monotonic_ns", side_effect=(10_000_000, 28_000_000)):
+                    conn = connect.return_value
+                    conn.getresponse.side_effect = cause
+                    with self.assertRaises(TimeoutError) as failure:
+                        MemoryTrackedRestartTests().web(44331, "/omitted", {"text": "not logged"},
+                                                        pending_probe=(3, capture))
+                    self.assertIs(failure.exception, cause)
+                    self.assertEqual(cause.__notes__, [
+                        "Restart turn: response header wait 18 ms; "
+                        f"synthetic requests recorded: before=3, at sample={expected}; "
+                        "durable result unknown"])
+                    connect.assert_called_once_with("127.0.0.1", 44331, timeout=6)
+                    conn.request.assert_called_once()
+                    conn.getresponse.assert_called_once_with()
+                    capture.assert_called_once_with(count_only=True)
+
+    def test_success_and_unprobed_timeouts_do_not_sample(self):
+        capture = Mock(side_effect=AssertionError("successful request must not sample"))
+        with patch(__name__ + ".HTTPConnection") as connect:
+            conn = connect.return_value
+            conn.getresponse.return_value.status = 200
+            conn.getresponse.return_value.read.return_value = b'{"ok":true}'
+            caller = MemoryTrackedRestartTests()
+            self.assertEqual(caller.web(44331, "/ok", pending_probe=(3, capture)), {"ok": True})
+            capture.assert_not_called()
+            cause = TimeoutError("synthetic timeout")
+            conn.getresponse.side_effect = cause
+            with self.assertRaises(TimeoutError) as failure:
+                caller.web(44331, "/ordinary")
+            self.assertIs(failure.exception, cause)
+            self.assertFalse(getattr(cause, "__notes__", ()))
 
 
 if __name__ == "__main__":

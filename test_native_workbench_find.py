@@ -114,3 +114,83 @@ class TaskFinder(unittest.TestCase):
             finally:
                 state.clear()
                 gc.collect()
+
+    def test_find_same_question_by_visible_filename_without_reading_originals(self):
+        from test_attachment_typed_field import book, cols, txt, word
+        from test_task_alerts import running_service
+        from test_word_table_source_preview import WordTableSourcePreview
+
+        with TemporaryDirectory() as folder:
+            db = Path(folder) / "name-search.sqlite"
+            fixture = WordTableSourcePreview()
+            ids, wire, phase = {}, [], []
+            driver = native.OrdinaryMemoryNative()
+            with running_service(db) as port:
+                for suffix in ("Ａ７", "Ｂ８"):
+                    field = "交接编号"
+                    body = "原件独有词" + suffix
+                    rows = (txt(f"{field}：{body}"),
+                            word(f"{field}：{body}", name="合成资料" * 5 + suffix + "校订.docx"),
+                            book(cols(4, field, body)))
+                    path, _, report = fixture.start(port, rows, prompt=f"这三份附件的「{field}」是什么？")
+                    self.assertEqual(report["mode"], "literal-fields")
+                    ids[suffix] = path.rsplit("/", 1)[-1]
+
+            request = LocalAPI.request
+            capture = []
+            def observe(client, path, data=None, **kwargs):
+                if capture:
+                    wire.append((path, data is not None))
+                return request(client, path, data, **kwargs)
+
+            def drive(app):
+                if not app.snapshot or app.active:
+                    return False
+                if not phase:
+                    if not app.chat_id:
+                        app.threads.selection_set(0)
+                        app.threads.event_generate("<<ListboxSelect>>")
+                        return False
+                    app.compose.insert("end", "合成会话草稿")
+                    driver.click(app.root, "多文件工作台 ↗")
+                    app.files_window.geometry("650x480")
+                    phase.append(app.chat_id)
+                    return False
+                view = app.files_view
+                if view.busy or set(view.items) != set(ids.values()):
+                    return False
+                view.win.update_idletasks()
+                origin = view.selected
+                target_suffix = next(k for k, v in ids.items() if v != origin)
+                view.prompt.insert("1.0", "合成工作台草稿")
+                capture.append(True)
+                def search(q):
+                    view.find_entry.delete(0, "end")
+                    view.find_entry.insert(0, q)
+                    view.win.update_idletasks()
+                search("原件独有词")
+                self.assertIn("0 项匹配", view.find_status.get())
+                self.assertTrue(view.find_next.instate(["disabled"]), "filename lookup must not search answers")
+                search(("a7" if target_suffix == "Ａ７" else "b8") + " 校订.docx")
+                self.assertEqual(view.selected, origin, "typing must not switch tasks")
+                self.assertEqual(view.find_status.get(), "1 项匹配", "long visible filename did not find its task")
+                view.find_next.invoke()
+                view.win.update()
+                self.assertEqual(view.selected, ids[target_suffix])
+                view.jump_result_btn.invoke()
+                self.assertIn("原件独有词" + target_suffix, view.output.get("1.0", "end-1c"))
+                self.assertEqual(view.prompt.get("1.0", "end-1c"), "合成工作台草稿")
+                view.win.tk.call(view.win.protocol("WM_DELETE_WINDOW"))
+                self.assertFalse(view.win.winfo_viewable())
+                self.assertEqual(app.chat_id, phase[0])
+                self.assertEqual(app.compose.get("1.0", "end-1c"), "合成会话草稿")
+                self.assertEqual(wire, [], "find, read result and return must not touch task/source APIs")
+                app.compose.delete("1.0", "end")
+                return True
+
+            try:
+                with patch.object(LocalAPI, "request", observe), patch("server.ask_model",
+                        side_effect=AssertionError("offline fixture must not infer")):
+                    driver.run_app(db, drive)
+            finally:
+                gc.collect()

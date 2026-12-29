@@ -514,6 +514,10 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
   &&(!xlsx||receiptKey===xlsxCitationKey);
  el('sourcePreview').hidden=false;el('sourceName').textContent=title;el('sourceStatus').textContent=xlsx?'正在核对原单元格…':workbook?'正在核对原始表格…':'正在核对本机原文…';
  const focusAtRequest=document.activeElement,watchIntent=sourceTableSensitive;
+ // Page Up, wheel and touch scrolling can change what is being read while
+ // leaving keyboard focus on the original button. Don't jump back on receipt.
+ const readerX=window.scrollX,readerY=window.scrollY;
+ const sameViewport=()=>Math.abs(window.scrollX-readerX)<1&&Math.abs(window.scrollY-readerY)<1;
  let moved=false;
  const edit=()=>{moved=true},move=()=>{if(document.activeElement!==focusAtRequest)moved=true};
  if(watchIntent){document.addEventListener('input',edit,true);document.addEventListener('focusin',move)}
@@ -581,7 +585,7 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
    const body=el('sourceBody');body.textContent=text;body.hidden=false;
    body.setAttribute('aria-label','Word 表格字段原值');
    el('sourceStatus').textContent='已核对原始文件 SHA-256；仅显示本次核对字段所在的 Word 表格一行，不是排版预览。';
-   if(!moved&&focusAtRequest===button&&document.activeElement===button)body.focus();
+   if(!moved&&sameViewport()&&focusAtRequest===button&&document.activeElement===button)body.focus();
    return;
   }
   if(typeof result.text!=='string'||Object.hasOwn(result,'word_table_locator')||
@@ -618,7 +622,7 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
    showSourceNavigator(result.text,current,wordParagraphs,resetFind);
   }
   // Focus the opened original only if the reader has not moved on.
-  if(result.text&&focusAtRequest===button&&document.activeElement===button)body.focus();
+  if(result.text&&!moved&&sameViewport()&&focusAtRequest===button&&document.activeElement===button)body.focus();
  }catch(error){
   if(!current())return;
   if(neutralOriginalCount){
