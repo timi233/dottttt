@@ -28,6 +28,7 @@ case "${1:-relay-draft}" in
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;
   live-conversation) module=evidence.browser.check_live_conversation_webkit ;;
   history-selection-epoch) module=evidence.browser.check_history_selection_epoch_webkit ;;
+  workbench-create-late-edit) module=evidence.browser.check_workbench_create_late_edit_webkit ;;
   workbench-create-count) module=evidence.browser.check_workbench_create_count_webkit ;;
   workbench-create-receipt) module=evidence.browser.check_workbench_create_receipt_webkit ;;
   result-keyboard) module=evidence.browser.check_workbench_result_keyboard_webkit ;;
@@ -46,6 +47,7 @@ case "${1:-relay-draft}" in
   followup-completion-disclosure) module=evidence.browser.check_followup_completion_disclosure_webkit ;;
   followup-epoch) module=evidence.browser.check_followup_epoch_webkit ;;
   followup-create-epoch) module=evidence.browser.check_followup_create_epoch_webkit ;;
+  followup-count-recovery) module=evidence.browser.check_followup_count_recovery_webkit ;;
   followup-form-error) module=evidence.browser.check_followup_form_error_webkit ;;
   followup-navigation-focus) module=evidence.browser.check_followup_navigation_focus_webkit ;;
   reminder-create-receipt) module=evidence.browser.check_reminder_create_receipt_webkit ;;
@@ -88,6 +90,7 @@ case "${1:-relay-draft}" in
   paired-device-keyboard) module=evidence.mobile.test_paired_device_keyboard_webkit ;;
   pair-approved-withdraw) module=evidence.mobile.test_pair_approved_withdraw_webkit ;;
   attachment-read-retry) module=evidence.mobile.test_attachment_read_retry_webkit ;;
+  attachment-literal-reader) module=evidence.mobile.test_phone_attachment_literal_webkit ;;
   attachment-result-freshness) module=evidence.mobile.test_attachment_result_freshness_webkit ;;
   attachment-result-keyboard) module=evidence.mobile.test_attachment_result_keyboard_webkit ;;
   private-pick) module=evidence.desktop.check_recovery_picker_witness ;;

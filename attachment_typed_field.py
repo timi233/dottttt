@@ -19,7 +19,7 @@ from attachment_typed_sources import (TextLine, WordParagraph, XlsxCell, TypedSo
                                       TypedUnit, _office_units, _pack, _txt_units)
 from attachment_office_sources import _SECTION, _WORD_DEFAULTS, _W, _SPACE
 from docx_evidence import _MAIN, _MC, _known_parts
-from literal_fields import _KEY, _literal_value, _record_parts
+from literal_fields import _KEY, _NAT_QUOTED, _literal_value, _natural_label, _record_parts
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -57,6 +57,18 @@ class MixedFieldLocations:
         return cls(field, number)
 
 
+# A question about separate original values is not a question about one
+# common value. Keep the count, quoted key, per-file scope and complete
+# question explicit; qualifiers and second requests must not disappear.
+_PER_FILE_VALUE_QUESTIONS = (
+    re.compile(rf"(?:请问[，, ]*)?这(?P<count>[两二三四五六七八2-8])份附件(?:[中里]的?|的) *"
+               rf"(?:字段 *)?(?P<label>{_NAT_QUOTED.pattern})的原文值分别是什么[？?]"),
+    re.compile(rf"what is the original value of (?P<label>{_NAT_QUOTED.pattern}) in each of these "
+               r"(?P<count>two|three|four|five|six|seven|eight|[2-8]) attachments\?",
+               re.ASCII | re.IGNORECASE),
+)
+
+
 @dataclass(frozen=True, slots=True)
 class MixedFieldValues:
     """Explicit original-value listing, distinct from comparison and model questions."""
@@ -67,6 +79,12 @@ class MixedFieldValues:
     def parse(cls, instruction):
         from literal_fields import _quoted_fields, _source_count, _unsafe
         text = instruction.strip()
+        if len(text) <= 1024:
+            for question in _PER_FILE_VALUE_QUESTIONS:
+                match = question.fullmatch(text)
+                if match:
+                    field = _natural_label(match["label"], frozenset())
+                    return cls((field,), _source_count(match["count"]))
         prefix = re.match(r"(?:请)?逐份列出这([一两二三四五六七八九十0-9]{1,4})份附件(?:[中里]的?|的) *(?:字段 *)?", text)
         # This narrow operation never takes over generic summarization or
         # the existing single-field location/comparison questions.

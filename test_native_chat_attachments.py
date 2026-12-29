@@ -220,6 +220,93 @@ class TestNativeChatAttachments(TestCase):
             self.assertEqual(selected.call_count, 1)
         self.pump(root, lambda: "attach-read" not in app.active)
 
+    def test_failed_same_name_picker_identifies_exact_slot_before_explicit_reselection(self):
+        root, app = self.root(), None
+        try:
+            with TemporaryDirectory() as directory, running_service(Path(directory) / "choice.sqlite") as port:
+                api, control = RecordingAPI(port), AssistantAPI(port)
+                other, owner = (control.request(BASE + "/threads", {"title": "同名会话"})["id"] for _ in range(2))
+                a, b, c, old = self.files_in(Path(directory))
+                b.unlink()  # The original disappeared after the system chooser enumerated it.
+                app = InstalledWindow(root, api)
+                self.pump(root, lambda: app.chat_id == owner and not app.active)
+                self.pick(root, app, old)
+                app.compose.insert("1.0", "请按顺序整理这批附件")
+                self.pick(root, app, a, b, c)
+                note = app.attachment_notice.get()
+                self.assertIn("本次选择第 2 / 3 个", note)
+                self.assertIn("same.txt", note)
+                self.assertIn("重新选择本次整组文件", note)
+                self.assertNotIn(directory, note)
+                self.assertTrue(app.attachment_notice_label.winfo_ismapped())
+                self.assertEqual([f.source_key for f in app.attachment_drafts[owner]], [str(old)])
+                self.assertEqual(app.compose.get("1.0", "end-1c"), "请按顺序整理这批附件")
+                self.assertFalse(api.writes)
+                # Correcting a source is not permission to read it again or send anything.
+                b.write_bytes(b"corrected")
+                self.pick(root, app)  # explicit cancel
+                self.assertEqual(app.attachment_notice.get(), note)
+                self.assertFalse(api.writes)
+                app.activate(other)
+                self.pump(root, lambda: not app.active)
+                self.assertNotIn("same.txt", app.attachment_notice.get())
+                app.activate(owner)
+                self.pump(root, lambda: not app.active)
+                self.assertEqual([f.source_key for f in app.attachment_drafts[owner]], [str(old)])
+                self.pick(root, app, a, b, c)
+                self.assertNotIn("重新选择", app.attachment_notice.get())
+                rows = app.attachment_drafts[owner]
+                self.assertEqual([f.data for f in rows], [p.read_bytes() for p in (old, a, b, c)])
+                self.assertFalse(api.writes)
+                app.send_button.invoke()
+                self.pump(root, lambda: "send" not in app.active and not app.attachment_drafts.get(owner))
+                batch, = [body for path, body, _ in api.writes if path.endswith("/attachment-batches")]
+                self.assertEqual(batch["files"], [f.manifest for f in rows])
+                self.assertEqual([base64.b64decode(body["data"]) for path, body, _ in api.writes
+                                  if path.endswith("/files")], [f.data for f in rows])
+                self.assertNotIn(directory, str(api.writes))
+        finally:
+            self.close(root, app)
+            app = root = None
+            gc.collect()
+
+    def test_late_picker_read_error_does_not_paint_a_new_visit(self):
+        from threading import Event
+        root, app = self.root(), None
+        gate, started = Event(), Event()
+        try:
+            with TemporaryDirectory() as directory, running_service(Path(directory) / "late.sqlite") as port:
+                api, control = RecordingAPI(port), AssistantAPI(port)
+                other, owner = (control.request(BASE + "/threads", {"title": "同名"})["id"] for _ in range(2))
+                paths = self.files_in(Path(directory))[:3]
+                paths[1].unlink()
+                app = InstalledWindow(root, api)
+                self.pump(root, lambda: app.chat_id == owner and not app.active)
+
+                def paused_reader(*args, **kwargs):
+                    started.set()
+                    if not gate.wait(8):
+                        raise AssertionError("fixture never released reader")
+                    return read_chat_attachments(*args, **kwargs)
+
+                with patch("assistant_desktop.read_chat_attachments", side_effect=paused_reader), \
+                        patch("tkinter.filedialog.askopenfilenames", return_value=tuple(map(str, paths))):
+                    app.attach_button.invoke()
+                    self.pump(root, started.is_set)
+                    app.activate(other)
+                    app.activate(owner)
+                    gate.set()
+                    self.pump(root, lambda: not app.active)
+                self.assertNotIn("same.txt", app.attachment_notice.get())
+                self.assertNotIn("same.txt", app.status.get())
+                self.assertFalse(app.attachment_drafts)
+                self.assertFalse(api.writes)
+        finally:
+            gate.set()
+            self.close(root, app)
+            app = root = None
+            gc.collect()
+
     def test_after_add_keyboard_navigation_matches_preserved_selected_original(self):
         root, app = self.root(), None
         try:

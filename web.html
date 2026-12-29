@@ -6,7 +6,7 @@
 #downloadResult{display:inline-flex;align-items:center;margin:3px 0 9px;padding:7px 12px;border:1px solid #b8d0c0;border-radius:7px;background:#edf5ee;color:#174c37;font-size:.88rem;font-weight:650;text-decoration:none}#downloadResult:hover{background:#e1eee4}#downloadResult:focus-visible{outline:3px solid #559cdb;outline-offset:2px}
 #sources li{display:flex;align-items:baseline;gap:6px 10px;flex-wrap:wrap}#sources button{font-size:.82rem;padding:4px 8px}#sourcePreview{margin-top:12px;padding:10px;border:1px solid #d3dfd7;border-radius:8px}#sourcePreview h3{margin:0;overflow-wrap:anywhere}
 #hint.withheld{font-weight:650;color:#79471c}
-#createReceiptStatus:empty{min-height:0;margin:0}
+#createReceiptStatus:empty,#continuedDraftStatus:empty{min-height:0;margin:0}
 #reviewTaskRecords{margin:0 0 10px}
 #taskRecordsHeading:focus{outline:2px solid #377459;outline-offset:3px}
 #wordCitationLinks,#xlsxCitationLinks{margin:3px 0 10px}#wordCitationLinks button{font-size:.86rem}
@@ -100,7 +100,9 @@
 <p class="muted" id="wordSample">逐份查 Word 原文字段：负责人</p>
 <button type="button" class="secondary" id="useWord" aria-describedby="wordSample">填入 Word 核对例句</button></details>
 <label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">
-<p class="muted">填 1–32 份，到齐即执行；留空则点「一起处理」。</p></div><button type="button" id="create">创建任务</button></section>
+<p class="muted">填 1–32 份，到齐即执行；留空则点「一起处理」。</p></div><button type="button" id="create">创建任务</button>
+<p id="continuedDraftStatus" class="muted" role="status" aria-live="polite"></p>
+<a id="createdWhileEditing" target="_blank" rel="noopener" hidden>打开刚创建的任务（新标签页）↗</a></section>
 <section id="detail" aria-labelledby="detailHeading" hidden><div class="bar"><h2 id="detailHeading" tabindex="-1">当前任务</h2><span id="state" class="pill"></span><button id="jumpToResult" class="secondary" type="button" aria-controls="resultGroup" hidden>跳到处理结果</button><a id="attachToChat" hidden>关联到会话</a></div><p id="instruction" class="wrap"></p>
 <p><a id="wordCheckOrigin" hidden>查看原任务</a></p>
 <div class="group"><h3>附件 <span id="counts" class="muted"></span></h3><ul id="files"></ul>
@@ -1039,8 +1041,13 @@ el('reviewTaskRecords').onclick=()=>{
  el('taskFind').value='';drawTaskList();el('taskRecordsHeading').focus();
  refresh().catch(error=>notice('无法连接本机服务：'+error.message));
 };
+// An acknowledged write owns its submitted values, not subsequent input in this composer.
+let createInputRevision=0;
+for(const id of ['prompt','count','textOnly']){
+ for(const type of ['input','compositionstart'])el(id).addEventListener(type,()=>++createInputRevision);
+}
 el('create').onclick=()=>action(async()=>{
- const instruction=el('prompt').value.trim(),n=el('count').value;
+ const revision=createInputRevision,raw=el('prompt').value,instruction=raw.trim(),n=el('count').value;
  if(!instruction)throw Error('请先填写任务要求。');
  const noFiles=!el('textMode').hidden&&el('textOnly').checked;
  if(/^查原文字段[:：]/.test(instruction)){
@@ -1054,6 +1061,8 @@ el('create').onclick=()=>action(async()=>{
   el('count').focus();throw Error('预计文件数应为 1–32，或留空。');
  }
  if(createReceiptUnknown&&!confirm('上一次创建可能已保存。继续可能产生重复任务。确定新建一个任务吗？'))return;
+ const savedLink=el('createdWhileEditing');
+ el('continuedDraftStatus').textContent='';savedLink.hidden=true;savedLink.removeAttribute('href');
  let t;
  try{
   t=await api('',{instruction,expected},201);
@@ -1073,7 +1082,16 @@ el('create').onclick=()=>action(async()=>{
  }
  // The real 201 already identifies a durable task. Display it without
  // requiring a second read of the task list; action() invalidated old reads.
- items=[t,...items];selected=t.batch_id;el('prompt').value='';el('count').value='';clearUploadSelection();
+ items=[t,...items];
+ if(createInputRevision!==revision||el('prompt').value!==raw||el('count').value!==n||
+    el('count').validity.badInput||(!el('textMode').hidden&&el('textOnly').checked)!==noFiles){
+  // Keep a newer/unfinished edit visible and focused; it was never sent.
+  // The link opens the validated original without taking this tab away.
+  selected=null;savedLink.href='#task='+t.batch_id;savedLink.hidden=false;
+  el('continuedDraftStatus').textContent='原任务已创建。你刚编辑的内容仍是草稿，未提交。';
+ }else{
+  selected=t.batch_id;el('prompt').value='';el('count').value='';clearUploadSelection();
+ }
  return true;
 });
 const wordCheckTaskId=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);

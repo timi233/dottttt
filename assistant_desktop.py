@@ -155,11 +155,18 @@ def resume_chat_attachments(api, candidate, selected):
 
 
 
+class _ChatFileReadError(ClientError):
+    """A specific local picker item, not a durable manifest slot or a stored path."""
+    def __init__(self, position, message):
+        super().__init__(message)
+        self.position = position
+
+
 def read_chat_attachments(paths, existing, *, field_tables=False):
     """Snapshot only explicitly selected regular files, never send a path."""
     new = []
     seen = {item.source_key for item in existing}
-    for path in paths:
+    for position, path in enumerate(paths, 1):
         p = Path(path)
         source_key = os.path.normcase(os.path.abspath(p))
         if source_key in seen:
@@ -172,7 +179,7 @@ def read_chat_attachments(paths, existing, *, field_tables=False):
             if _unsafe(name) or suffix not in _ATTACH_EXTENSIONS:
                 raise ValueError()
         except ValueError:
-            raise ClientError("请选择文件名有效的 UTF-8 文本、XLSX 或普通正文 DOCX；未加入这次选择。") from None
+            raise _ChatFileReadError(position, "请选择文件名有效的 UTF-8 文本、XLSX 或普通正文 DOCX；未加入这次选择。") from None
         try:
             if p.is_symlink():
                 raise OSError()
@@ -183,15 +190,15 @@ def read_chat_attachments(paths, existing, *, field_tables=False):
                 if not stat.S_ISREG(info.st_mode):
                     raise OSError()
                 if info.st_size > LIMIT:
-                    raise ClientError(f"「{name}」超过 256 KiB；未加入这次选择。")
+                    raise _ChatFileReadError(position, f"「{name}」超过 256 KiB；未加入这次选择。")
                 raw = handle.read(LIMIT + 1)
                 latest = os.fstat(handle.fileno())
                 if (latest.st_size, latest.st_mtime_ns) != (info.st_size, info.st_mtime_ns):
                     raise OSError()
         except OSError:
-            raise ClientError(f"无法完整读取「{name}」，请选择未在修改的普通文件；未加入这次选择。") from None
+            raise _ChatFileReadError(position, f"无法完整读取「{name}」，请选择未在修改的普通文件；未加入这次选择。") from None
         if len(raw) > LIMIT:
-            raise ClientError(f"「{name}」超过 256 KiB；未加入这次选择。")
+            raise _ChatFileReadError(position, f"「{name}」超过 256 KiB；未加入这次选择。")
         field_table = relation_table = False
         try:
             if suffix == ".xlsx":
@@ -202,15 +209,15 @@ def read_chat_attachments(paths, existing, *, field_tables=False):
                 try:
                     read_docx(raw)
                 except DocxLimitError as exc:
-                    raise ClientError(f"「{name}」超出 Word 正文核对范围：{exc}未加入这次选择。") from None
+                    raise _ChatFileReadError(position, f"「{name}」超出 Word 正文核对范围：{exc}未加入这次选择。") from None
                 except ValueError:
                     if field_tables is not True:
-                        raise ClientError(f"「{name}」不是当前客户端支持的普通 Word 正文，未加入这次选择。") from None
+                        raise _ChatFileReadError(position, f"「{name}」不是当前客户端支持的普通 Word 正文，未加入这次选择。") from None
                     from attachment_typed_field import is_field_table
                     if not is_field_table(name,raw):
                         from attachment_row_witness import is_relation_word_table
                         if not is_relation_word_table(name, raw):
-                            raise ClientError(f"无法核对「{name}」的 Word 内容。仅支持普通正文或严格两列原文表；"
+                            raise _ChatFileReadError(position, f"无法核对「{name}」的 Word 内容。仅支持普通正文或严格两列原文表；"
                                               "不支持修订、隐藏文本和外链，未加入这次选择。") from None
                         relation_table = True
                     field_table = True
@@ -219,7 +226,7 @@ def read_chat_attachments(paths, existing, *, field_tables=False):
                 if any(ord(c) < 32 and c not in "\r\n\t" for c in text):
                     raise ValueError()
         except ValueError:
-            raise ClientError(f"无法核对「{name}」的文本或 XLSX 内容；未加入这次选择。") from None
+            raise _ChatFileReadError(position, f"无法核对「{name}」的文本或 XLSX 内容；未加入这次选择。") from None
         new.append(ChatAttachment(source_key, name, raw, sha256(raw).hexdigest(), field_table, relation_table))
         seen.add(source_key)
     return tuple(new)
@@ -2659,6 +2666,7 @@ class AssistantWindow:
         self._attachment_table_visible = False
         self._attachment_selection_revision = 0
         self.attachment_notices = {}
+        self._attachment_picker_issue = None  # visible visit only; never retain failed paths
         self.attachment_resume_rows = {}
         self._attachment_resume_refresh = set()
         self._painted_resume_target = None
@@ -2990,6 +2998,10 @@ class AssistantWindow:
         recoverable = not frozen and self.snapshot.get("inline_attachments_enabled") is True and bool(resume_rows)
         self._show_attachment_widget(self.attachment_resume, recoverable, side="right", padx=(5, 0))
         note = self.attachment_notices.get(identifier, "")
+        issue = self._attachment_picker_issue
+        if (not note and not frozen and issue is not None
+                and issue[:2] == (identifier, self._attachment_selection_revision)):
+            note = issue[2]
         if not note and items and not frozen:
             note = "尚未提交。草稿只留在当前会话，退出程序后需重选文件。"
             # Relation queries are explicit and only for this two-format
@@ -3318,16 +3330,27 @@ class AssistantWindow:
                 return
             if new:
                 self.attachment_drafts[identifier] = existing + new
+            if self._thread_visit_current(identifier, selection):
+                self._attachment_picker_issue = None
             self.attachment_notices.pop(identifier, None)
             if self.chat_id == identifier:
                 self._paint_chat_attachments()
                 self.status.set("文件已加入草稿，尚未提交。" if new else "所选文件已在当前草稿中。")
 
+        def read_selection():
+            try:
+                return read_chat_attachments(paths, existing, field_tables=field_tables)
+            except _ChatFileReadError as exc:
+                raise ClientError(f"本次选择第 {exc.position} / {len(paths)} 个：{exc}"
+                                  " 修正后点「＋ 附件」，重新选择本次整组文件。") from None
+
         def failed(message):
-            if self.chat_id == identifier:
+            if self._thread_visit_current(identifier, selection):
+                self._attachment_picker_issue = (identifier, selection, message)
+                self._update_attachment_summary()
                 self.status.set(message)
 
-        self.run("attach-read", lambda: read_chat_attachments(paths, existing, field_tables=field_tables), ready,
+        self.run("attach-read", read_selection, ready,
                  on_error=failed, notice="正在读取你选择的文件；尚未提交…")
 
     def remove_chat_attachment(self):
@@ -3344,6 +3367,7 @@ class AssistantWindow:
         remaining = tuple(item for item in current if item.source_key != selected)
         if len(remaining) == len(current):
             return
+        self._attachment_picker_issue = None
         if remaining:
             self.attachment_drafts[identifier] = remaining
         else:
@@ -3493,6 +3517,7 @@ class AssistantWindow:
             # The receipt container holds only the task ID returned for THIS
             # frozen request, and is carried across ambiguous retry attempts.
             frozen = batch, []
+            self._attachment_picker_issue = None
             self.attachment_pending[identifier] = frozen
         batch, verified_receipt = frozen
         if any(f.field_table for f in batch.files) and not self._field_table_picker_ready():
@@ -5586,6 +5611,7 @@ class AssistantWindow:
             if entry is not None:
                 entry.changed()
             self._attachment_selection_revision += 1
+            self._attachment_picker_issue = None
             # A new visit needs its own current missing-originals proof.
             # Do not briefly show a previous visit's cached recovery action.
             self.attachment_resume_rows.pop(identifier, None)

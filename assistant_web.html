@@ -200,7 +200,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div id="watchIdle" class="stack"><div><button type="button" id="watchPrepare" class="quiet">准备私有目录</button></div>
 <form id="watchForm" class="stack"><label for="watchName" class="fieldlabel">准确文件名（不带路径）</label><input id="watchName" required maxlength="69" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="例如：weekly-report.txt"><small>先将文件放入 dot-watch，权限设为 0600。</small><button type="submit" class="quiet">启用此文件的监视</button></form></div>
 <div id="watchActive" class="stack" hidden><p id="watchCurrent" class="wrap"></p><div><button type="button" id="watchStop" class="danger">停止监视</button></div></div></details>
-<details id="followupPanel"><summary>跟进事项 <span id="followupCount" class="count"></span></summary><form id="followupForm" class="stack" autocomplete="off"><label for="followText" class="fieldlabel">事项</label><input id="followText" aria-describedby="followTextError" maxlength="160" required placeholder="例如：核对下周的演示素材"><small id="followTextError" role="status" hidden></small><label for="followStep" class="fieldlabel">下一步</label><textarea id="followStep" aria-describedby="followStepError" rows="2" maxlength="2048" required placeholder="例如：确认两份样稿是否齐全"></textarea><small id="followStepError" role="status" hidden></small><label for="followTime" class="fieldlabel">本机提醒时间（选填）</label><input id="followTime" aria-describedby="followTimeError" type="datetime-local"><small id="followTimeError" role="status" hidden></small><div class="line"><button type="submit" class="quiet">记录跟进</button><button type="button" id="followNoTime" class="quiet" aria-controls="followTime">不设提醒（清空时间）</button></div></form><section id="followupReviewPending" class="proposal-help" hidden><p id="followupReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="followupReviewId"></code></p><div class="line"><button type="button" id="followupReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="followupReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="followups" class="recordlist"></ul></details>
+<details id="followupPanel"><summary>跟进事项 <span id="followupCount" class="count">(数量待核对)</span></summary><form id="followupForm" class="stack" autocomplete="off"><label for="followText" class="fieldlabel">事项</label><input id="followText" aria-describedby="followTextError" maxlength="160" required placeholder="例如：核对下周的演示素材"><small id="followTextError" role="status" hidden></small><label for="followStep" class="fieldlabel">下一步</label><textarea id="followStep" aria-describedby="followStepError" rows="2" maxlength="2048" required placeholder="例如：确认两份样稿是否齐全"></textarea><small id="followStepError" role="status" hidden></small><label for="followTime" class="fieldlabel">本机提醒时间（选填）</label><input id="followTime" aria-describedby="followTimeError" type="datetime-local"><small id="followTimeError" role="status" hidden></small><div class="line"><button type="submit" class="quiet">记录跟进</button><button type="button" id="followNoTime" class="quiet" aria-controls="followTime">不设提醒（清空时间）</button></div></form><section id="followupReviewPending" class="proposal-help" hidden><p id="followupReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="followupReviewId"></code></p><div class="line"><button type="button" id="followupReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="followupReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="followups" class="recordlist"></ul></details>
 <details id="recurringPanel"><summary>周期提醒 <span id="rcOverview" class="count" role="status" aria-live="polite"></span></summary>
 <p class="meta">每天或每周，按规则时区的当地时间提醒。规则状态为上次核对记录，显示重复计划与最近触发日；实际触发以本机通知为准。服务重启后需要重新启用，不会向手机推送。</p>
 <form id="recurringForm" class="stack" autocomplete="off">
@@ -2985,7 +2985,31 @@ function pairCurrent(snapshot,pair){
 }
 // Presentation only: observe the exact linked pair from one ordinary
 // overview, before any locally pinned create/completion/cancel receipts.
-let followupPlanOverview=null;
+let followupPlanOverview=null,followupCountSnapshot=null;
+// Count this service's last complete wire list, not locally retained rows.
+// A lost completion can already be durable while its card still shows OPEN.
+function captureFollowupCount(rows,epoch){
+ if(!isTaskId(epoch)||!Array.isArray(rows)||rows!==state.followups||createdFollowups.size)return null;
+ const seen=new Set();let open=0;
+ for(const row of rows){
+  if(!followupDatumValid(row)||seen.has(row.id))return null;
+  seen.add(row.id);if(row.state==='open')++open;
+ }
+ return {rows,epoch,generation:followupGeneration,open};
+}
+function paintFollowupCount(){
+ const snap=followupCountSnapshot,epoch=state.memory_create_epoch;
+ const known=snap&&state.ready&&followupScopeCurrent(snap.epoch,snap.generation)&&snap.rows===state.followups&&
+  !pending.has(followupLock)&&followupPointer?.epoch!==epoch&&
+  ![...pendingFollowupCompletions.values(),...unverifiedFollowups.values()].some(c=>!c.retired&&c.epoch===epoch);
+ const text=known?'('+snap.open+' 待跟进)':'(数量待核对)';
+ if($('followupCount').textContent!==text)$('followupCount').textContent=text;
+ const empty=$('followups').querySelector('[data-followup-empty]');
+ if(empty){
+  const message=known?'暂无跟进事项。':'暂未核对到完整的跟进列表。';
+  if(empty.textContent!==message)empty.textContent=message;
+ }
+}
 function indexFollowupPlans(snapshot){
  const keys=['followups','reminders','alerts'];
  if(!keys.every(key=>Array.isArray(snapshot[key])&&snapshot[key].every(row=>row&&typeof row==='object'&&!Array.isArray(row))))return new Map();
@@ -3041,6 +3065,7 @@ function followupPlanClock(stamp){
  return local===null?'原计划时间无法核对':'原计划时间（本机）：'+local+'\nUTC：'+stamp.replace('T',' ');
 }
 function paintFollowupPlanStatuses(){
+ paintFollowupCount();
  // Update only these status labels on a failed read or during an existing
  // operation. Leave the follow-up card, focus and active composer alone.
  const labels=$('followups').querySelectorAll('[data-followup-plan-status]');
@@ -3089,7 +3114,7 @@ async function observePendingFollowup(snapshot,item){
 }
 function pendingFollowupPlan(id){return pendingFollowupObserved?.reminder?.id===id}
 function paintFollowupPointer(){
- paintReminderOverview();
+ paintReminderOverview();paintFollowupCount();
  const item=followupPointer,busy=pending.has(followupLock);
  $('followupReviewPending').hidden=!item;
  $('followupReviewId').textContent=item?.id??'';
@@ -4349,7 +4374,9 @@ function drawFollowups(){
   }
   cards.set(key,{li,check});
  }
- if(!cards.size)cards.set('',{li:followupCards.get('')?.li||tag('li','暂无跟进事项。','meta')});
+ if(!cards.size){
+  const li=followupCards.get('')?.li||tag('li',null,'meta');li.dataset.followupEmpty='';cards.set('',{li});
+ }
  for(const [key,old] of followupCards)if(cards.get(key)?.li!==old.li)old.li.remove();
  followupCards=cards;
  let cursor=list.firstElementChild;
@@ -4385,7 +4412,6 @@ function draw(){
  $('watchCount').textContent=rule?'· 监视中':'· 未开启';$('watchCurrent').textContent=rule?'正在监视：'+rule.filename:'';
  const alerts=state.alerts.filter(a=>!a.dismissed&&!a.dismissed_at&&decision(a)!=='dismissed');
  $('alertCount').textContent='('+alerts.length+')';$('memCount').textContent='('+state.memory.length+')';
- $('followupCount').textContent='('+state.followups.filter(r=>decision(r)==='open').length+' 待跟进)';
  $('draftCount').textContent='('+state.drafts.filter(x=>['pending','pending_approval','draft','waiting'].includes(decision(x))).length+' 待审)';
  drawAlerts(alerts,rule);
  drawFollowups();
@@ -4426,7 +4452,7 @@ async function refresh(signal){
  let d;
  try{d=await api('',undefined,signal)}catch(error){
   if(rev===version){paintRecurringOverview(null,null,recurringOverviewSupported,recurringAt);
-   followupPlanOverview=null;paintFollowupPlanStatuses();reminderOverview=null;paintReminderOverview();throw error}
+   followupCountSnapshot=null;followupPlanOverview=null;paintFollowupPlanStatuses();reminderOverview=null;paintReminderOverview();throw error}
   return
  }
  if(rev!==version)return;
@@ -4510,6 +4536,7 @@ async function refresh(signal){
   if(state.ready&&active)retireLinkedEvidence();
  }
  state.memory_create_epoch=nextEpoch;
+ followupCountSnapshot=captureFollowupCount(originalOverview.followups,nextEpoch);
  // Compare once on application, not on every chat keystroke or repaint. All
  // existing receipt mutations replace this array or advance the revision.
  const shownReminderData=reminderOverviewProjection(state.reminders);

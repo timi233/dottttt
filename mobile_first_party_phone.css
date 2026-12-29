@@ -58,6 +58,9 @@ body{margin:0}
 .fp-result-fields li{padding:7px 0;border-top:1px solid #d2e2d5}
 .fp-result-fields strong{display:block;font-size:.85rem;color:#1d4934}
 .fp-result-fields p{margin:1px 0;font-size:.95rem;font-weight:600}
+/* These are original literals, not prose: collapsing spaces can make two
+   different filenames, labels or identifiers look and copy identically. */
+.fp-attachment-files li,.fp-result-fields strong,.fp-result-fields p{white-space:pre-wrap}
 .fp-result-fields small{color:#3f6050;font-size:.76rem}
 
 /* This reader is separate from the composer and file preview; long excerpts

@@ -4,11 +4,11 @@
 
 ## 当前候选：能否交付
 
-**不能正式交付。** 以下是 R123 [`818ba4c`](https://github.com/timi233/dottttt/commit/818ba4c8455aec9be6661dce61195ec5c2a3d299) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
+**不能正式交付。** 以下是 R125 [`d4d94c0`](https://github.com/timi233/dottttt/commit/d4d94c09bac357d37b97c89821b713486627392b) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
 
-- **Windows：普通源码与普通安装回归通过。** [安装作业](https://github.com/timi233/dottttt/actions/runs/52416011876/job/162139648987) 全部步骤成功，合成手机组 34/34、键盘组 32/32；R121 的 320px 首次配对网络失败本轮未重现，原因仍未知。[源码作业](https://github.com/timi233/dottttt/actions/runs/52416011876/job/162139648586) 普通回归 2882 项，1814 通过、1068 条件跳过、0 失败；随后旧首写候选仍因 `assistant_store.py` 基线不同而拒绝运行。托管服务器不是 Windows 11 标准用户环境。
-- **Ubuntu、Arch：普通源码及开发包安装通过。** [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52416012066/job/162139648567) 2720 项、2378 通过、342 条件跳过；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/52416012066/job/162139649105) 2720 项、2316 通过、404 条件跳过，均无失败；两个实际原生工作台专项各 8/8。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52416011880/job/162139649045) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52416011880/job/162139648933) 的开发安装专项均 188/188，非正式发行验收。
-- **macOS：普通原生源码通过，R123 冻结包取消。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52416012066/job/162139649101) 2867 项，2176 通过、691 条件跳过、0 失败，后续专项通过。[冻结包作业](https://github.com/timi233/dottttt/actions/runs/52416011924/job/162139648785) 取消，不能记作安装通过。[R116 实测](https://github.com/timi233/dottttt/actions/runs/52378307974/job/162011975789) 仅证明该旧候选普通冻结应用安装运行及独立已持句柄读写通过；真实 Aqua 目录选择仍为 `rc=22, posted=0`，未验证选中目录与持有句柄一致。签名、公证、正式分发仍未验收。
+- **Windows：普通源码与普通安装回归通过。** [安装作业](https://github.com/timi233/dottttt/actions/runs/52440695108/job/162222730697) 全部步骤成功，合成手机组 34/34、键盘组 32/32。[源码作业](https://github.com/timi233/dottttt/actions/runs/52440695108/job/162222730325) 普通回归 2883 项，1814 通过、1069 条件跳过、0 失败；随后旧首写候选仍因 `assistant_store.py` 基线不同而拒绝运行。托管服务器不是 Windows 11 标准用户环境。
+- **Ubuntu、Arch：开发包安装通过；Arch 完整源码通过，Ubuntu 作业后段取消。** [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52440695142/job/162222731052) 2721 项、2379 通过、342 条件跳过、0 失败，之后作业取消，出站接续专项未执行；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/52440695142/job/162222731027) 2721 项、2317 通过、404 条件跳过、0 失败，后续专项通过。两个实际原生工作台专项均 8/8。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52440695166/job/162222730768) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52440695166/job/162222731298) 开发安装专项均 188/188，非正式发行验收。
+- **macOS：R125 [源码](https://github.com/timi233/dottttt/actions/runs/52440695142/job/162222730564) 与 [冻结包](https://github.com/timi233/dottttt/actions/runs/52440695263/job/162222731238) 作业均取消。** 此前 R123 [普通源码](https://github.com/timi233/dottttt/actions/runs/52416012066/job/162139649101) 实测 2867 项，2176 通过、691 条件跳过、0 失败。[R116 实测](https://github.com/timi233/dottttt/actions/runs/52378307974/job/162011975789) 仅证明该旧候选普通冻结应用安装运行及独立已持句柄读写通过；真实 Aqua 目录选择仍为 `rc=22, posted=0`，未验证选中目录与持有句柄一致。签名、公证、正式分发仍未验收。
 
 | 待放行项 | 执行前必须具备 | 验收人员从实际入口应看到什么 |
 | --- | --- | --- |
