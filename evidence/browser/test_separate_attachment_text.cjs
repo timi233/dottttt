@@ -31,7 +31,8 @@ const releaseGate=()=>{
   segment('function chatOnlyMatches(', 'function proposalValid('),
   segment('const trackedPath=', 'const linkedTaskState='),
   segment('let unboundDraft=null;', 'const CHAT_FILES_MAX='),
-  segment('const validChatFileName=', 'const initialAttach'),
+  // Include the real transient selection feedback and draft lookup used by renderChatFiles.
+  segment('let rejectedChatSelection=', 'const initialAttach'),
   segment('const trackedLabels=', 'const deciding='),
   segment('async function api(', 'let memoryLookupVersion'),
   segment('function paintEmptyHistory(', 'function msgList('),
@@ -72,7 +73,6 @@ const releaseGate=()=>{
    host.renderedHistory={messages:rows,thread:host.active};
    host.messageKey='painted';
   },
-  chatFileDraft:()=>host.chatFileDrafts.get(host.active),
   fetch:async(path,opts)=>{
    const method=opts?.method??'GET';
    const payload=opts?.body?JSON.parse(opts.body):null;
