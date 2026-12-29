@@ -11,13 +11,14 @@ const origin='http://127.0.0.1:'+port,endpoint='/api/assistant';
  const slice=(a,b)=>{const start=script.indexOf(a),end=script.indexOf(b,start);assert(start>=0&&end>start);return script.slice(start,end)};
  const product=[
   slice('const isTaskId=', '\n'),
-  slice('async function api(', 'let memoryLookupVersion'),
+  slice('function tag(', 'let memoryLookupVersion'),
+  slice('const idOf=', '\n'),slice('const decision=', '\n'),slice('const stateNames=', '\n'),
+  slice('let reminderCards=', 'let alertCards='),
   slice('function sameFollowup(', '\n}\n')+'\n}',
   slice('let reviewGeneration=0;', 'function keepCreatedReviews'),
   slice('function alertFollowup(', 'function drawAlerts('),
  ].join('\n');
  assert(script.includes("()=>openAlertRecord(r,plan,'reminder',epoch,generation)"));
- assert(script.includes("li.dataset.reminderId=r.id;li.tabIndex=-1"));
  const snapshot=await (await fetch(origin+endpoint)).json();
  const notice=snapshot.alerts.find(x=>x.reminder_id===targetId);
  const plan=snapshot.reminders.find(x=>x.id===targetId);
@@ -25,11 +26,26 @@ const origin='http://127.0.0.1:'+port,endpoint='/api/assistant';
  const linked=snapshot.alerts.find(x=>x.reminder_id===followId);
  assert(notice&&plan&&twin&&linked&&plan.text===twin.text&&plan.due_at===twin.due_at);
  const doc=new EventTarget(),editor=new EventTarget(),starter={};
- const panel={open:false},notes=[],wire=[];let extraCard=false,changed=null,intercept=null;
- const card={focus(){doc.activeElement=this;doc.dispatchEvent(new Event('focusin'))},scrollIntoView(){this.scrolled=true}};
- const targetList={querySelectorAll(q){return q==='[data-reminder-id="'+targetId+'"]'?(extraCard?[card,card]:[card]):[]}};
- const $=id=>({prompt:editor,reminderPanel:panel,reminders:targetList}[id]);
+ const panel={open:false},notes=[],wire=[];let changed=null,intercept=null;
+ // Render real served reminder cards. The old string adjacency test failed
+ // when the product added an ID for its accessible follow-up link.
+ class Element {
+  constructor(name){this.tagName=name.toUpperCase();this.dataset={};this.children=[]}
+  append(...nodes){this.children.push(...nodes)}
+  replaceChildren(...nodes){this.children=nodes}
+  get childElementCount(){return this.children.length}
+  contains(node){return this.children.some(child=>child===node||child.contains(node))}
+  querySelectorAll(q){return this.children.filter(child=>q==='[data-reminder-id="'+child.dataset.reminderId+'"]')}
+  focus(){doc.activeElement=this;doc.dispatchEvent(new Event('focusin'))}
+  scrollIntoView(){this.scrolled=true}
+ }
+ doc.createElement=name=>new Element(name);
+ const targetList=new Element('ul'),storage=new Element('p');
+ const $=id=>({prompt:editor,reminderPanel:panel,reminders:targetList,reminderCancelStorageStatus:storage}[id]);
  const host={state:snapshot,document:doc,$,say:s=>notes.push(s),AbortController,setTimeout,clearTimeout,
+  paintReminderOverview(){},paintFollowupPlanStatuses(){},reminderCancelStartProblem:()=>'',
+  reminderPointer:null,pendingFollowupPlan:()=>false,linkedPlanCompletionStatus:()=>null,
+  reminderGeneration:0,reminderCancelChecks:new Map(),reminderRowClock:s=>s,
   pending:new Set(),base:endpoint,sending:false,threadBusy:false,historyVersion:1,active:'untouched',
   alertRecordCheck:null,alertJumpVersion:0,
   fetch:async(path,opts)=>{
@@ -40,6 +56,15 @@ const origin='http://127.0.0.1:'+port,endpoint='/api/assistant';
    return {json:async()=>data,ok:true};
   }};
  vm.createContext(host);vm.runInContext(product,host);
+ host.drawReminders(snapshot.reminders);
+ assert.equal(targetList.childElementCount,snapshot.reminders.length);
+ for(const [i,row] of snapshot.reminders.entries()){
+  const shown=targetList.children[i];
+  assert.equal(shown.tagName,'LI');assert.equal(shown.dataset.reminderId,row.id);
+  assert.equal(shown.id,'reminder-record-'+row.id);assert.equal(shown.tabIndex,-1);
+ }
+ const card=targetList.children.find(n=>n.dataset.reminderId===targetId);
+ assert(card);assert.notEqual(card,targetList.children.find(n=>n.dataset.reminderId===twinId));
  const select=(obj=notice,snap=snapshot)=>host.alertReminderPlan(obj,snap.reminders,snap.followups);
  assert.equal(select().id,targetId);
  assert.equal(select(linked),null);
@@ -67,8 +92,9 @@ const origin='http://127.0.0.1:'+port,endpoint='/api/assistant';
   reset();changed=mutate;await host.openAlertRecord(notice,plan,'reminder',snapshot.memory_create_epoch,0);
   assert.equal(panel.open,false);assert.equal(doc.activeElement,starter);assert.match(notes.at(-1),/未打开/);
  }
- changed=null;extraCard=true;reset();await host.openAlertRecord(notice,plan,'reminder',snapshot.memory_create_epoch,0);
- assert.equal(panel.open,false);assert.equal(doc.activeElement,starter);extraCard=false;
+ changed=null;const duplicate=new Element('li');duplicate.dataset.reminderId=targetId;
+ targetList.append(duplicate);reset();await host.openAlertRecord(notice,plan,'reminder',snapshot.memory_create_epoch,0);
+ assert.equal(panel.open,false);assert.equal(doc.activeElement,starter);assert.equal(targetList.children.pop(),duplicate);
  let resume,started;const arrived=new Promise(r=>{started=r});
  reset();intercept=()=>new Promise(r=>{resume=r;started()});
  const delayed=host.openAlertRecord(notice,plan,'reminder',snapshot.memory_create_epoch,0);await arrived;

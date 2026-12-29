@@ -4,13 +4,15 @@
 
 ## 当前候选：能否交付
 
-**不能正式交付。** 以下是 R130 [`a85547b`](https://github.com/timi233/dottttt/commit/a85547b310ef811b0c09561b9ca29bc01ef25d3c) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
+**不能正式交付。** 以下是 R131 [`b323885`](https://github.com/timi233/dottttt/commit/b32388527407f60ffc2d8ec6e62dbc34e3328951) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
 
-- **Windows：普通安装和普通源码回归通过。** [安装作业](https://github.com/timi233/dottttt/actions/runs/52465435666/job/162304171930) 全部步骤成功，合成手机组 34/34、键盘组 32/32。[源码作业](https://github.com/timi233/dottttt/actions/runs/52465435666/job/162304172324) 普通回归 2892 项，1821 通过、1071 条件跳过、0 失败。旧首写候选仍因 `assistant_store.py` 基线不同拒绝运行。托管服务器不是 Windows 11 标准用户环境。
-- **Ubuntu、Arch：完整源码和开发包通过。** [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52465435625/job/162304171889) 2730 项、2388 通过、342 条件跳过、0 失败；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/52465435625/job/162304172188) 2730 项、2326 通过、404 条件跳过、0 失败，后续专项通过。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52465435708/job/162304171988) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52465435708/job/162304172373) 附加验收均 188/188。非正式发行验收。
-- **macOS：普通源码和普通冻结应用安装通过，实际目录选择未通过。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52465435625/job/162304172180) 普通回归 2877 项、2183 通过、694 条件跳过、0 失败，后续专项通过。[冻结包作业](https://github.com/timi233/dottttt/actions/runs/52465435755/job/162304172299) 普通安装回放及已持句柄读写 4/4 通过；真实 Aqua 目录选择仍为 `rc=22, posted=0`，未验证选中目录与持有句柄一致。签名、公证、正式分发仍未验收。
+- **Windows：普通安装通过，普通源码回归未通过。** [安装作业](https://github.com/timi233/dottttt/actions/runs/52472039071/job/162325788296) 全部步骤成功，合成手机组 34/34、键盘组 32/32。[源码作业](https://github.com/timi233/dottttt/actions/runs/52472039071/job/162325787929) 2897 项、1823 通过、1073 条件跳过、1 失败；失败为提醒卡片的已服务脚本断言。旧首写候选仍因 `assistant_store.py` 基线不同拒绝运行。托管服务器不是 Windows 11 标准用户环境。
+- **Ubuntu、Arch：双开发包通过；Ubuntu 源码未通过。** [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52472039230/job/162325789187) 2735 项、2390 通过、344 条件跳过、1 失败，同一提醒断言；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/52472039230/job/162325788660) 2735 项、2329 通过、406 条件跳过、0 失败，后续专项通过。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52472039128/job/162325788054) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52472039128/job/162325788410) 附加验收均 188/188。非正式发行验收。
+- **macOS：普通源码未通过，普通冻结应用安装通过，实际目录选择未通过。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52472039230/job/162325789010) 2882 项、2185 通过、696 条件跳过、1 失败，同一提醒断言。[冻结包作业](https://github.com/timi233/dottttt/actions/runs/52472039086/job/162325788551) 普通安装回放及已持句柄读写 4/4 通过；真实 Aqua 目录选择仍为 `rc=22, posted=0`，未验证选中目录与持有句柄一致。签名、公证、正式分发仍未验收。
 
-R131 增加明确的本地逐份多字段问法、空白草稿可主动填写核对计划、跟进关联提醒只读定位和原生多行记忆编辑；合并实际 Tk/WebKit/HTTP 定向验收 8/8。未调用真实模型，不计入真模型或正式发布验收。
+R131 增加明确的本地逐份多字段问法、空白草稿可主动填写核对计划、跟进关联提醒只读定位和原生多行记忆编辑；合并实际 Tk/WebKit/HTTP 定向验收 8/8。但上述三个平台普通源码回归均出现同一提醒测试失败，不能由定向结果抵消。未调用真实模型，不计入真模型或正式发布验收。
+
+R132 仅修正该测试对脚本文字相邻排列的依赖，改为直接执行已服务提醒列表渲染并核对真实生成的卡片 ID、焦点属性、同名区分和精确跳转；原只读及拒绝断言保留。原失败用例本地复验 1/1，独立 GTK WebKit 邻接验收 3/3；未改产品行为、未放宽时限。新的托管结果待验证。
 
 | 待放行项 | 执行前必须具备 | 验收人员从实际入口应看到什么 |
 | --- | --- | --- |
