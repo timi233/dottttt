@@ -423,7 +423,7 @@ const MARKUP = `
 </div>`;
 
 /** Trusted shell calls this with its own mount element, never a remote selector. */
-export function mountMobileConversationComposer(root, {onReturnToEditor, prepareNewMessage} = {}) {
+export function mountMobileConversationComposer(root, {onReturnToEditor, prepareNewMessage, onReplyShown} = {}) {
   const doc = root?.ownerDocument, host = doc?.defaultView;
   if (!doc || !host || !(root instanceof host.HTMLElement)) throw new TypeError('local mount element required');
   const template = doc.createElement('template');
@@ -541,6 +541,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
       ? '恢复连接后再点「找回上一条」，不会重新发送。'
       : view.phase !== 'done' || view.canStartAnother ? explanation
         : '回复只显示在本页。要发新消息，请先在电脑核对续聊权限。';
+    const firstDisplay = view.phase === 'done' && content.dataset.phase !== 'done';
     content.dataset.phase = view.phase;
     if (elements.state.textContent !== title) elements.state.textContent = title;
     if (elements.detail.textContent !== help) elements.detail.textContent = help;
@@ -599,6 +600,9 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
       ? '写一条新消息' : '继续提问';
     if (elements.again.textContent !== againText) elements.again.textContent = againText;
     elements.actions.hidden = elements.check.hidden && elements.retry.hidden && elements.revise.hidden && elements.again.hidden;
+    // Presentation only, after the state machine accepted and displayed the reply.
+    // No text, scope, proof, or resend action leaves the composer.
+    if (firstDisplay) onReplyShown?.();
   }
   const machine = createMobileComposerState({ onChange: paint });
   paint(machine.getView());

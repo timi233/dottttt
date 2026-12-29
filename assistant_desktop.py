@@ -7727,9 +7727,12 @@ class AssistantWindow:
                             else "原完成请求属于其他服务，不能用当前记录核对；不会再次提交。")
             self.refresh()
             return
+        effect = ("此事项未设置关联提醒。" if r.get("reminder_id") is None and r.get("due_at") is None else
+                  "未触发的关联提醒会撤回；如已触发，其未读通知会移出未读列表。")
         if "change-followups" in self.active or not messagebox.askyesno(
-                "完成跟进", f"完成这条跟进？\n\n{brief(r['text'], 100)}\n下一步：{brief(r['next_step'], 100)}"
-                "\n\n尚未触发的关联提醒会撤回。", parent=self.root, default="no"):
+                "完成跟进", f"完成这条跟进？\n{effect}\n\n事项编号：{key}\n"
+                f"{brief(r['text'], 100)}\n下一步：{brief(r['next_step'], 100)}",
+                parent=self.root, default="no"):
             return
         # A native modal keeps processing events: the overview or selection
         # can change before Yes. Never act on an already superseded review.

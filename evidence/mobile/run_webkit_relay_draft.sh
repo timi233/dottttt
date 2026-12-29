@@ -37,6 +37,7 @@ case "${1:-relay-draft}" in
   workbench-task-finder) module=evidence.browser.check_workbench_task_finder_webkit ;;
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;
   memory-duplicate-cards) module=evidence.browser.check_memory_duplicate_cards_webkit ;;
+  memory-edit-correction) module=evidence.browser.check_memory_edit_correction_webkit ;;
   memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
   followup-completion-plan) module=evidence.browser.check_followup_completion_plan_webkit ;;
@@ -103,6 +104,7 @@ case "${1:-relay-draft}" in
   relation-compare-chat) module=evidence.browser.check_relation_comparison_webkit ;;
   chat-file-drop) module=evidence.browser.check_chat_file_drop_webkit ;;
   staged-file-labels) module=evidence.browser.check_staged_file_labels_webkit ;;
+  local-unreadable-original) module=evidence.browser.check_local_unreadable_attachment_webkit ;;
   relation-plan-chat) module=evidence.browser.check_relation_plan_webkit ;;
   relation-plan-stale) module=evidence.browser.check_relation_plan_stale_webkit ;;
   row-relation-chat) module=evidence.browser.check_row_relation_chat_webkit ;;
@@ -127,6 +129,7 @@ case "${1:-relay-draft}" in
   numeric-word-source) module=evidence.browser.check_numeric_word_source_webkit ;;
   numeric-xlsx-source) module=evidence.browser.check_numeric_xlsx_source_webkit ;;
   inline-numeric-xlsx) module=evidence.browser.check_inline_numeric_xlsx_webkit ;;
+  inline-excel-identity) module=evidence.browser.check_inline_excel_identity_webkit ;;
   mixed-field-values) module=evidence.browser.check_mixed_field_values_webkit ;;
   mixed-single-field-values) module=evidence.browser.check_mixed_single_field_values_webkit ;;
   mixed-field-inventory) module=evidence.browser.check_mixed_field_inventory_webkit ;;

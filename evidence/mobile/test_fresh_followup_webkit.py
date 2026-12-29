@@ -4,6 +4,7 @@ Real private WebKitGTK, same local TLS entry, real pairing/owner consent,
 SQLite and synthetic provider only. No actual phone/model or extra transport.
 """
 from contextlib import ExitStack
+from ctypes import CDLL, c_void_p
 import json
 from threading import Event, Lock
 from time import monotonic
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from evidence.mobile import test_matching_originals_webkit as fixture
+from evidence.mobile.run_webkit_relay_draft import bind
 from mobile_first_party_chat import REPLY_ROUTE, SEND_ROUTE
 from mobile_first_party_send_bootstrap import BOOTSTRAP_ROUTE
 from mobile_first_party_host import open_first_party_mobile_host
@@ -95,6 +97,23 @@ class FreshFollowup(unittest.TestCase):
                 self.assertEqual(len(model()), completed)
 
             ask(prompts[0], 1)
+
+            # A completed card is read-only; returning to the foreground is
+            # not a fresh approval or an invitation to type into its old editor.
+            before_return = wire()
+            gtk = CDLL("libgtk-3.so.0")
+            bind(gtk,"gtk_widget_hide",None,c_void_p)(b.window)
+            b.expect("document.hidden", "actual narrow window backgrounded with reply")
+            bind(gtk,"gtk_widget_show_all",None,c_void_p)(b.window)
+            bind(gtk,"gtk_window_present",None,c_void_p)(b.window)
+            b.expect("!document.hidden", "actual narrow window brought back")
+            self.assertEqual(wire(),before_return)
+            b.expect("q('draft').disabled&&q('send').disabled&&"+reply+
+                     "&&q('again').getClientRects().length"
+                     "&&document.querySelector('#connection-title').textContent==='本条回复已显示'"
+                     "&&document.querySelector('#connection-detail').textContent.includes('继续提问')"
+                     "&&document.querySelector('#connection-detail').textContent.includes('重新核对')",
+                     "completed read-only card must not advertise a writable composer after return")
             self.assertLess(monotonic() - began, 15, "test must use a fresh cached proof")
 
             # A cached proof is still fresh, but the explicit next-question

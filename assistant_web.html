@@ -15,6 +15,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 .action-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto;padding:.65rem;background:#f2f5f2}.action-path{display:block;overflow-wrap:anywhere;user-select:all}
 .proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
 #sendForm[data-file-drop="ready"]{outline:2px dashed var(--green);outline-offset:-2px}.chat-files{margin:.5rem 0 .15rem;min-width:0}.chat-files .line{margin:0}.chat-file-list{list-style:none;display:grid;gap:.32rem;padding:0;margin:.45rem 0}.chat-file-list:empty{margin:0}.chat-file-list li{display:flex;align-items:flex-start;justify-content:space-between;gap:.4rem;padding:.15rem .45rem;border-radius:8px;background:#eef5ef;min-width:0}.chat-file-list span{min-width:0;overflow-wrap:anywhere}.chat-file-list button{flex:none;font-size:.8rem}.chat-files #chatFileStatus{margin:.28rem 0;overflow-wrap:anywhere}.chat-files #chatFileStatus:empty{margin:0}
+#chatFileRepair label,#chatFileRepair input{display:block;min-width:0;max-width:100%}#chatFileStatus{overflow-wrap:anywhere}
 .resume-box{margin:.45rem 0 .75rem;padding:.7rem;border:1px solid var(--line);background:#f5faf5;border-radius:10px;min-width:0}.resume-box .line{margin-top:.5rem}.resume-box p{margin-top:.25rem}.resume-box h4{font-size:.95rem;margin:0}.resume-files{list-style:none;padding:0;margin:.5rem 0;max-height:12rem;overflow:auto}.resume-files li{padding:.2rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.resume-box #chatResumeStatus{overflow-wrap:anywhere}
 .relation-plan{max-width:100%}.relation-plan .relation-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.4rem}.relation-plan input{display:block;width:100%;min-width:0;margin-top:.2rem}.relation-plan-mode[aria-pressed="true"]{background:#e0eee6;border-color:var(--green);color:var(--green);font-weight:600}.relation-query{border-left:2px solid var(--green);background:var(--paper);border-radius:4px;padding:.4rem .55rem;overflow-wrap:anywhere}.relation-plan p,.relation-plan li{overflow-wrap:anywhere}.relation-plan #chatRelationPlanFiles{list-style:decimal;padding-left:1.25rem}.inline-relation-followup{display:grid;gap:.35rem;min-width:0}.inline-relation-followup input{width:100%;min-width:0}.inline-relation-followup p,.inline-relation-followup li,.inline-relation-followup pre{overflow-wrap:anywhere}.inline-relation-followup pre{white-space:pre-wrap;font:inherit;font-size:.85rem;margin:.15rem 0}.inline-task{width:100%;display:grid;gap:.35rem}.inline-task .line{min-width:0}.inline-task-result{margin:.15rem 0;font:inherit;font-size:.86rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:19rem;overflow:auto;background:white;padding:.6rem;border-left:3px solid var(--green);border-radius:5px}.inline-task .wrap{font-size:.91rem}.inline-task a{font-size:.83rem}.inline-xlsx-preview{min-width:0;border-left:2px solid var(--green);padding:.45rem .6rem;background:#f2f5f2;border-radius:5px}.inline-xlsx-preview .line{margin:0}.inline-xlsx-value{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:.25rem 0}.inline-xlsx-status{overflow-wrap:anywhere;margin:.2rem 0}
 @media(max-width:650px){.proposal-tray{padding:.65rem .8rem 0}.proposal-card dl{gap:.2rem .45rem}}
@@ -140,7 +141,8 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <input id="chatFilePicker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log,.xlsx,.docx" hidden>
 <div class="line"><button id="chatAddFiles" type="button" class="quiet" aria-describedby="chatFileStatus">添加附件</button>
 <span id="chatFileCount" class="meta"></span></div><ul id="chatFiles" class="chat-file-list"></ul>
-<p id="chatFileStatus" class="meta" role="status" aria-live="polite"></p>
+<p id="chatFileStatus" class="meta" role="status" aria-live="polite" tabindex="-1"></p>
+<div id="chatFileRepair" class="line" hidden></div>
 <div class="line"><button id="chatMixedFieldExample" type="button" class="quiet" aria-describedby="chatFileStatus" hidden>填入字段核对示例</button><button id="chatRelationExample" type="button" class="quiet" aria-describedby="chatFileStatus" hidden>填入按表行核对示例</button><button id="chatRelationCompareExample" type="button" class="quiet" aria-describedby="chatFileStatus" hidden>填入逐份关系比较示例</button><button id="chatRelationPlanOpen" type="button" class="quiet" aria-controls="chatRelationPlanPane" aria-expanded="false" hidden>预览按表行核对计划</button><button id="chatRetryFiles" type="button" hidden>重试同一附件任务</button><button id="chatDiscardFiles" type="button" class="quiet" hidden>清除待发草稿</button></div>
 <section id="chatRelationPlanPane" class="resume-box relation-plan" aria-labelledby="chatRelationPlanTitle" hidden>
 <h4 id="chatRelationPlanTitle">按表行核对计划 · 待确认</h4>
@@ -753,8 +755,9 @@ function addInlineReportSources(row,item,proof){
        result.filename!==citation.filename||result.sha256!==citation.digest||result.sheet!==citation.sheet||
        result.cell!==citation.cell||result.value!==citation.value)throw Error();
     display=result.value;
-    description=fieldChoice?'已核对「'+citation.field+'」 '+citation.sheet+'!'+citation.cell+' 的原值〔'+citation.typeLabel+'〕；未下载表格。':
-      '已核对 '+citation.sheet+'!'+citation.cell+' 的常量原值；未下载表格。';
+    const source='已核对附件 '+(citation.index+1)+'「'+citation.filename+'」';
+    description=source+(fieldChoice?'中「'+citation.field+'」 '+citation.sheet+'!'+citation.cell+' 的原值〔'+citation.typeLabel+'〕；未下载表格。':
+      '中 '+citation.sheet+'!'+citation.cell+' 的常量原值；未下载表格。');
    }
    if(!live())return;
    if(controller.signal.aborted)throw Error();
@@ -794,10 +797,13 @@ function addInlineReportSources(row,item,proof){
   const word=Number.isInteger(cite.table),relation=cite.relation===true;
   const where=relation?(cite.format==='txt'?'TXT 第 '+cite.row+' 行':cite.format==='docx'?'Word 第 '+cite.region+' 表 / 第 '+cite.row+' 行':cite.region+'!A'+cite.row+'/B'+cite.row):word?'Word 第 '+cite.table+' 表 / 第 '+cite.row+' 行':cite.sheet+'!'+cite.cell;
   const label=relation?(cite.compare===true?'核对比较来源：':'核对表行：'):'核对'+fieldLabel+'引用值：';
-  const open=btn(label+(word||relation?'附件 '+(cite.index+1)+' · ':'')+where,()=>void inspect(cite,open));
+  // Two originals can have identical names, sheets, fields and cell
+  // addresses. Keep the receipt's exact attachment slot visible, too.
+  const choice=label+'附件 '+(cite.index+1)+' · '+where;
+  const open=btn(choice,()=>void inspect(cite,open));
   open.setAttribute(relation?(cite.compare===true?'data-inline-relation-compare-open':'data-inline-relation-open'):word?'data-inline-word-open':'data-inline-xlsx-open','');
   open.setAttribute('aria-controls',panel.id);open.setAttribute('aria-expanded','false');
-  open.setAttribute('aria-label',label+'附件 '+(cite.index+1)+' · '+where);
+  open.setAttribute('aria-label',choice);
   open.addEventListener('keydown',event=>{if(event.key==='Escape'&&!event.isComposing&&trigger===open){event.preventDefault();retire(true)}});
   actions.append(open);
  }
@@ -1514,6 +1520,40 @@ function paintMixedFieldExample(){
  offer('chatRelationExample',relationFieldFiles,count=>'逐份核对这'+count+'份附件中「设备编号」为「ZX-01」的「保管库位」原文值','设备编号');
  offer('chatRelationCompareExample',relationComparisonFiles,count=>'逐份比较这'+count+'份附件中「设备编号」为「ZX-01」的「保管库位」原文字面及原始类型','设备编号');
 }
+// Only a browser read error BEFORE registration can offer a replacement.
+// Once a manifest exists, only the matching-original retry/recovery path applies.
+function paintUnreadableOriginal(draft,allow){
+ const box=$('chatFileRepair'),failed=draft?.readFailure;
+ const index=failed?.index;
+ if(!failed||draft.files[index]!==failed.file||!allow||draft.attempt||separateEditor||relationPlan){
+  box.hidden=true;box.replaceChildren();return;
+ }
+ const existing=box.querySelector('input'),epoch=state.memory_create_epoch,generation=reviewGeneration;
+ if(existing?.current?.())return;
+ const files=draft.files.slice(),label=tag('label','原位重选第 '+(index+1)+' 份：','meta');
+ const picker=tag('input');picker.type='file';picker.accept=$('chatFilePicker').accept;
+ picker.setAttribute('aria-describedby','chatFileStatus');
+ const current=()=>box.contains(picker)&&chatFileDraft()===draft&&draft.readFailure===failed&&
+  reviewScopeCurrent(epoch,generation)&&state.ready&&state.inline_attachments_enabled&&!sending&&!threadBusy&&
+  !separateEditor&&!relationPlan&&!draft.attempt&&files.length===draft.files.length&&files.every((f,i)=>f===draft.files[i]);
+ picker.current=current;
+ picker.onchange=()=>{
+  const selected=Array.from(picker.files);picker.value='';
+  if(!selected.length||!current())return;
+  const file=selected[0];
+  if(selected.length!==1||!validChatFileName(file.name)||file.size>CHAT_FILE_BYTES){
+   draft.note='未替换第 '+(index+1)+' 份「'+failed.file.name+'」。请选择一份支持的文件，且不超过 256 KiB。';
+  }else{
+   // This is a new selection in an editable local draft, not a receipt
+   // for the old bytes. Only explicit Send below may read it or register.
+   draft.files[index]=file;draft.readFailure=null;
+   draft.note='已原位替换第 '+(index+1)+' 份；尚未读取或发送。请核对附件后明确发送。';
+  }
+  renderChatFiles();
+  if(!draft.readFailure)$('chatFileStatus').focus({preventScroll:true});
+ };
+ label.append(picker);box.replaceChildren(label);box.hidden=false;
+}
 function renderChatFiles(){
  const draft=chatFileDraft(),files=draft?.files??[];
  const existing=isTaskId(active)&&state.threads.some(row=>idOf(row)===active);
@@ -1523,7 +1563,7 @@ function renderChatFiles(){
  const waiting=Boolean(state.inline_attachments_enabled&&draft?.attempt&&!sending&&!threadBusy);
  const allow=state.ready&&state.inline_attachments_enabled&&existing&&!sending&&!threadBusy&&!locked;
  $('chatFileComposer').hidden=!state.inline_attachments_enabled;
- paintMixedFieldExample();paintRelationPlan();
+ paintMixedFieldExample();paintRelationPlan();paintUnreadableOriginal(draft,allow);
  $('chatAddFiles').disabled=!allow||files.length>=CHAT_FILES_MAX;
  $('chatFileCount').textContent=files.length?`${files.length} / ${CHAT_FILES_MAX} 份`:'最多 8 份 · 每份 256 KiB';
  $('chatRetryFiles').hidden=!waiting;
@@ -1554,7 +1594,7 @@ function renderChatFiles(){
   if(!locked){
    const remove=btn('移除',()=>{
     if(chatFileDraft()!==draft||sending||threadBusy||draft.attempt)return;
-    draft.files.splice(i,1);draft.note='';
+    draft.files.splice(i,1);draft.readFailure=null;draft.note='';
     if(!draft.files.length)chatFileDrafts.delete(draft.thread);
     $('send').disabled=!state.ready||sending||threadBusy;
     $('chatOnly').disabled=sending||threadBusy;
@@ -1591,7 +1631,7 @@ function stageChatFiles(added,thread){
  if(added.some(f=>!validChatFileName(f.name)||f.size>CHAT_FILE_BYTES))
   note='本次未添加：请选择普通正文 .docx、.xlsx 或 UTF-8 文本，每份不超过 256 KiB。';
  else if(added.length+draft.files.length>CHAT_FILES_MAX)note='本次未添加：每个附件任务最多 8 份。';
- else {draft.files.push(...added);proposalHint();say('')}
+ else {draft.files.push(...added);draft.readFailure=null;proposalHint();say('')}
  if(draft.files.length){draft.note=note;chatFileDrafts.set(thread,draft)}
  else if(note)say(note);
  renderChatFiles();
@@ -1697,9 +1737,15 @@ async function freezeChatFile(file){
  const sha256=Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('');
  return Object.freeze({filename:file.name,sha256,data:btoa(binary)});
 }
+class LocalFileReadFailure extends Error{
+ constructor(file,index){super();this.file=file;this.index=index}
+}
 async function freezeChatFiles(draft,raw){
+ draft.readFailure=null;
  const parts=[];
- for(const file of draft.files)parts.push(await freezeChatFile(file));
+ for(const [i,file] of draft.files.entries()){
+  try{parts.push(await freezeChatFile(file))}catch{throw new LocalFileReadFailure(file,i)}
+ }
  const request_id=crypto.randomUUID().replaceAll('-','');
  if(!isTaskId(request_id))throw Error('浏览器无法创建安全任务编号。');
  const files=Object.freeze(parts.map(({filename,sha256})=>Object.freeze({filename,sha256})));
@@ -1746,10 +1792,15 @@ async function submitChatFiles(retry=false){
   if(!scoped()||work.next!==work.parts.length)return;
   chatFileDrafts.delete(thread);$('prompt').value='';say('附件已收齐，结果会留在这个会话。');
  }catch(err){
-  if(scoped())draft.note=draft.attempt?
-   ((err instanceof Error&&err.message&&err.name!=='AbortError'?err.message+' ':'')+
-    '未确认收齐。请保留本页，重试同一批；不会新建或发送成普通消息。'):
-   '还未提交。未能读取或核对本次文件，请移除有问题的文件再试。';
+  if(scoped()){
+   if(!draft.attempt&&err instanceof LocalFileReadFailure&&draft.files[err.index]===err.file){
+    draft.readFailure=err;
+    draft.note='还未提交。第 '+(err.index+1)+' 份「'+err.file.name+'」未能读取或核对。可原位重选，其他附件顺序不变。';
+   }else draft.note=draft.attempt?
+    ((err instanceof Error&&err.message&&err.name!=='AbortError'?err.message+' ':'')+
+     '未确认收齐。请保留本页，重试同一批；不会新建或发送成普通消息。'):
+    '还未提交。未能核对本次任务，请重试。';
+  }
  }finally{
   sending=false;fileWork=null;draw();paintTracked();
   if(active===thread){
@@ -4191,9 +4242,20 @@ function makeMemoryCard(r,epoch,pendingCreate){
  }
  const current=()=>li.isConnected&&$('memory').contains(li)&&state.memory_create_epoch===epoch&&memoryPointer?.id!==id;
  actions.append(btn('编辑记忆',()=>{
-  if(!current())return;
-  const text=prompt('修改这条本机记忆',old)?.trim();
-  if(text&&text!==old&&current())void changeMemory(id,old,{text},'记忆已更新。',current,epoch);
+  let draft=old,question='修改这条本机记忆';
+  while(current()){
+   const entered=prompt(question,draft);
+   if(entered==null||!current())return;
+   const text=entered.trim(),count=Array.from(text).length;
+   if(text&&count<=2048&&!text.includes('\0')){
+    if(text!==old)void changeMemory(id,old,{text},'记忆已更新。',current,epoch);
+    return;
+   }
+   // The ordinary edit API counts Unicode code points, not UTF-16 units.
+   // A locally invalid edit is never posted. Keep the original entry for
+   // correction in this interaction only; cancelling discards it.
+   draft=entered;question='当前 '+count+' 字。请输入 1 至 2048 字，且不能包含空字符。未提交修改。';
+  }
  }),btn('删除记忆',()=>{
   if(current()&&confirm('删除这条本机记忆？\n\n'+old)&&current())
    void changeMemory(id,old,{delete:true},'记忆已删除。',current,epoch);

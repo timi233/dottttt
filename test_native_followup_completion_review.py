@@ -113,6 +113,87 @@ def lifetime(folder, mode):
 
 @unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY"), "real Tk/X11 required")
 class NativeFollowupCompletionReview(unittest.TestCase):
+    def test_fired_same_name_and_unlinked_item_show_exact_effect_before_completion(self):
+        # Inspect the actual Tk modal, not the string passed to askyesno.
+        driver = native.OrdinaryMemoryNative()
+        with TemporaryDirectory() as folder:
+            db = Path(folder) / "followups.sqlite"
+            with closing(AssistantStore(db)) as store:
+                target, sibling = [store.new_followup("同名待办", "核对合成清单",
+                                                      "2020-01-01T00:00:00+00:00") for _ in range(2)]
+                plain = store.new_followup("同名待办", "核对合成清单")
+                store.tick()
+            writes, reviews, errors = [], [], []
+            real = AssistantAPI.request
+
+            def observe(api, path, data=None, **kwargs):
+                if data is not None:
+                    writes.append((path, data.copy()))
+                return real(api, path, data, **kwargs)
+
+            def review(app, row, yes):
+                frame, _, box, _ = app.panels["followups"]
+                app.tabs.select(frame)
+                rows = app.snapshot["followups"]
+                box.selection_clear(0, "end")
+                box.selection_set(next(i for i,r in enumerate(rows) if r["id"] == row["id"]))
+                app.panel_detail("followups")
+                tk, modal = app.root.tk, ".__tk__messagebox"
+                def respond():
+                    if not int(tk.call("winfo", "exists", modal)):
+                        app.root.after(10, respond)
+                        return
+                    try:
+                        reviews.append(str(tk.call(modal + ".msg", "cget", "-text")))
+                        self.assertEqual(str(tk.call(modal + ".no", "cget", "-default")), "active")
+                    except Exception as exc:
+                        errors.append(exc)
+                    tk.call(modal + (".yes" if yes and not errors else ".no"), "invoke")
+                alarm = app.root.after(3000, lambda: tk.call("destroy", modal))
+                try:
+                    app.root.after(10, respond)
+                    driver.click(frame, "完成所选")
+                finally:
+                    app.root.after_cancel(alarm)
+                if errors:
+                    raise errors[0]
+
+            def settled(app):
+                self.assertEqual({r["id"]:r["state"] for r in app.snapshot["followups"]},
+                                 {target["id"]:"done", sibling["id"]:"open", plain["id"]:"open"})
+                self.assertEqual([r["reminder_id"] for r in app.snapshot["alerts"]], [sibling["reminder_id"]])
+                self.assertEqual(len(writes), 1)
+                self.assertEqual((writes[0][0], writes[0][1]["id"], writes[0][1]["complete"]),
+                                 (ROUTE, target["id"], True))
+                return True
+
+            def drive(app):
+                if not app.snapshot or app.active:
+                    return False
+                if reviews:
+                    return settled(app)
+                for row in (target, sibling, plain):
+                    review(app, row, False)
+                    self.assertIn(row["id"], reviews[-1])
+                    self.assertTrue(all(other["id"] not in reviews[-1] for other in
+                                        (target, sibling, plain) if other is not row))
+                    if row["reminder_id"] is not None:
+                        self.assertIn("未触发", reviews[-1])
+                        self.assertIn("未读通知会移出未读列表", reviews[-1])
+                    else:
+                        self.assertIn("未设置关联提醒", reviews[-1])
+                        self.assertNotIn("移出未读列表", reviews[-1])
+                self.assertEqual(writes, [])
+                self.assertEqual({r["reminder_id"] for r in app.snapshot["alerts"]},
+                                 {target["reminder_id"], sibling["reminder_id"]})
+                review(app, target, True)
+                return False
+
+            with patch.object(AssistantAPI, "request", observe):
+                driver.run_app(db, drive)
+                driver.run_app(db, lambda app: bool(app.snapshot and not app.active) and settled(app))
+            self.assertEqual(len(reviews), 4)
+
     def test_review_with_concurrent_completion_positive_reorder_and_decline(self):
         for mode in ("other", "valid", "cancel"):
             with self.subTest(mode=mode), TemporaryDirectory() as folder:

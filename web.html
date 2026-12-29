@@ -796,7 +796,10 @@ function drawTaskList(){
 el('taskFind').addEventListener('input',drawTaskList);
 function clearTaskFind(){el('taskFind').value='';drawTaskList();el('taskFind').focus();}
 el('taskFindClear').addEventListener('click',clearTaskFind);
-el('taskFind').addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.isComposing&&el('taskFind').value){e.preventDefault();clearTaskFind();}});
+el('taskFind').addEventListener('keydown',e=>{
+ if(e.key!=='Escape'||e.defaultPrevented||e.isComposing||e.keyCode===229||!el('taskFind').value)return;
+ e.preventDefault();clearTaskFind();
+});
 function chronologyFormatExample(task){
  // Only the exact Workbench task's validated presentation cue, never rendered prose.
  if(task?.state!=='complete'||task.result?.mode!=='literal-fields')return '';

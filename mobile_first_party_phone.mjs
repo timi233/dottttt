@@ -18,6 +18,7 @@ const NOTICE = {
   checking: ['正在检查连接', '核对这台设备和电脑选定的会话。'],
   unavailable: ['未获得续聊权限', '这台手机暂不能发消息，也看不到电脑上的会话。'],
   ready: ['已核对当前会话', '可以发消息。其他会话和附件不会出现在这里。'],
+  directReplyShown: ['本条回复已显示', '要写下一条，请点「继续提问」重新核对原会话。不会重发上一条。'],
   returnPending: ['连接待重新核对', '仍可编辑本页输入。发送前会重新核对原会话，不会自动发送。'],
   recoverable: ['上一条回复可取回', '仍是你在电脑获准的对话。点「找回上一条」才会读取，不会重发。'],
   offline: ['暂时联系不上电脑', '先确认电脑上的私有服务已启动。如果刚重启，请使用电脑给你的最新地址。'],
@@ -72,6 +73,7 @@ const pairLink = document.getElementById('connection-pair');
 const guide = document.getElementById('connection-guide');
 const composer = mountMobileConversationComposer(root, {
   prepareNewMessage: recheckContinuation,
+  onReplyShown: coordinated ? undefined : () => render('directReplyShown'),
   onReturnToEditor: coordinated ? (key, canSend) => {
     if (key === 'again' && link) link.recovering = null;
     render(key !== 'revise' ? 'ready' : canSend ? 'relayDraft' : 'relayDraftHeld');

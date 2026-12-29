@@ -51,6 +51,29 @@ class WorkbenchTaskFinder(TestCase):
                 field.value=term;field.dispatchEvent(new Event('input',{bubbles:true}));};
                 window.seen=[];const oldFetch=window.fetch;window.fetch=(...args)=>{
                 seen.push([String(args[0]),args[1]?.method||'GET']);return oldFetch(...args)}""")
+            # Simulate the two native IME key signals in the real browser. An
+            # IME Escape is for the candidate, not a request to clear the search.
+            browser.act("document.querySelector('#new').click();window.promptBox=document.querySelector('#prompt');"
+                        "promptBox.value='保留的任务草稿';promptBox.dispatchEvent(new Event('input',{bubbles:true}));"
+                        "promptBox.setSelectionRange(1,3);row("+json.dumps(third)+").click();findTask('整理');"
+                        "window.searchBox=document.querySelector('#taskFind');searchBox.setSelectionRange(0,1);"
+                        "window.esc=(code,composing,consumed=false)=>{const e=new KeyboardEvent('keydown',"
+                        "{key:'Escape',keyCode:code,isComposing:composing,cancelable:true,bubbles:true});"
+                        "if(consumed)e.preventDefault();searchBox.dispatchEvent(e);"
+                        "return [e.keyCode,e.isComposing,e.defaultPrevented]};")
+            for code, composing, consumed in ((229, False, False), (27, True, False), (27, False, True)):
+                args=','.join(json.dumps(v) for v in (code,composing,consumed))
+                browser.act(f"window.observed=esc({args})")
+                browser.expect("JSON.stringify(observed)==="+json.dumps(json.dumps([code,composing,consumed],separators=(',',':')))+
+                               "&&searchBox.value==='整理'&&searchBox.selectionStart===0&&searchBox.selectionEnd===1&&"
+                               "document.activeElement===searchBox&&document.querySelectorAll('#list li[data-task-id]').length===3",
+                               f"IME/already-handled Escape must not clear the query or consume another handler's key ({args})")
+            browser.act("window.observed=esc(27,false)")
+            browser.expect("observed[2]&&searchBox.value===''&&document.activeElement===searchBox&&"
+                           "document.querySelectorAll('#list li[data-task-id]').length===15&&"
+                           "document.querySelector('#instruction').textContent.endsWith(' BETA')&&"
+                           "promptBox.value==='保留的任务草稿'&&promptBox.selectionStart===1&&promptBox.selectionEnd===3",
+                           "intentional Escape clears only filter, without changing selected result or unsent task")
             browser.act("findTask('ａｌｐｈａ')")
             browser.expect(f"document.querySelectorAll('#list li[data-task-id]').length===2&&row({json.dumps(first)})&&row({json.dumps(second)})&&!row({json.dumps(third)})",
                            "query must find both full titles beyond their common 36-character preview")
