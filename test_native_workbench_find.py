@@ -8,6 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from uuid import UUID
 
 from desktop import LocalAPI
 from evidence.desktop import test_ordinary_memory_native as native
@@ -125,17 +126,22 @@ class TaskFinder(unittest.TestCase):
             fixture = WordTableSourcePreview()
             ids, wire, phase = {}, [], []
             driver = native.OrdinaryMemoryNative()
-            with running_service(db) as port:
+            # These synthetic task IDs deliberately overlap the short filename
+            # markers, so metadata search cannot depend on random UUID contents.
+            task_ids = [UUID("a7b80000-0000-4000-8000-000000000001"),
+                        UUID("a7b80000-0000-4000-8000-000000000002")]
+            with running_service(db) as port, patch("inbox.uuid4", side_effect=task_ids):
                 for suffix in ("Ａ７", "Ｂ８"):
                     field = "交接编号"
                     body = "原件独有词" + suffix
                     rows = (txt(f"{field}：{body}"),
-                            word(f"{field}：{body}", name="合成资料" * 5 + suffix + "校订.docx"),
+                            word(f"{field}：{body}", name="合成资料" * 5 + "卷" + suffix + "校订.docx"),
                             book(cols(4, field, body)))
                     path, _, report = fixture.start(port, rows, prompt=f"这三份附件的「{field}」是什么？")
                     self.assertEqual(report["mode"], "literal-fields")
                     ids[suffix] = path.rsplit("/", 1)[-1]
 
+            self.assertEqual(list(ids.values()), [u.hex for u in task_ids])
             request = LocalAPI.request
             capture = []
             def observe(client, path, data=None, **kwargs):
@@ -171,7 +177,15 @@ class TaskFinder(unittest.TestCase):
                 search("原件独有词")
                 self.assertIn("0 项匹配", view.find_status.get())
                 self.assertTrue(view.find_next.instate(["disabled"]), "filename lookup must not search answers")
-                search(("a7" if target_suffix == "Ａ７" else "b8") + " 校订.docx")
+                marker = "a7" if target_suffix == "Ａ７" else "b8"
+                # A short token can legitimately match the other task's ID,
+                # while its filename supplies the second search term.
+                search(marker + " 校订.docx")
+                position = list(view.items).index(origin) + 1
+                self.assertEqual(view.find_status.get(), f"第 {position}/2 项")
+                self.assertEqual(view.selected, origin, "ambiguous search must not switch tasks")
+                # 卷 is part of the filename and cannot occur in a hex ID.
+                search("卷" + marker + " 校订.docx")
                 self.assertEqual(view.selected, origin, "typing must not switch tasks")
                 self.assertEqual(view.find_status.get(), "1 项匹配", "long visible filename did not find its task")
                 view.find_next.invoke()
