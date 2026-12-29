@@ -1001,7 +1001,27 @@ function incompleteFieldListingLabel(result){
  const head=result.text.split('\n',1)[0];
  if(/^[2-8] 份附件 · 部分核对（未完成全部字段请求） · 完整字段 [1-7]\/[2-8]。$/.test(head))return '部分核对';
  if(/^(?:[2-8] 份附件 · 未完成任何字段 · |未完成字段请求 · )完整字段 0\/[1-8]。/.test(head))return '未完成字段核对';
- return '';
+ // Multi-field comparisons do not use the raw-value listing heading.
+ // Classify only the generated disposition at each known section boundary,
+ // never matching a phrase within a source excerpt or a quoted field value.
+ const synopsis=/^([2-8]) 份原件 · ([2-8]) 个原文字段逐份对照 · 未调用模型$/.exec(head);
+ if(!synopsis||!Array.isArray(result.files)||result.files.length!==Number(synopsis[1]))return '';
+ const total=Number(synopsis[2]),parts=result.text.split('\n\n');
+ if(parts.length!==total+1||parts[0]!==head)return '';
+ const fields=new Set();let missing=0;
+ for(let i=1;i<=total;i++){
+  const lines=parts[i].split('\n',3);
+  const label=/^字段 ([1-8]) · 「([\p{L}\p{N}_][\p{L}\p{N}_ ./\-]{0,63})」$/u.exec(lines[0]);
+  if(lines.length!==3||!lines[2]||!label||Number(label[1])!==i||fields.has(label[2]))return '';
+  const field=label[2],outcome=lines[1];fields.add(field);
+  if(outcome==='证据不全，无法判定一致或冲突，不显示该字段的部分值。')missing++;
+  else if(outcome!==`字段「${field}」记录的值不同，未选择其中任何一份作为答案。`){
+   const prefix=`已逐份核对字段「${field}」：${synopsis[1]} 份原件均记录为 `;
+   if(!outcome.startsWith(prefix)||!outcome.endsWith('。'))return '';
+   try{if(typeof JSON.parse(outcome.slice(prefix.length,-1))!=='string')return ''}catch{return ''}
+  }
+ }
+ return missing===total?'未完成字段核对':missing?'部分核对':'';
 }
 function inlineReceivedManifest(item){
  // This is only the exact ordered registration status already returned by
