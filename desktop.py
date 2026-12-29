@@ -71,6 +71,9 @@ def incomplete_field_listing_label(result):
 
 def _task_display_state(task):
     state = task.get("state", "未知")
+    # The worker finished receiving the batch; this does not mean it answered the question.
+    if withheld_sources(task):
+        return "未给出结论"
     partial = incomplete_field_listing_label(task.get("result")) if state == "complete" else ""
     return partial or STATES.get(state, state)
 

@@ -113,6 +113,7 @@
 <div class="group" id="resultGroup"><h3 id="resultHeading" tabindex="-1">处理结果</h3><p class="muted" id="hint"></p>
 <p class="muted" id="withheldNote" hidden>这次没有给出结论：尚不能核实附件能否支持这个问题。可打开原文核对，或指定需要逐份核对的原文字段。</p>
 <p class="muted wrap" id="withheldNextStep" hidden>这不代表原件里没有答案。可在下方的「原始附件」查看或下载原件。若要核对按「字段：值」书写的 TXT、LOG 或 MD，可点「＋ 新任务」，例如问：<strong>每份附件的负责人是谁？</strong>只核对原文，不作推断。</p>
+<p class="muted wrap" id="wordWithheldNextStep" hidden>不用重新选文件。可以只查这批 Word 原件里写明的一项，原问题会保留。 <button type="button" class="secondary" id="focusWordCheck" aria-controls="wordCheckField">填写要核对的字段</button></p>
 <p class="muted wrap" id="mixedWithheldNextStep" hidden>没能给出结论，不等于没有匹配项。想自己对照？点「返回个人助理」，在一条新消息里重新选择这三份原件，例如问：<strong>逐份列出这三份附件中「验收状态」的原文值</strong>。把「验收状态」换成原件上的字段名。这会逐份核对原值和出处，不会替你筛选，也不调用模型。适合 TXT 和 Word 里的“字段：值”记录，以及 Excel 里带“字段 / 值”表头的 A、B 两列。</p>
 <p class="muted" id="draftNote" hidden>这是一份模型草稿。附件清单只说明使用了哪些文件，不代表草稿中的说法有原文支持。</p>
 <a id="downloadResult" download="workbench-result.md" aria-describedby="exportStatus" hidden>下载结果与来源（Markdown）</a>
@@ -881,6 +882,9 @@ function updateWordCheckPrompt(){
  el('wordCheckSubmit').disabled=busy||!field||wordCheckPending.has(selected);
 }
 el('wordCheckField').oninput=updateWordCheckPrompt;
+el('focusWordCheck').onclick=()=>{
+ if(!el('wordCheck').hidden&&!el('wordCheckField').disabled)el('wordCheckField').focus();
+};
 el('wordCheckOrigin').onclick=event=>{
  event.preventDefault();
  const target=el('wordCheckOrigin').getAttribute('href');
@@ -994,8 +998,9 @@ function draw(){
  if(el('upload').textContent!==uploadLabel)el('upload').textContent=uploadLabel;
  el('start').disabled=busy||!task.ready||(task.expected!==null&&task.ready<task.expected);
  const hasSources=task.state==='complete'&&Array.isArray(r?.files)&&r.files.length>0;
- const mixedHelp=withheldMixedTrio(task);
- el('withheldNote').hidden=!withheld;el('withheldNextStep').hidden=!withheld||mixedHelp;
+ const mixedHelp=withheldMixedTrio(task),wordHelp=!el('wordCheck').hidden;
+ el('withheldNote').hidden=!withheld;el('withheldNextStep').hidden=!withheld||mixedHelp||wordHelp;
+ el('wordWithheldNextStep').hidden=!wordHelp;el('focusWordCheck').disabled=el('wordCheckField').disabled;
  el('mixedWithheldNextStep').hidden=!mixedHelp;
  el('draftNote').hidden=withheld||!(hasSources&&r.mode==='local-model');
  el('hint').classList.toggle('withheld',withheld);

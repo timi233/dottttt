@@ -12,6 +12,7 @@ case "${1:-relay-draft}" in
   phone-preferred-text-size) module=evidence.mobile.test_phone_preferred_text_size_webkit ;;
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
   workbench-source-reading-intent) module=evidence.browser.check_workbench_source_reading_intent_webkit ;;
+  workbench-word-withheld-focus) module=evidence.browser.check_workbench_word_withheld_focus_webkit ;;
   workbench-mixed-withheld) module=evidence.browser.check_workbench_mixed_withheld_webkit ;;
   mixed-comparison-status) module=evidence.browser.check_mixed_comparison_status_webkit ;;
   recurring-duplicate-identity) module=evidence.browser.check_recurring_duplicate_identity_webkit ;;
