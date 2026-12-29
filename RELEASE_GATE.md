@@ -4,15 +4,15 @@
 
 ## 当前候选：能否交付
 
-**不能正式交付。** 以下是 R133 [`3764235`](https://github.com/timi233/dottttt/commit/3764235d64e7dbebf5c60f2de74be14eeaaf2667) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
+**不能正式交付。** 以下是 R134 [`9786d85`](https://github.com/timi233/dottttt/commit/9786d85ed16f52f82a60ecf73ce7b20b1bfd2a99) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
 
-- **Windows：普通源码及普通安装通过。** [安装作业](https://github.com/timi233/dottttt/actions/runs/52489824634/job/162384881348) 合成手机组 34/34、键盘组 32/32；另一个宿主与手机组 13/13，R132 失败的合成手机回复用例本轮通过，尚未证实先前失败原因。[源码作业](https://github.com/timi233/dottttt/actions/runs/52489824634/job/162384881842) 普通回归 2898 项、1824 通过、1074 条件跳过、0 失败；旧首写候选仍因 `assistant_store.py` 基线不同拒绝运行。托管服务器不是 Windows 11 标准用户环境。
-- **Ubuntu、Arch：普通源码及双开发包通过。** [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52489824635/job/162384882050) 2736 项、2392 通过、344 条件跳过、0 失败；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/52489824635/job/162384881812) 2736 项、2330 通过、406 条件跳过、0 失败，后续专项通过。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52489824690/job/162384881960) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52489824690/job/162384882471) 附加验收均 188/188；非正式发行验收。
-- **macOS：R133 源码与冻结包均取消，未通过；实际目录选择仍未通过。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52489824635/job/162384881172) 与 [冻结包作业](https://github.com/timi233/dottttt/actions/runs/52489824741/job/162384881278) 均取消，不能算通过。R131 [冻结包作业](https://github.com/timi233/dottttt/actions/runs/52472039086/job/162325788551) 普通安装回放及已持句柄读写 4/4 通过；真实 Aqua 目录选择仍为 `rc=22, posted=0`，未验证选中目录与持有句柄一致。签名、公证、正式分发仍未验收。
-
-R133：本地明确逐附件多字段疑问句兼容中英文问法；Web 多行记忆可在原卡编辑、显式保存；工作台窄屏区分外观相同的原件名；原生跟进可只读定位确切关联提醒，通知刷新不打断阅读。合并独立 Tk/WebKit/HTTP 新定向测试 8/8；原生空白草稿核对计划另外实测已存在且无需补造。无新真实模型、真机或发行验收证据。
+- **Windows：普通安装通过，普通源码未通过。** [安装作业](https://github.com/timi233/dottttt/actions/runs/52499910034/job/162418865307) 合成手机 34/34、键盘 32/32、另一宿主与手机组 13/13、已安装 Edge Word 核对 3/3。[源码作业](https://github.com/timi233/dottttt/actions/runs/52499910034/job/162418864990) 2901 项、1825 通过、1075 条件跳过、1 错误，首条合成手机消息等待 HTTP 响应头在原 6 秒期限内超时；后续模型载荷比较未执行，单次取样不能证明根因或是否产生副作用。旧首写候选仍因 `assistant_store.py` 基线不同拒绝运行。托管服务器不是 Windows 11 标准用户环境。
+- **Ubuntu、Arch：普通源码及双开发包通过。** [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52499909836/job/162418865227) 2739 项、2395 通过、344 条件跳过、0 失败；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/52499909836/job/162418864847) 2739 项、2333 通过、406 条件跳过、0 失败，后续专项通过。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52499909805/job/162418864563) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52499909805/job/162418865072) 附加验收均 188/188；非正式发行验收。
+- **macOS：R134 源码与冻结包均取消，未通过；实际目录选择仍未通过。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52499909836/job/162418865173) 与 [冻结包作业](https://github.com/timi233/dottttt/actions/runs/52499909905/job/162418865038) 均取消，无报告执行步骤，原因未证实。R131 [冻结包作业](https://github.com/timi233/dottttt/actions/runs/52472039086/job/162325788551) 普通安装回放及已持句柄读写 4/4 通过；真实 Aqua 目录选择仍为 `rc=22, posted=0`，未验证选中目录与持有句柄一致。签名、公证、正式分发仍未验收。
 
 R134：纯文本附件的明确带数量与引号等值筛选支持中英文自然问法，混合 Office 筛选仍不支持；原生工作台刷新保留用户浏览的历史位置；Web 通知列表可用键盘只读浏览，同文同刻提醒显示精确编号。合并实际 HTTP、Tk、WebKit 和提醒投影相邻验证 6/6；原生附件按槽位核对已独立验证，无需改动。R133 开发安装的 Actions 产物列表为空，不代表同批安装物可下载，仍无正式分发证据。
+
+R135：纯文本等值筛选的原生草稿示例与 Web 条件提示；混合三原件问答未给出结论时，不把它写成完成或零匹配，而给出已验证的手动逐份原值核对路径；原生同名同刻提醒显示精确编号；Web 多行记忆可用空格跨行查找。合并实际 WebKit 与 Tk 7/7（含两项受影响的混合核对邻接用例）。独立验证混合筛选仍不支持：文本“1”与 Excel 布尔 TRUE 的显示值可能相似但类型不同，重复字段不得推断；未新增结构化证据、模型或授权。
 
 | 待放行项 | 执行前必须具备 | 验收人员从实际入口应看到什么 |
 | --- | --- | --- |

@@ -113,6 +113,7 @@
 <div class="group" id="resultGroup"><h3 id="resultHeading" tabindex="-1">处理结果</h3><p class="muted" id="hint"></p>
 <p class="muted" id="withheldNote" hidden>这次没有给出结论：尚不能核实附件能否支持这个问题。可打开原文核对，或指定需要逐份核对的原文字段。</p>
 <p class="muted wrap" id="withheldNextStep" hidden>这不代表原件里没有答案。可在下方的「原始附件」查看或下载原件。若要核对按「字段：值」书写的 TXT、LOG 或 MD，可点「＋ 新任务」，例如问：<strong>每份附件的负责人是谁？</strong>只核对原文，不作推断。</p>
+<p class="muted wrap" id="mixedWithheldNextStep" hidden>没能给出结论，不等于没有匹配项。想自己对照？点「返回个人助理」，在一条新消息里重新选择这三份原件，例如问：<strong>逐份列出这三份附件中「验收状态」的原文值</strong>。把「验收状态」换成原件上的字段名。这会逐份核对原值和出处，不会替你筛选，也不调用模型。适合 TXT 和 Word 里的“字段：值”记录，以及 Excel 里带“字段 / 值”表头的 A、B 两列。</p>
 <p class="muted" id="draftNote" hidden>这是一份模型草稿。附件清单只说明使用了哪些文件，不代表草稿中的说法有原文支持。</p>
 <a id="downloadResult" download="workbench-result.md" aria-describedby="exportStatus" hidden>下载结果与来源（Markdown）</a>
 <p id="exportStatus" class="muted wrap" role="status"></p>
@@ -202,7 +203,16 @@ function incompleteFieldListingLabel(result){
  }
  return missing===total?'未完成字段核对':missing?'部分核对':'';
 }
+// Display-only guidance for the exact three-original example below. Names
+// indicate formats, never that the file layouts or their contents were checked.
+function withheldMixedTrio(task){
+ const r=task?.result;
+ if(task?.state!=='complete'||r?.mode!=='attachment-withheld'||!Array.isArray(r.files)||r.files.length!==3)return false;
+ const formats=new Set(r.files.map(f=>typeof f?.filename==='string'?/\.(txt|docx|xlsx)$/i.exec(f.filename)?.[1].toLowerCase():null));
+ return ['txt','docx','xlsx'].every(format=>formats.has(format));
+}
 function taskResultLabel(task){
+ if(withheldMixedTrio(task))return '未给出结论';
  return (task.state==='complete'&&incompleteFieldListingLabel(task.result))||names[task.state]||task.state;
 }
 const linkedTask=/^#task=([a-f0-9]{32})$/.exec(location.hash)?.[1]??null;
@@ -980,7 +990,9 @@ function draw(){
  if(el('upload').textContent!==uploadLabel)el('upload').textContent=uploadLabel;
  el('start').disabled=busy||!task.ready||(task.expected!==null&&task.ready<task.expected);
  const hasSources=task.state==='complete'&&Array.isArray(r?.files)&&r.files.length>0;
- el('withheldNote').hidden=!withheld;el('withheldNextStep').hidden=!withheld;
+ const mixedHelp=withheldMixedTrio(task);
+ el('withheldNote').hidden=!withheld;el('withheldNextStep').hidden=!withheld||mixedHelp;
+ el('mixedWithheldNextStep').hidden=!mixedHelp;
  el('draftNote').hidden=withheld||!(hasSources&&r.mode==='local-model');
  el('hint').classList.toggle('withheld',withheld);
  const label=withheld?'附件问答 · 未给出结论':hasSources?(r.mode==='literal-fields'?'原文字段核对 · 未调用模型':r.mode==='offline'?'离线核对与原文节选 · 未调用模型':'本机模型生成 · 事实和引用未核验'):

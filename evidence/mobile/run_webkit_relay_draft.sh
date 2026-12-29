@@ -11,6 +11,7 @@ case "${1:-relay-draft}" in
   phone-reference-reading) module=evidence.mobile.test_phone_reference_reading_webkit ;;
   phone-preferred-text-size) module=evidence.mobile.test_phone_preferred_text_size_webkit ;;
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
+  workbench-mixed-withheld) module=evidence.browser.check_workbench_mixed_withheld_webkit ;;
   mixed-comparison-status) module=evidence.browser.check_mixed_comparison_status_webkit ;;
   recurring-duplicate-identity) module=evidence.browser.check_recurring_duplicate_identity_webkit ;;
   recurring-keep-focus) module=evidence.browser.check_recurring_keep_focus_webkit ;;
@@ -46,6 +47,7 @@ case "${1:-relay-draft}" in
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;
   memory-duplicate-cards) module=evidence.browser.check_memory_duplicate_cards_webkit ;;
   memory-list-reader) module=evidence.browser.check_memory_list_reader_webkit ;;
+  memory-line-search) module=evidence.browser.check_memory_line_search_webkit ;;
   alert-list-reader) module=evidence.browser.check_alert_list_reader_webkit ;;
   memory-edit-correction) module=evidence.browser.check_memory_edit_correction_webkit ;;
   memory-multiline) module=evidence.browser.check_memory_multiline_webkit ;;
@@ -121,6 +123,7 @@ case "${1:-relay-draft}" in
   chat-file-drop) module=evidence.browser.check_chat_file_drop_webkit ;;
   staged-file-labels) module=evidence.browser.check_staged_file_labels_webkit ;;
   local-unreadable-original) module=evidence.browser.check_local_unreadable_attachment_webkit ;;
+  text-filter-hint) module=evidence.browser.check_text_filter_hint_webkit ;;
   manual-relation-entry) module=evidence.browser.check_manual_relation_entry_webkit; fixture_python="$(type -P python3)" ;;
   relation-plan-chat) module=evidence.browser.check_relation_plan_webkit ;;
   relation-plan-stale) module=evidence.browser.check_relation_plan_stale_webkit ;;

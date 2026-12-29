@@ -230,7 +230,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="stack"><label for="memFilter" class="fieldlabel">筛选记忆正文</label>
 <div class="memory-lookup-entry"><input id="memFilter" type="search" autocomplete="off" spellcheck="false" aria-controls="memory" aria-describedby="memFilterHint" placeholder="输入关键词，无需标签">
 <button id="memFilterClear" type="button" class="quiet" disabled>清除筛选</button></div>
-<small id="memFilterHint">只筛选本页已载入的记忆，不查聊天，也不发送关键词。</small>
+<small id="memFilterHint">可用空格连接跨行的词。只筛选本页已载入的记忆，不查聊天，也不发送关键词。</small>
 <small id="memFilterCount" role="status" aria-live="polite"></small></div><ul id="memory" class="recordlist" aria-label="已保存的本机记忆" tabindex="-1"></ul></details>
 <details id="actionPanel"><summary>本机文件写入 <span id="actionCount" class="count"></span></summary><p class="meta">只会在本工作区的交付目录新建 UTF-8 Markdown 文件。先生成预览，批准后才写入；不会发送、打开或覆盖文件。</p><form id="actionForm" class="stack"><label for="actionTitle">标题</label><input id="actionTitle" maxlength="120" required><label for="actionText">Markdown 正文</label><textarea id="actionText" maxlength="8192" rows="3" required></textarea><button class="quiet" type="submit">生成写入预览</button></form><section id="actionReviewPending" class="proposal-help" hidden><p id="actionReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="actionReviewId"></code></p><div class="line"><button type="button" id="actionReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="actionReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="actions" class="recordlist"></ul></details>
 <details id="draftPanel"><summary>草稿审批 <span id="draftCount" class="count"></span></summary><p class="meta">先看正文，再批准或拒绝。这里记录本机决策，批准不等于对外发送。</p><form id="draftForm" class="stack"><label for="draftText" class="fieldlabel">草稿内容</label><textarea id="draftText" maxlength="4000" required rows="2" placeholder="写下需要审核的草稿"></textarea><button type="submit" class="quiet">加入审批</button></form><section id="draftReviewPending" class="proposal-help" hidden><p id="draftReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="draftReviewId"></code></p><div class="line"><button type="button" id="draftReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="draftReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="drafts" class="recordlist"></ul></details>
@@ -1337,8 +1337,12 @@ function chatFileHelp(files){
       relationComparisonFiles(files)?' 也支持相同表头的简单两列 Word 表格（无额外正文或复杂布局）与 TXT 或 XLSX 逐份比较。含 Word 的关系批次需明确选择逐份比较，不支持一致核对。':
       '')+(files.every(f=>/\.(docx|txt)$/i.test(f.name))?' 也可按版本比较这些附件的「负责人」。':'');
  }
- if(files.every(f=>/\.(txt|log|md)$/i.test(f.name)))
-  return '可以分次添加。若要两份可独立下载的 Word，输入：生成两份 Word：核对「负责人」。';
+ if(files.every(f=>/\.(txt|log|md)$/i.test(f.name))){
+  // The suffix selects help copy, not a verified format or permission to read.
+  const count='两三四五六七八'[files.length-2];
+  const sample=count?'如果原件都是 UTF-8 纯文本，每行写一个“字段：值”，可以按完整值筛选。例如：这'+count+'份附件中，「验收状态」等于「通过」的是哪些？请按原文替换字段和值。 ':'';
+  return sample+'可以分次添加。若要两份可独立下载的 Word，输入：生成两份 Word：核对「负责人」。';
+ }
  if(!files.some(f=>/\.docx$/i.test(f.name)))return '可以分次添加。文件只在本页待发，确认后一起处理。';
  if(files.every(f=>/\.docx$/i.test(f.name)))return '可一起核对普通 Word 正文，例如：逐份查 Word 原文字段：负责人。';
  if(files.every(f=>/\.(docx|txt|md|log)$/i.test(f.name)))return 'Word 和文本可一起核对，例如：按版本比较这些附件的「负责人」。';
@@ -4371,8 +4375,12 @@ function makeMemoryCard(r,epoch,pendingCreate){
  }
  return li;
 }
+// The single-line filter can express a phrase spanning lines in a saved
+// note. Fold whitespace in the lookup projection only, never in the card,
+// duplicate identity, edit text, or optimistic concurrency check.
+const memorySearchText=value=>value.toLowerCase().replace(/\s+/gu,' ').trim();
 function drawMemoryList(){
- const field=$('memFilter'),q=field.value.trim().toLowerCase(),list=$('memory'),rows=state.memory,
+ const field=$('memFilter'),q=memorySearchText(field.value),list=$('memory'),rows=state.memory,
   focus=list.contains(document.activeElement)?document.activeElement:null,epoch=state.memory_create_epoch;
  // Identical bodies can be independent records. Compute labels from the
  // current overview only, never from a filtered position or a second read.
@@ -4380,7 +4388,7 @@ function drawMemoryList(){
  for(const r of rows)totals.set(r.text,(totals.get(r.text)||0)+1);
  const cards=new Map();
  for(const r of rows){
-  if(q&&!r.text.toLowerCase().includes(q))continue;
+  if(q&&!memorySearchText(r.text).includes(q))continue;
   const pendingCreate=memoryPointer?.id===r.id,key=JSON.stringify([epoch,r.id,r.text,r.created_at,pendingCreate]);
   const card=memoryCards.get(key)||makeMemoryCard(r,epoch,pendingCreate),origin=card.querySelector('[data-memory-origin]'),
    total=totals.get(r.text);

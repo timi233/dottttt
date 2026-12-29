@@ -237,6 +237,12 @@ def _comparison_names(names):
     return row_comparison_batch(names)
 
 
+def _text_filter_example(items):
+    # Extension-only hint, not a claim about contents or verifiability.
+    return (2 <= len(items) <= ATTACHMENT_LIMIT and
+            all(Path(item.filename).suffix.lower() in {".txt", ".md", ".log"} for item in items))
+
+
 def _comparison_draft(items):
     return (_comparison_names(tuple(item.filename for item in items))
             and all(Path(item.filename).suffix.lower() != ".docx" or item.field_table for item in items))
@@ -1216,6 +1222,16 @@ def row_text(row):
 
 def _history_identity(value):
     return isinstance(value, str) and _TASK_ID.fullmatch(value) is not None
+
+
+def _reminder_twin_ids(rows):
+    """Visual cue only: distinct records sharing the same full body and stored due instant."""
+    by_plan = {}
+    for row in rows:
+        ident, body, due = row.get("id"), row.get("text"), row.get("due_at")
+        if _history_identity(ident) and isinstance(body, str) and isinstance(due, str):
+            by_plan.setdefault((body, due), set()).add(ident)
+    return {ident for ids in by_plan.values() if len(ids) > 1 for ident in ids}
 
 
 def _history_rows(messages, thread):
@@ -3034,7 +3050,9 @@ class AssistantWindow:
             note = "尚未提交。草稿只留在当前会话，退出程序后需重选文件。"
             # Relation queries are explicit and only for this two-format
             # intake. The example neither reads field names nor edits a draft.
-            if (2 <= len(items) <= ATTACHMENT_LIMIT
+            if _text_filter_example(items):
+                note += "\n若每份都是 UTF-8 纯文本、按行写有“字段：值”，可按完整值精确筛选。"
+            elif (2 <= len(items) <= ATTACHMENT_LIMIT
                     and {Path(item.filename).suffix.lower() for item in items} == {".txt", ".xlsx"}):
                 note += ("\n按行核对：TXT 用 Tab 分两列、Excel 用 A/B 两列，表头须一致。"
                          f"\n示例（请改写）：逐份核对这{len(items)}份附件中「设备代码」为「X7」的「库位」原文值")
@@ -3059,6 +3077,12 @@ class AssistantWindow:
         revision = self._attachment_selection_revision
         items = self.attachment_drafts.get(identifier, ())
         suffixes = {Path(item.filename).suffix.lower() for item in items}
+        text_filter = _text_filter_example(items)
+        epoch = self.snapshot.get("memory_create_epoch")
+        if text_filter and (not self._intro_snapshot_ok or not _history_identity(epoch)
+                            or identifier in self.unacknowledged_turns or self.attachment_resume_rows.get(identifier)
+                            or self.compose.cget("state") != "normal"):
+            return None
         # This is just a draft shortcut into the existing bounded, offline
         # field grammar. Do not examine source bytes, infer a field or send.
         if (not identifier or self.tabs.select() != str(self.chat_tab)
@@ -3068,12 +3092,12 @@ class AssistantWindow:
                 or self.snapshot.get("inline_attachments_enabled") is not True
                 or identifier in self.attachment_pending or self._attachment_resume_dialog
                 or {"create", "send", "attach-read", "retry-turn"} & self.active
-                or not 2 <= len(items) <= ATTACHMENT_LIMIT or len(suffixes) < 2
-                or not suffixes <= {".txt", ".docx", ".xlsx"}
+                or not 2 <= len(items) <= ATTACHMENT_LIMIT
+                or not (text_filter or (len(suffixes) >= 2 and suffixes <= {".txt", ".docx", ".xlsx"}))
                 or any(item.relation_table for item in items)
                 or self.compose.get("1.0", "end-1c") != ""):
             return None
-        return identifier, revision, items
+        return identifier, revision, epoch, tuple(items), "filter" if text_filter else "field"
 
     def _relation_plan_target(self):
         identifier, visit = self.chat_id, self._attachment_selection_revision
@@ -3113,6 +3137,10 @@ class AssistantWindow:
             self._dismiss_relation_plan()
         self._show_attachment_widget(self.attachment_examples, target is not None or relation is not None,
                                      fill="x", after=self.attachment_list_row, pady=(2, 0))
+        if target is not None:
+            label = "填入精确筛选示例" if target[4] == "filter" else "填入字段核对示例"
+            if self.attachment_field_example.cget("text") != label:
+                self.attachment_field_example.configure(text=label)
         self._show_attachment_widget(self.attachment_field_example, target is not None, side="left")
         if target is not None and self.attachment_relation_plan.winfo_manager():
             self.attachment_field_example.pack_configure(before=self.attachment_relation_plan)
@@ -3268,12 +3296,19 @@ class AssistantWindow:
 
     def _insert_mixed_field_example(self):
         target = self._mixed_field_example_target()
-        if target is None or target != self._painted_field_example or not self.attachment_field_example.winfo_viewable():
+        if (not self._same_relation_plan(target, self._painted_field_example)
+                or not self.attachment_field_example.winfo_viewable()):
             self._sync_mixed_field_example()
             return
-        count = len(target[2])
-        field = "负责人"
-        example = f"这{'两三四五六七八'[count - 2]}份附件的「{field}」是什么？"
+        count = "两三四五六七八"[len(target[3]) - 2]
+        if target[4] == "filter":
+            field = "验收状态"
+            example = f"这{count}份附件中，「{field}」等于「通过」的是哪些？"
+            status = "已填入筛选示例。请把两处引号中的字段和值改为所需内容；尚未提交附件。"
+        else:
+            field = "负责人"
+            example = f"这{count}份附件的「{field}」是什么？"
+            status = "已填入离线字段核对示例。修改字段名后再发送；尚未提交附件。"
         self.compose.insert("1.0", example)
         start = example.index(field)
         end = start + len(field)
@@ -3281,7 +3316,7 @@ class AssistantWindow:
         self.compose.tag_add("sel", f"1.{start}", f"1.{end}")
         self.compose.mark_set("insert", f"1.{end}")
         self.compose.focus_set()
-        self.status.set("已填入离线字段核对示例。修改字段名后再发送；尚未提交附件。")
+        self.status.set(status)
         self._sync_mixed_field_example()
 
     def _field_table_picker_ready(self):
@@ -5097,6 +5132,8 @@ class AssistantWindow:
         followup_captions = Counter(brief(row_text(r)) for r in rows) if key == "followups" else {}
         followup_short_counts = (Counter(row_id(r)[:8] for r in rows if _TASK_ID.fullmatch(row_id(r)))
                                  if key == "followups" else {})
+        if key == "reminders":
+            box._twin_ids = _reminder_twin_ids(rows)
         for i, r in enumerate(rows):
             if row_id(r) == previous:
                 choice = i
@@ -5106,6 +5143,9 @@ class AssistantWindow:
             if key == "drafts" and self._unverified_draft_decision(r) is not None:
                 state = "决定待核对"
             prefix = (reminder_plan_clock(r.get("due_at"))[0] + " · " + state) if key == "reminders" else (state if key in ("drafts", "followups", "actions") else "")
+            if key == "reminders" and row_id(r) in box._twin_ids:
+                # Put the identity before the variable-width caption, including at minimum size.
+                prefix = f"#{row_id(r)} · {prefix}"
             if key == "memory":
                 prefix = box._memory_copy_labels.get(row_id(r), "")
             if key == "alerts" and _reminder_notice_candidate(r):
@@ -5176,7 +5216,8 @@ class AssistantWindow:
                 and (checking or row and row.get("state") == "scheduled") else "disabled")
             if row:
                 local_clock, utc_clock = reminder_plan_clock(row.get("due_at"))
-                value = f"本机时间：{local_clock}\nUTC：{utc_clock}\n\n" + value
+                cue = f"同名同刻 · 提醒编号：{row_id(row)}\n" if row_id(row) in box._twin_ids else ""
+                value = f"{cue}本机时间：{local_clock}\nUTC：{utc_clock}\n\n" + value
                 if linked_pending:
                     value += "\n\n" + linked_pending
                 elif checking:
@@ -7463,7 +7504,8 @@ class AssistantWindow:
             self.status.set("只有尚未触发的提醒可以撤回。")
             return
         local_clock, utc_clock = reminder_plan_clock(target.get("due_at"))
-        if not messagebox.askyesno("撤回提醒", f"撤回这条提醒？\n\n{brief(row_text(target), 100)}"
+        cue = f"\n同名同刻 · 提醒编号：{key}" if key in _reminder_twin_ids(self.snapshot.get("reminders", ())) else ""
+        if not messagebox.askyesno("撤回提醒", f"撤回这条提醒？{cue}\n\n{brief(row_text(target), 100)}"
                                    f"\n\n本机计划时间：{local_clock}\nUTC：{utc_clock}",
                                    parent=self.root, default="no"):
             return
