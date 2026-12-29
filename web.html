@@ -61,7 +61,7 @@
 <body><header><div><h1>小蛙 · 本地任务工作台</h1><span class="badge" id="modeBadge">仅限本机</span><a href="/assistant" id="mobileAssistantLink">返回对话</a></div></header>
 <main><aside><div class="bar"><h2 id="taskRecordsHeading" tabindex="-1">任务记录</h2><button type="button" id="new" class="secondary">＋ 新任务</button></div>
 <p class="muted"><a href="/assistant">返回个人助理</a>；选择任务可继续添加附件或查看结果，最近 100 条。</p><label for="taskFind">查找已载入的任务</label>
-<div class="bar task-find"><input id="taskFind" type="search" maxlength="128" autocomplete="off" placeholder="任务要求、状态或编号" aria-controls="list"><button id="taskFindClear" type="button" class="secondary" hidden>清除筛选</button></div>
+<div class="bar task-find"><input id="taskFind" type="search" maxlength="128" autocomplete="off" placeholder="任务要求、文件名、状态或编号" aria-controls="list"><button id="taskFindClear" type="button" class="secondary" hidden>清除筛选</button></div>
 <p id="taskFindStatus" class="muted" role="status" aria-live="polite"></p><ul id="list" class="tasks"></ul></aside>
 <article><section id="compose"><h2>新建一个任务</h2><p class="muted">同一批文件可分次添加。</p>
 <details><summary>只想从附件里找原文字段？</summary><p class="muted">输入「查原文字段：负责人、截止日期」，支持 TXT、LOG 和只含普通字段行的 MD。逐行核对确切的“字段：值”；同值合并，冲突时给出两处文件名和行号。多处匹配不猜，不调用模型。</p>
@@ -800,8 +800,20 @@ function drawTaskList(){
  });
  let cursor=list.firstElementChild,matches=0;
  for(const {t,state,title,key,suffix} of rows){
-  if(words.length){const haystack=(t.instruction+' '+state+' #'+t.batch_id+' #'+suffix).normalize('NFKC').toLowerCase();
-   if(!words.every(w=>haystack.includes(w)))continue;}
+  let fileCue='';
+  if(words.length){
+   const detail=(t.instruction+' '+state+' #'+t.batch_id+' #'+suffix).normalize('NFKC').toLowerCase();
+   const other=words.filter(w=>!detail.includes(w));
+   if(other.length){
+    // Only the received names shown under this task's file list. Never search
+    // original bytes, paths, hashes, pending picks or generated answer text.
+    const filenames=(t.files||[]).map(f=>f?.filename).filter(n=>typeof n==='string')
+     .map(name=>({name,folded:name.normalize('NFKC').toLowerCase()}));
+    if(!other.every(w=>filenames.some(f=>f.folded.includes(w))))continue;
+    const matched=filenames.filter(f=>other.some(w=>f.folded.includes(w)));
+    fileCue=' · 文件：'+matched[0].name+(matched.length>1?' 等 '+matched.length+' 份':'');
+   }
+  }
   matches++;
   const id=t.batch_id;let row=existing.get(id);
   if(!row){
@@ -823,7 +835,7 @@ function drawTaskList(){
   }
   const disambiguate=groups.get(key)>1;
   const label=key+(title.length>36?'…'+(disambiguate?title.slice(Math.max(36,title.length-16)).join(''):''):'')
-    +(disambiguate?' · #'+(suffixes.get(suffix)===1?suffix:t.batch_id):'');
+    +(disambiguate?' · #'+(suffixes.get(suffix)===1?suffix:t.batch_id):'')+fileCue;
   const button=row.firstElementChild;
   button.setAttribute('aria-current',String(selected===id));button.disabled=busy;
   if(button.textContent!==label)button.textContent=label;

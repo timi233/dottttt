@@ -4,11 +4,13 @@
 
 ## 当前候选：能否交付
 
-**不能正式交付。** 以下是 R142 [`ffdf1be`](https://github.com/timi233/dottttt/commit/ffdf1be12340009ba737fe50ab13b077634d6ce2) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
+**不能正式交付。** 以下是 R143 [`2e29e1a`](https://github.com/timi233/dottttt/commit/2e29e1a7fd636820195902343a665a0e316bdcd7) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
 
-- **Windows：安装版通过，源码一项测试准备错误。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52550657442/job/162591801562) 2907 项、1827 通过、1079 条件跳过、1 错误；合成测试准备临时证书超时，尚未运行预定的验收断言，不能据此判定产品通过或故障，不放宽原时限。旧首写候选仍因 `assistant_store.py` 基线不同拒绝运行。[安装作业](https://github.com/timi233/dottttt/actions/runs/52550657442/job/162591802561) 全部通过，Edge 键盘 32/32、合成手机 34/34、另一宿主与手机组 13/13、Edge Word 3/3；R140 的回执延迟本轮未重复出现，未能据此证明根因；托管 Windows 服务器不是 Windows 11 标准用户证据。
-- **Ubuntu 和 Arch：普通源码通过。** [Ubuntu](https://github.com/timi233/dottttt/actions/runs/52550656760/job/162591800388) 2745 项、2400 通过、345 条件跳过、0 失败；[Arch](https://github.com/timi233/dottttt/actions/runs/52550656760/job/162591801587) 2745 项、2338 通过、407 条件跳过、0 失败；后续专项通过。R142 未触发新 Linux 包；R140 双开发包各 188/188。
-- **macOS：普通源码通过，冻结包未触发。** [源码](https://github.com/timi233/dottttt/actions/runs/52550656760/job/162591800900) 2892 项、2190 通过、702 条件跳过、0 失败，后续专项通过。R135 普通安装及已持句柄读写 4/4 通过；最后一次实际 Aqua 目录选择仍为 `rc=22, posted=0`。未验证签名、公证、正式分发。
+- **Windows：普通源码与开发安装通过；旧首写候选仍拒绝。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52562553157/job/162633305035) 2908 项、1828 通过、1080 条件跳过、0 失败；旧首写候选后续因 `assistant_store.py` 基线不同拒绝执行，整个作业仍失败。[安装作业](https://github.com/timi233/dottttt/actions/runs/52562553157/job/162633304439) 全部通过，Edge 键盘 32/32、合成手机 34/34、另一宿主与手机组 13/13、Edge Word 3/3。托管 Windows 服务器不是 Windows 11 标准用户证据。
+- **Ubuntu、Arch：普通源码及开发包通过。** [Ubuntu](https://github.com/timi233/dottttt/actions/runs/52562553233/job/162633304669) 2746 项、2401 通过、345 条件跳过、0 失败；[Arch](https://github.com/timi233/dottttt/actions/runs/52562553233/job/162633304258) 2746 项、2339 通过、407 条件跳过、0 失败；后续专项通过。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52562553186/job/162633303796) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52562553186/job/162633304555) 各 188/188。
+- **macOS：R143 源码取消，普通冻结包已安装但实际选择未通过。** [源码](https://github.com/timi233/dottttt/actions/runs/52562553233/job/162633304793) 取消；R142 普通源码零失败。[冻结包](https://github.com/timi233/dottttt/actions/runs/52562553508/job/162633305493) 普通安装及已持句柄读写 4/4 通过，实际 Aqua 目录选择仍为 `rc=22, posted=0`，签名、公证、正式分发未验收。
+
+R144：Web 工作台用当前已经载入的附件文件名查找同题历史任务，320 与 1160 像素两种视口的实际 WebKit 新测试通过 1/1（14 条记录）；显示匹配文件名，仍须用户明确选择才切任务，不读取原件、不改草稿。另核对两批独立 Word 成果的实际浏览器下载建议名，4/4 下载成功且属正确批次，但两批分别都建议 document-1.docx 和 document-2.docx，脱离页面无法识别用途或批次。未观察覆盖，不更改既有导出合同、验证响应头或文件内容；命名改进暂未接入。
 
 R143：原生工作台区分收齐但未给出结论的结果与已核对结果，按「未给出结论」可找到该批，保留原任务和未提交草稿。Web 对服务已明确开放本批 Word 字段核对的任务显示就地填写入口；移动焦点不提交，用户另行明确确认才调用原既有字段核对，不重传、不更改原问题。合并实际 Tk 新用例及受影响的文件名查找 2/2，WebKit 1/1。另合成数值边界共 11/11 独立通过（跨格式高精度排序、并列、负零、整数合计、单位和重复字段拒绝），无需修改原数值算法；未运行真实模型或更改评分、授权及证据规则。
 

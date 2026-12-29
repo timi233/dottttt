@@ -44,6 +44,7 @@ case "${1:-relay-draft}" in
   result-jump) module=evidence.browser.check_workbench_result_jump_webkit ;;
   mobile-task-record) module=evidence.browser.check_workbench_mobile_record_webkit ;;
   workbench-task-finder) module=evidence.browser.check_workbench_task_finder_webkit ;;
+  workbench-filename-finder) module=evidence.browser.check_workbench_filename_finder_webkit ;;
   workbench-current-record) module=evidence.browser.check_workbench_current_record_webkit ;;
   workbench-source-slot-labels) module=evidence.browser.check_workbench_source_slot_labels_webkit ;;
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;
