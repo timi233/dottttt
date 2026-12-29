@@ -4,13 +4,13 @@
 
 ## 当前候选：能否交付
 
-**不能正式交付。** 以下是 R128 [`f2b251f`](https://github.com/timi233/dottttt/commit/f2b251f5f210da020d9e83d64dda2e4cc08955ff) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
+**不能正式交付。** 以下是 R129 [`2c6bd33`](https://github.com/timi233/dottttt/commit/2c6bd330828f4744110e5d5e95f4aea861f8d0ae) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
 
-- **Windows：普通安装通过，源码回归出现一项错误。** [安装作业](https://github.com/timi233/dottttt/actions/runs/52455738952/job/162272387939) 全部步骤成功，合成手机组 34/34、键盘组 32/32。[源码作业](https://github.com/timi233/dottttt/actions/runs/52455738952/job/162272387582) 普通回归 2892 项，1820 通过、1071 条件跳过、1 错误：客户端在收到 HTTP 状态行前断开，未能核验预期的拒绝响应。此前 R127 Windows 和本轮 Ubuntu、Arch 的同一测试通过；现有日志不证明断开的原因，不计为本轮通过，也不据此推断数据披露。旧首写候选仍因 `assistant_store.py` 基线不同拒绝运行。托管服务器不是 Windows 11 标准用户环境。
-- **Ubuntu、Arch：完整源码和开发包通过。** [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52455738971/job/162272387246) 2730 项、2388 通过、342 条件跳过、0 失败；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/52455738971/job/162272387707) 2730 项、2326 通过、404 条件跳过、0 失败，后续专项通过。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52455738954/job/162272387468) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52455738954/job/162272387778) 附加验收均 188/188。非正式发行验收。
-- **macOS：R128 普通源码作业取消，普通冻结应用安装通过，实际目录选择未通过。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52455738971/job/162272387583) 取消，无完整结果；此前 [R127 源码](https://github.com/timi233/dottttt/actions/runs/52453601739/job/162265364330) 普通回归 2873 项、2181 通过、692 条件跳过、0 失败。[R128 冻结包作业](https://github.com/timi233/dottttt/actions/runs/52455738953/job/162272387072) 普通安装回放及已持句柄读写 4/4 通过；真实 Aqua 目录选择仍为 `rc=22, posted=0`，未验证选中目录与持有句柄一致。签名、公证、正式分发仍未验收。
+- **Windows：普通安装和普通源码回归通过。** [安装作业](https://github.com/timi233/dottttt/actions/runs/52461701337/job/162291912481) 全部步骤成功，合成手机组 34/34、键盘组 32/32。[源码作业](https://github.com/timi233/dottttt/actions/runs/52461701337/job/162291912782) 普通回归 2892 项，1821 通过、1071 条件跳过、0 失败；R128 断连的同一项在本轮正常通过，但未确认此前断连根因。旧首写候选仍因 `assistant_store.py` 基线不同拒绝运行。托管服务器不是 Windows 11 标准用户环境。
+- **Ubuntu、Arch：完整源码和开发包通过。** [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52461701399/job/162291913231) 2730 项、2388 通过、342 条件跳过、0 失败；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/52461701399/job/162291912756) 2730 项、2326 通过、404 条件跳过、0 失败，后续专项通过。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52461701338/job/162291913008) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52461701338/job/162291912821) 附加验收均 188/188。非正式发行验收。
+- **macOS：R129 普通源码通过，冻结应用作业取消。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52461701399/job/162291913097) 普通回归 2877 项、2183 通过、694 条件跳过、0 失败，后续专项通过。[R129 冻结包作业](https://github.com/timi233/dottttt/actions/runs/52461701289/job/162291912648) 取消，无完整结果；[R128 冻结包实测](https://github.com/timi233/dottttt/actions/runs/52455738953/job/162272387072) 普通安装回放及已持句柄读写 4/4 通过，但真实 Aqua 目录选择仍为 `rc=22, posted=0`，未验证选中目录与持有句柄一致。签名、公证、正式分发仍未验收。
 
-R129 普通 Web 与会话卡片的多字段报告状态修正仅影响呈现，真实 WebKit 定向 2/2 通过。原始报告、导出与来源核验不变。未修改 Windows 断连相关代码或测试。
+R130 六项日常使用体验修正，合并后实际 Tk/WebKit/HTTP 定向测试 10/10 通过。没有更改模型、权限、调度或正式放行条件。
 
 | 待放行项 | 执行前必须具备 | 验收人员从实际入口应看到什么 |
 | --- | --- | --- |

@@ -1,0 +1,103 @@
+"""Synthetic narrow WebKit phone: collection is not field verification."""
+from contextlib import ExitStack
+from ctypes import CDLL, c_uint, c_void_p
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from evidence.mobile import test_matching_originals_webkit as fixture
+from evidence.mobile.run_webkit_relay_draft import bind
+from mobile_first_party_attachment_protocol import ATTACHMENT_RESULT_READ_ROUTE, ATTACHMENT_UPLOAD_ROUTE
+from mobile_first_party_chat import SEND_ROUTE
+from mobile_first_party_host import LoopbackAttachmentBatch, open_first_party_mobile_host
+from mobile_loopback_text_provider import LoopbackMobileTextProvider
+
+
+class OutcomeReader(unittest.TestCase):
+    setUp = fixture.PhoneUX.setUp
+    counts = fixture.PhoneUX.counts
+
+    def check_outcome(self, labels, summaries, displays):
+        task = self.work.new({"instruction": "查原文字段：" + "、".join(labels), "expected": 2})["batch_id"]
+        self.work.link_chat_task(self.shared, {"task_id": task})
+        with ExitStack() as stack:
+            root = Path(stack.enter_context(TemporaryDirectory()))
+            paths = []
+            for slot, contents in enumerate(("编号：A007\n多选：甲\n空值： \n", "负责人：乙\n多选：丙\n")):
+                path = root / str(slot) / ("monthly-register-" * 8 + ".txt")
+                path.parent.mkdir()
+                path.write_text(contents, encoding="utf8")
+                paths.append(path)
+            port, model = stack.enter_context(fixture._synthetic_provider(lambda _: 200))
+            host = stack.enter_context(open_first_party_mobile_host(
+                enabled=True, assistant=self.app, workbench=self.work, thread_id=self.shared,
+                local_model=LoopbackMobileTextProvider("synthetic", port, enabled=True),
+                cert_file=self.cert, key_file=self.key, verify_private_directory=lambda _: True,
+                loopback_attachment_batch=LoopbackAttachmentBatch(task, 2), confirm_loopback_attachments=True))
+            b = fixture.TouchWindow(stack, self.cert)
+            b.size(320, 568)
+            wk = CDLL("libwebkit2gtk-4.1.so.0")
+            settings = bind(wk, "webkit_web_view_get_settings", c_void_p, c_void_p)(b.view)
+            bind(wk, "webkit_settings_set_default_font_size", None, c_void_p, c_uint)(settings, 24)
+            b.navigate(host.origin + "/mobile/pair/")
+            b.expect("document.querySelector('#invite:not(:disabled)')?.getClientRects().length", "pairing ready")
+            invitation = host.pairing.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invite').value=" + json.dumps(invitation.secret)
+                  + ";document.querySelector('#claim-action').click()")
+            b.expect("!document.querySelector('#compare-step').hidden", "comparison ready")
+            pair = host.pairing.snapshot().comparison
+            self.assertTrue(host.pairing.approve(pair, pair.code))
+            b.activate("#redeem-action")
+            b.expect("document.querySelector('#connection-title')?.textContent==='未获得续聊权限'", "phone paired")
+            phone, = host.pairing.snapshot().phones
+            self.assertTrue(host.allow_status_for_thread(phone, confirmed=True))
+            self.assertTrue(host.attachment_controls.grant(phone, confirmed=True))
+            b.activate("#connection-action")
+            b.expect("document.querySelector('#attachment-choose:not(:disabled)')?.getClientRects().length", "picker ready")
+            b.act("window.el=id=>document.getElementById(id);window.count=path=>performance."
+                  "getEntriesByType('resource').filter(r=>new URL(r.name).pathname===path).length")
+            b.act("el('attachment-choose').scrollIntoView({block:'center'});el('attachment-choose').focus()")
+            b.expect("document.hasFocus()&&document.activeElement===el('attachment-choose')&&"
+                     "!el('attachment-choose').disabled", "native chooser action ready for keyboard")
+            b.pick(paths)
+            b.expect("el('attachment-files').children.length===2&&"
+                     "[...el('attachment-files').children].every(e=>e.textContent===" + json.dumps(paths[0].name)
+                     + ")", "both same-name originals are selected")
+            b.activate("#attachment-upload")
+            b.expect("el('attachment-status').textContent.includes('电脑已收齐 2 个附件')", "collection receipt")
+            self.assertEqual(self.counts(task), (2, 1, 1, 1))
+            self.assertTrue(host.attachment_controls.grant_result(phone, confirmed=True))
+            b.activate("#connection-action")
+            b.expect("el('attachment-open-result').getClientRects().length&&"
+                     "!el('attachment-result-status').textContent.includes('原值可核对')&&"
+                     "count(" + json.dumps(ATTACHMENT_RESULT_READ_ROUTE) + ")===0", "no result before opening")
+            b.activate("#attachment-open-result")
+            b.expect("JSON.stringify([...el('attachment-result-fields').children].map(e=>e.querySelector('p').innerText))==="
+                     + json.dumps(json.dumps(displays, ensure_ascii=False, separators=(",", ":"))),
+                     "real browser renders the distinct individual outcomes")
+            b.expect("el('attachment-result-status').innerText.startsWith(" + json.dumps(summaries) + ")",
+                     "visible summary distinguishes verified field count from complete receipt")
+            b.expect("document.activeElement===el('attachment-result-title')&&"
+                     "el('attachment-result-status').scrollWidth<=el('attachment-result-status').clientWidth&&"
+                     "document.documentElement.scrollWidth<=innerWidth",
+                     "readable top-line result must distinguish proven fields from collection, preserving focus and width")
+            for route, times in ((ATTACHMENT_UPLOAD_ROUTE, 2), (ATTACHMENT_RESULT_READ_ROUTE, 1), (SEND_ROUTE, 0)):
+                b.expect("count(" + json.dumps(route) + ")===" + str(times), "no implicit operation")
+            self.assertEqual(model(), ())
+            self.assertEqual(self.app.history(self.shared), [])
+
+    def test_all_fields(self):
+        self.check_outcome(["编号", "负责人"], "原值可核对：2/2 个字段。", ["A007", "乙"])
+
+    def test_partial(self):
+        self.check_outcome(["编号", "遗漏", "多选", "空值"], "原值可核对：1/4 个字段；未找到 1 个，多处匹配 1 个，手机端不显示 1 个。",
+                           ["A007", "未找到精确匹配", "找到多处，无法唯一确定", "此字段没有可在手机显示的值"])
+
+    def test_no_field_verified(self):
+        self.check_outcome(["遗漏", "空值"], "原值可核对：0/2 个字段；未找到 1 个，手机端不显示 1 个。",
+                           ["未找到精确匹配", "此字段没有可在手机显示的值"])
+
+
+if __name__ == "__main__":
+    unittest.main()

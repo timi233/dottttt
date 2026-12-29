@@ -791,7 +791,11 @@ function drawTaskList(){
    row=document.createElement('li');row.dataset.taskId=id;
    const button=document.createElement('button');button.type='button';
    button.onclick=()=>{
-    selected=id;clearUploadSelection();notice('');draw();
+    // On the stacked layout an owner can use the current row to return to
+    // its detail. Do not discard a fresh, never-submitted pick in that case.
+    // A different task or an attempted batch retains the existing reset.
+    if(selected!==id||uploadAttempts.size||el('add').hidden)clearUploadSelection();
+    selected=id;notice('');draw();
     // Below 700px the records sit after the detail, often many screens below it.
     // Only explicit record activation navigates; background draws never move focus.
     if(matchMedia('(max-width:700px)').matches&&!el('detail').hidden){

@@ -11,6 +11,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 @media(max-width:1050px){main{grid-template-columns:minmax(150px,1fr) minmax(0,3fr)}.desk{grid-column:1/-1}.recordlist{max-height:48vh}}@media(max-width:650px){.head{padding:.7rem .85rem}.headlinks{gap:.5rem}.headlinks a{font-size:.77rem}.brand h1{font-size:1rem}.brand .eyebrow{display:none}.mark{width:28px;height:28px}.pill{font-size:.7rem}.inline-nav{display:flex;gap:.55rem;padding:.5rem .85rem 0;flex-wrap:wrap}.inline-nav a{font-size:.85rem}main{display:flex;flex-direction:column;padding:.7rem;gap:.7rem}.chat,.rail,.desk{width:100%}.chat{order:0}.rail{order:1}.desk{order:2}.messages{min-height:31vh;max-height:50vh}.threads{max-height:30vh}.rail,.desk,.chat-head,.composer{padding:.8rem}.notice{padding:0 .85rem}}
 .memory-lookup{background:#f5f8f3;border:1px solid var(--line);border-radius:10px;padding:.65rem;margin:.55rem 0 .8rem;min-width:0}.memory-lookup .meta{margin:.25rem 0 .1rem}.memory-lookup-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.4rem}.memory-lookup-entry button{white-space:nowrap}.memory-lookup-response{font-size:.84rem;color:var(--ink);overflow-wrap:anywhere}.memory-lookup-response:empty{margin:0}.memory-lookup-value{padding:.45rem .55rem;background:var(--paper);border-left:3px solid var(--green);border-radius:4px;max-height:12rem;overflow:auto}.memory-lookup-value:focus-visible{outline:3px solid #336fb0;outline-offset:2px}
 .bubble.human[data-message-id]:focus{outline:2px solid #336fb0;outline-offset:2px}
+#memory:focus-visible{outline:2px solid #336fb0;outline-offset:2px}
 .action-state{display:block;font-weight:600;margin-bottom:.3rem}.action-state:focus-visible{outline:2px solid #336fb0;outline-offset:2px}
 .action-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto;padding:.65rem;background:#f2f5f2}.action-path{display:block;overflow-wrap:anywhere;user-select:all}
 .proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
@@ -230,7 +231,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="memory-lookup-entry"><input id="memFilter" type="search" autocomplete="off" spellcheck="false" aria-controls="memory" aria-describedby="memFilterHint" placeholder="输入关键词，无需标签">
 <button id="memFilterClear" type="button" class="quiet" disabled>清除筛选</button></div>
 <small id="memFilterHint">只筛选本页已载入的记忆，不查聊天，也不发送关键词。</small>
-<small id="memFilterCount" role="status" aria-live="polite"></small></div><ul id="memory" class="recordlist"></ul></details>
+<small id="memFilterCount" role="status" aria-live="polite"></small></div><ul id="memory" class="recordlist" aria-label="已保存的本机记忆" tabindex="-1"></ul></details>
 <details id="actionPanel"><summary>本机文件写入 <span id="actionCount" class="count"></span></summary><p class="meta">只会在本工作区的交付目录新建 UTF-8 Markdown 文件。先生成预览，批准后才写入；不会发送、打开或覆盖文件。</p><form id="actionForm" class="stack"><label for="actionTitle">标题</label><input id="actionTitle" maxlength="120" required><label for="actionText">Markdown 正文</label><textarea id="actionText" maxlength="8192" rows="3" required></textarea><button class="quiet" type="submit">生成写入预览</button></form><section id="actionReviewPending" class="proposal-help" hidden><p id="actionReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="actionReviewId"></code></p><div class="line"><button type="button" id="actionReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="actionReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="actions" class="recordlist"></ul></details>
 <details id="draftPanel"><summary>草稿审批 <span id="draftCount" class="count"></span></summary><p class="meta">先看正文，再批准或拒绝。这里记录本机决策，批准不等于对外发送。</p><form id="draftForm" class="stack"><label for="draftText" class="fieldlabel">草稿内容</label><textarea id="draftText" maxlength="4000" required rows="2" placeholder="写下需要审核的草稿"></textarea><button type="submit" class="quiet">加入审批</button></form><section id="draftReviewPending" class="proposal-help" hidden><p id="draftReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="draftReviewId"></code></p><div class="line"><button type="button" id="draftReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="draftReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="drafts" class="recordlist"></ul></details>
 </aside></main><p class="foot meta">提醒在本机服务运行时检查；浏览器页面只显示已记录的通知，不会向手机推送。</p>
@@ -2344,6 +2345,9 @@ let threadListEpoch=null;
 // The finder is a projection of the already-loaded catalogue. It never
 // changes the active thread, persists keywords, or fetches a transcript.
 const threadSearchText=value=>String(value).normalize('NFKC').toLowerCase();
+// Buttons and accessible names collapse ordinary HTML spacing. Mark these
+// collisions before opening a history, without normalizing the stored titles.
+const threadDisplayKey=value=>threadSearchText(value).replace(/[ \t\n\r\f]+/g,' ').trim();
 function drawThreads(){
  const list=$('threads'),field=$('threadFilter'),focused=list.contains(document.activeElement)?document.activeElement:null,
   epoch=state.memory_create_epoch,sameEpoch=epoch===threadListEpoch;
@@ -2362,13 +2366,13 @@ function drawThreads(){
  $('threadFilterClear').disabled=!field.value;
  const titles=new Map(),prefixes=new Map();
  for(const t of state.threads){
-  const title=threadSearchText(threadTitle(t)),prefix=title+'\0'+idOf(t).slice(0,8);
+  const title=threadDisplayKey(threadTitle(t)),prefix=title+'\0'+idOf(t).slice(0,8);
   titles.set(title,(titles.get(title)||0)+1);prefixes.set(prefix,(prefixes.get(prefix)||0)+1);
  }
  const existing=sameEpoch?new Map(Array.from(list.querySelectorAll('button[data-thread-id]'),b=>[b.dataset.threadId,b])):new Map();
  const rows=[];
  for(const t of filtered){
-  const id=idOf(t),title=threadTitle(t),key=threadSearchText(title);let b=existing.get(id);
+  const id=idOf(t),title=threadTitle(t),key=threadDisplayKey(title);let b=existing.get(id);
   if(b)existing.delete(id);
   else{
    const li=tag('li');
@@ -4334,6 +4338,7 @@ function drawMemoryList(){
  const count=q?'匹配 '+cards.size+' / '+rows.length+' 条':'';
  if($('memFilterCount').textContent!==count)$('memFilterCount').textContent=count;
  $('memFilterClear').disabled=!field.value;
+ list.tabIndex=cards.size?0:-1;
  if(!cards.size){
   const msg=q?'当前列表没有匹配的记忆。可换个关键词或清除筛选。':'还没有保存的记忆。';
   cards.set(msg,memoryCards.get(msg)||tag('li',msg,'meta'));

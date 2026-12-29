@@ -2802,14 +2802,27 @@ class AssistantWindow:
         self.attachment_resume = ttk.Button(bar, text="继续未收齐的附件…", command=self.choose_chat_attachment_resume)
         self.attachment_list_row = ttk.Frame(area)
         self.attachment_list = tk.Listbox(self.attachment_list_row, height=2, width=30, exportselection=False)
-        self.attachment_list.pack(side="left", fill="x", expand=True)
+        self.attachment_list_row.columnconfigure(0, weight=1)
+        self.attachment_list.grid(row=0, column=0, sticky="ew")
         self.attachment_list.bind("<<ListboxSelect>>", lambda _: self.update_controls())
         self.attachment_list.bind("<Delete>", lambda _: self.remove_chat_attachment())
         scroll = ttk.Scrollbar(self.attachment_list_row, command=self.attachment_list.yview)
-        scroll.pack(side="left", fill="y")
-        self.attachment_list.configure(yscrollcommand=scroll.set)
+        scroll.grid(row=0, column=1, sticky="ns")
+        across = ttk.Scrollbar(self.attachment_list_row, orient="horizontal", command=self.attachment_list.xview)
+
+        def sync_draft_width(first, last):
+            # Distinct originals can share an entire visible prefix. Expose
+            # the rest of their existing labels without reading any file.
+            across.set(first, last)
+            if float(first) > 0 or float(last) < 1:
+                if not across.winfo_manager():
+                    across.grid(row=1, column=0, sticky="ew")
+            elif across.winfo_manager():
+                across.grid_remove()
+
+        self.attachment_list.configure(yscrollcommand=scroll.set, xscrollcommand=sync_draft_width)
         self.attachment_remove = ttk.Button(self.attachment_list_row, text="移除所选", command=self.remove_chat_attachment)
-        self.attachment_remove.pack(side="right", padx=(6, 0))
+        self.attachment_remove.grid(row=0, column=2, padx=(6, 0))
         self.attachment_examples = ttk.Frame(area)
         self.attachment_field_example = ttk.Button(self.attachment_examples, text="填入字段核对示例", width=0,
                                                    command=self._insert_mixed_field_example)
@@ -5047,7 +5060,7 @@ class AssistantWindow:
                     box._memory_copy_labels[row_id(row)] = f"同文记忆 {seen[body]} / {totals[body]}"
             self._memory_rows = rows = [r for r in rows if query in row_text(r).casefold()] if searching else rows
             self._memory_count.configure(text=f"找到 {len(rows)} / {total} 条" if searching else "")
-        anchored = key in ("alerts", "reminders", "memory")
+        anchored = key in ("alerts", "reminders", "memory", "followups")
         top_row, selected_visible = None, False
         if anchored:
             # Rebuilding a Tk Listbox resets both its viewport and its active
@@ -5114,9 +5127,6 @@ class AssistantWindow:
                 box.selection_anchor(choice)
                 if selected_visible:
                     box.see(choice)
-            if key == "followups":
-                box.activate(choice)
-                box.see(choice)
         if hold_memory and choice is None:
             box._focus_id = ""  # Retain a lost selection across polls until the owner picks.
         self.panel_detail(key)
@@ -5270,7 +5280,14 @@ class AssistantWindow:
                 value = "本机草稿服务已变化，请重新选择并核对草稿全文。"
         # An unchanged seven-second poll should not jump back to the top
         # while the owner is reading a long preview.
-        if draft_changed or key not in ("actions", "memory", "drafts") or detail.get("1.0", "end-1c") != value:
+        plan_changed = False
+        if key in ("followups", "reminders"):
+            scope = self._followup_receipt_scope()
+            plan = (scope, row_id(row), row.get("state")) if scope is not None and row else None
+            plan_changed = plan is None or plan != getattr(detail, "_reading_plan", None)
+            detail._reading_plan = plan
+        if (draft_changed or plan_changed or key not in ("actions", "memory", "drafts", "followups", "reminders")
+                or detail.get("1.0", "end-1c") != value):
             detail.configure(state="normal")
             detail.delete("1.0", "end")
             detail.insert("end", value)

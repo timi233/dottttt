@@ -262,6 +262,18 @@ function mountAttachmentPanel() {
       && resultRetry.viewScope === access.scope;
   }
 
+  // Count only the fields already validated and disclosed to this phone.
+  // A withheld value may be empty or unsuitable; do not imply it exists.
+  function fieldOutcomeSummary(rows) {
+    const counts = {found: 0, missing: 0, ambiguous: 0, 'not-shared': 0};
+    for (const row of rows) counts[row.state]++;
+    const labels = {missing: '未找到', ambiguous: '多处匹配', 'not-shared': '手机端不显示'};
+    const other = Object.entries(labels).filter(([state]) => counts[state])
+      .map(([state, label]) => label + ' ' + counts[state] + ' 个');
+    return '原值可核对：' + counts.found + '/' + rows.length + ' 个字段'
+      + (other.length ? '；' + other.join('，') : '') + '。';
+  }
+
   function paintResult() {
     const box = resultUI.result;
     const retry = !!retryableResult();
@@ -298,10 +310,12 @@ function mountAttachmentPanel() {
     if (openingResult) action.setAttribute('aria-disabled', 'true');
     else action.removeAttribute('aria-disabled');
     action.textContent = retry ? '重新查看结果' : '查看结果';
-    resultUI['result-status'].textContent = shown
-      ? '按原文字段核对，未调用模型。要看原文或导出，请在电脑上打开同一项任务（多附件工作台 → 任务记录）。展开「原始附件」后点「查看原文」，或点「下载结果与来源（Markdown）」。'
+    const caption = shown
+      ? fieldOutcomeSummary(disclosed.fields) + '按原文字段核对，未调用模型。要看原文或导出，请在电脑上打开同一项任务（多附件工作台 → 任务记录）。展开「原始附件」后点「查看原文」，或点「下载结果与来源（Markdown）」。'
       : openingResult ? '正在核对授权…' : retry ? '结果暂未取回。连接恢复后点「重新查看结果」，只读取这一批的结果，不会重传附件。'
       : '只显示电脑授权的字段和来源位置。';
+    // Do not reannounce the same status after a foreground refresh.
+    if (resultUI['result-status'].textContent !== caption) resultUI['result-status'].textContent = caption;
     // Replacing unchanged nodes collapses the browser's text selection while
     // someone is copying a field. Only reuse nodes for the same live read;
     // expiry, loss of access or a new grant still removes them above.

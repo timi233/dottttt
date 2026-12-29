@@ -29,6 +29,7 @@ case "${1:-relay-draft}" in
   inline-evidence-refresh) module=evidence.browser.check_inline_evidence_refresh_webkit ;;
   reconciled-turn-wire) module=evidence.browser.check_reconciled_turn_wire_webkit ;;
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;
+  thread-visible-identity) module=evidence.browser.check_thread_visible_identity_webkit ;;
   live-conversation) module=evidence.browser.check_live_conversation_webkit ;;
   history-selection-epoch) module=evidence.browser.check_history_selection_epoch_webkit ;;
   workbench-create-late-edit) module=evidence.browser.check_workbench_create_late_edit_webkit ;;
@@ -40,8 +41,10 @@ case "${1:-relay-draft}" in
   result-jump) module=evidence.browser.check_workbench_result_jump_webkit ;;
   mobile-task-record) module=evidence.browser.check_workbench_mobile_record_webkit ;;
   workbench-task-finder) module=evidence.browser.check_workbench_task_finder_webkit ;;
+  workbench-current-record) module=evidence.browser.check_workbench_current_record_webkit ;;
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;
   memory-duplicate-cards) module=evidence.browser.check_memory_duplicate_cards_webkit ;;
+  memory-list-reader) module=evidence.browser.check_memory_list_reader_webkit ;;
   memory-edit-correction) module=evidence.browser.check_memory_edit_correction_webkit ;;
   memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
@@ -94,6 +97,7 @@ case "${1:-relay-draft}" in
   paired-device-keyboard) module=evidence.mobile.test_paired_device_keyboard_webkit ;;
   pair-approved-withdraw) module=evidence.mobile.test_pair_approved_withdraw_webkit ;;
   attachment-read-retry) module=evidence.mobile.test_attachment_read_retry_webkit ;;
+  phone-attachment-outcomes) module=evidence.mobile.test_phone_attachment_outcomes_webkit ;;
   attachment-literal-reader) module=evidence.mobile.test_phone_attachment_literal_webkit ;;
   attachment-result-freshness) module=evidence.mobile.test_attachment_result_freshness_webkit ;;
   attachment-result-keyboard) module=evidence.mobile.test_attachment_result_keyboard_webkit ;;
