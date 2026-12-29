@@ -1,6 +1,7 @@
 """Native chat attachments against isolated local service; fixture bytes only."""
 import base64
 import gc
+import os
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -228,6 +229,7 @@ class TestNativeChatAttachments(TestCase):
                 other, owner = (control.request(BASE + "/threads", {"title": "同名会话"})["id"] for _ in range(2))
                 a, b, c, old = self.files_in(Path(directory))
                 b.unlink()  # The original disappeared after the system chooser enumerated it.
+                old_key = os.path.normcase(os.path.abspath(old))
                 app = InstalledWindow(root, api)
                 self.pump(root, lambda: app.chat_id == owner and not app.active)
                 self.pick(root, app, old)
@@ -239,7 +241,7 @@ class TestNativeChatAttachments(TestCase):
                 self.assertIn("重新选择本次整组文件", note)
                 self.assertNotIn(directory, note)
                 self.assertTrue(app.attachment_notice_label.winfo_ismapped())
-                self.assertEqual([f.source_key for f in app.attachment_drafts[owner]], [str(old)])
+                self.assertEqual([f.source_key for f in app.attachment_drafts[owner]], [old_key])
                 self.assertEqual(app.compose.get("1.0", "end-1c"), "请按顺序整理这批附件")
                 self.assertFalse(api.writes)
                 # Correcting a source is not permission to read it again or send anything.
@@ -252,7 +254,7 @@ class TestNativeChatAttachments(TestCase):
                 self.assertNotIn("same.txt", app.attachment_notice.get())
                 app.activate(owner)
                 self.pump(root, lambda: not app.active)
-                self.assertEqual([f.source_key for f in app.attachment_drafts[owner]], [str(old)])
+                self.assertEqual([f.source_key for f in app.attachment_drafts[owner]], [old_key])
                 self.pick(root, app, a, b, c)
                 self.assertNotIn("重新选择", app.attachment_notice.get())
                 rows = app.attachment_drafts[owner]

@@ -139,7 +139,20 @@ def exercise(folder,mode):
                 app.refresh(explicit=True)
                 return False
             app.attachment_table_choice.current(1);app.attachment_table_choice.event_generate("<<ComboboxSelected>>")
+        elif phase==9:
+            # Make the next explicit click a separate native event, only
+            # after the selected source button is mapped and enabled again.
+            # No repeat click: a single invoke must launch the new source.
+            if (not app.attachment_table_read.winfo_viewable()
+                    or app.attachment_table_read.instate(("disabled",))):
+                return False
+            case.assertEqual(app.attachment_table_choice.current(),1)
+            case.assertEqual(source_calls(),[(f"/api/tasks/{task}/sources/2/cell",FIRST,True)])
+            case.assertEqual(len(writes),5)
             app.attachment_table_read.invoke()
+            case.assertIn(("attachment-table",owners[0],task),app.active)
+            phase=11
+            return False
         elif phase==10:
             if app.attachment_table_actions.winfo_viewable():
                 return False
