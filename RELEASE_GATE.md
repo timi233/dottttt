@@ -4,13 +4,15 @@
 
 ## 当前候选：能否交付
 
-**不能正式交付。** 以下是 R148 [`d8a8b5a`](https://github.com/timi233/dottttt/commit/d8a8b5a102567fc4cd2a6df7ca7ec26945688486) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
+**不能正式交付。** 以下是 R149 [`146e093`](https://github.com/timi233/dottttt/commit/146e09315c145bb1abb850bc29bd0d9482bbaa3d) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
 
-- **Windows：普通源码出现一处 Web 回归，开发安装通过；旧首写候选仍拒绝。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52605761228/job/162782944174) 2918 项、1835 通过、1082 条件跳过、1 失败；旧首写候选因 `assistant_store.py` 基线不同拒绝执行。[安装作业](https://github.com/timi233/dottttt/actions/runs/52605761228/job/162782945075) 成功，Edge 手机组34/34、键盘32/32。托管 Windows 服务器不是 Windows 11 标准用户证据。
-- **Ubuntu、Arch：Arch 普通源码通过，Ubuntu 一处 Web 回归；双开发包通过。** [Ubuntu](https://github.com/timi233/dottttt/actions/runs/52605761120/job/162782944727) 2756 项、2409 通过、346 条件跳过、1 失败；[Arch](https://github.com/timi233/dottttt/actions/runs/52605761120/job/162782944516) 2756 项、2348 通过、408 条件跳过、0 失败。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52605761174/job/162782944636) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52605761174/job/162782944221) 各 189/189。
-- **macOS：普通源码出现同一 Web 回归，实际目录选择未通过。** [源码](https://github.com/timi233/dottttt/actions/runs/52605761120/job/162782944146) 2903 项、2197 通过、705 条件跳过、1 失败；[冻结包](https://github.com/timi233/dottttt/actions/runs/52605761221/job/162782944235) 已持句柄读写4/4，实际 Aqua 目录选择仍为 `rc=22, posted=0`。签名、公证、正式分发未验收。
+- **Windows：普通源码及开发安装通过；旧首写候选仍拒绝。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52613697900/job/162810166654) 2918 项、1836 通过、1082 条件跳过、0 失败；旧首写候选因 `assistant_store.py` 基线不同拒绝执行。[安装作业](https://github.com/timi233/dottttt/actions/runs/52613697900/job/162810167310) 成功，Edge 手机组34/34、键盘32/32。托管 Windows 服务器不是 Windows 11 标准用户证据。
+- **Ubuntu、Arch：普通源码通过，独立开发包沿用 R148 证据。** [Ubuntu](https://github.com/timi233/dottttt/actions/runs/52613697933/job/162810168086) 2756 项、2410 通过、346 条件跳过、0 失败；[Arch](https://github.com/timi233/dottttt/actions/runs/52613697933/job/162810167437) 2756 项、2348 通过、408 条件跳过、0 失败。[R148 Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52605761174/job/162782944636) 与 [R148 Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52605761174/job/162782944221) 各 189/189；R149 未触发独立开发包。
+- **macOS：R149 源码作业取消，不能确认该平台修复；实际目录选择未通过。** [R149 源码](https://github.com/timi233/dottttt/actions/runs/52613697933/job/162810167634) 取消。R148 普通源码2903项、2197通过、705条件跳过、1项 Web 测试夹具失败；[R148 冻结包](https://github.com/timi233/dottttt/actions/runs/52605761221/job/162782944235) 已持句柄读写4/4，实际 Aqua 目录选择仍为 `rc=22, posted=0`。签名、公证、正式分发未验收。
 
-三平台普通源码同一用例 `test_web_separate_attachment_text.SeparateAttachmentWeb.test_frozen_batch_and_independent_text_receipts` 出现 `ReferenceError: rejectedChatSelection is not defined`。该回归需独立复现并修正，不视为三处独立产品故障。
+R148 三平台普通源码同一用例 `test_web_separate_attachment_text.SeparateAttachmentWeb.test_frozen_batch_and_independent_text_receipts` 出现 `ReferenceError: rejectedChatSelection is not defined`。R149 独立复现和修正夹具后，真实 Windows 及 Ubuntu 常规源码零失败，macOS 未复验；不把取消计作通过。
+
+R150：六路独立实际交互验证，修复六处已复现的用户体验缺口。桌面未提交附件可以保留原对象及选中项逐份调序，无需重选或重读原件；高 DPI 同名 Office 三份只在明确发送时登记一批三文件（顺序与字节一致）。桌面长跟进按回车或双击直达确切所选事项的下一步，Esc 返回原项；刷新保留正文选区与草稿。Web 历史按已有拒答回执区分已处理未给出结论和已有答案，不改详情处理状态；Word 成果链接暂时不可用时将焦点退到同批入口而非其他任务，恢复不抢焦点或下载；长期记忆面板直接进入当前已载入筛选列表，减少穿越表单的键盘步骤。手机 320/390 像素及 200% 字号下，剩余字数与编辑框关联，适量超限粘贴提示具体需删字数，保留原文和选区。合并实际隔离 Tk 及相关本地附件回归 15/15（14.870 秒）；独立实际 WebKit Word 焦点、任务历史、手机字数、记忆浏览各 1/1（6.202、4.268、6.169、4.518 秒），合计 19/19。没有更改权限、源材料读取、模型、正式安装或真实设备；此轮不构成物理手机或真实模型验收。
 
 R149：在精确 R148 本地复现旧 Node 测试裁剪后的 JavaScript 缺失 `rejectedChatSelection` 声明（0.834 秒，原断言失败）。完整生产页面已有声明；测试夹具改为从该实际声明开始载入选择逻辑，删除对实际草稿查询的夹具替代实现。未改生产代码、传输、权限、原断言、40 秒时限或重试行为；保留四次请求、三个已保存回合、原批 2/3、线程隔离、模拟丢回执和草稿断言。独立修复后原测试通过 1/1（0.881 秒），合并根目录复验 1/1（1.057 秒）；等待新托管验证，不提前认定所有平台通过。
 

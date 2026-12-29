@@ -7,9 +7,11 @@ from contextlib import ExitStack
 from ctypes import CDLL, c_uint, c_void_p
 import json
 import unittest
+from unittest.mock import patch
 
 from evidence.mobile import test_matching_originals_webkit as fixture
 from evidence.mobile.run_webkit_relay_draft import bind
+from evidence.mobile.test_enrolled_native_browser_webkit import Input
 from mobile_first_party_host import open_first_party_mobile_host
 from mobile_loopback_text_provider import LoopbackMobileTextProvider
 from test_mobile_local_provider_composed import _synthetic_provider
@@ -25,6 +27,11 @@ class PreferredTextSize(unittest.TestCase):
                 enabled=True, assistant=self.app, workbench=self.work, thread_id=self.shared,
                 cert_file=self.cert, key_file=self.key, verify_private_directory=lambda _: True,
                 local_model=LoopbackMobileTextProvider("synthetic",port,enabled=True,timeout_seconds=12)))
+            emit, wire = host._server._emit, []
+            def observe(conn, route, reply, body):
+                wire.append((route, reply.status))
+                return emit(conn, route, reply, body)
+            stack.enter_context(patch.object(host._server, "_emit", observe))
             b = fixture.TouchWindow(stack,self.cert)
             wk = CDLL("libwebkit2gtk-4.1.so.0")
             settings = bind(wk,"webkit_web_view_get_settings",c_void_p,c_void_p)(b.view)
@@ -72,6 +79,35 @@ class PreferredTextSize(unittest.TestCase):
                     })()""","header labels and send control fit without clipped or overlapping text")
                     b.expect("document.activeElement===d&&d.value==="+json.dumps(draft)+
                              "&&d.selectionStart===2&&d.selectionEnd===5", "exact unsent selection survived")
+            # A sighted reader already sees remaining characters. Test the
+            # same association at the editor, including a bounded oversize
+            # paste. An astral emoji is one scalar despite two UTF-16 units.
+            ui=Input(stack,b)
+            before=list(wire)
+            b.act("""window.q=k=>document.querySelector('[data-el='+k+']');
+                     window.write=t=>{d.value=t;d.dispatchEvent(new Event('input',{bubbles:true}));d.focus();d.setSelectionRange(2,5)};
+                     window.desc=()=>d.getAttribute('aria-describedby').split(/\\s+/)
+                      .map(id=>document.getElementById(id)).filter(n=>n&&!n.hidden&&n.getAttribute('aria-hidden')!=='true');
+                     window.short='蛙'.repeat(7998)+'🐸';""")
+            for width in (320,390):
+                b.size(width,568);font_size(settings,32)
+                b.expect("innerWidth==="+str(width)+"&&getComputedStyle(d).fontSize==='32px'","actual 200 percent type")
+                b.act("write(short)")
+                self.assertEqual(ui.read("[q('count').textContent,desc().includes(q('count'))]", "valid remaining budget"),
+                                 ["1 字可用", True], "the editor must describe the same remaining count that is visible")
+                b.act("write(short+'甲乙丙丁')")
+                self.assertTrue(ui.read("desc().some(n=>n.textContent.includes('还需删减 3 字'))", "exact correction"),
+                                "a reader must be able to tell how much of the pasted text needs to be removed")
+                b.expect("q('count').hidden&&q('send').disabled&&d.value===short+'甲乙丙丁'&&d.selectionStart===2&&d.selectionEnd===5&&"
+                         "d.getAttribute('aria-invalid')==='true'&&document.documentElement.scrollWidth<=innerWidth",
+                         "valid remaining count is not displayed for an invalid draft; its exact editable text stays intact")
+                b.act("write(short+'乙')")
+                b.expect("desc().some(n=>n.textContent==='0 字可用')&&!desc().some(n=>n.textContent.includes('还需删减'))&&"
+                         "!q('send').disabled&&d.getAttribute('aria-invalid')==='false'&&d.selectionStart===2&&d.selectionEnd===5",
+                         "editing back to the limit clears the stale correction without submitting")
+                b.act("write('')")
+                b.expect("q('count').hidden&&!desc().includes(q('count'))&&q('send').disabled","no stale count on empty draft")
+            self.assertEqual(wire,before)
             self.assertEqual(self.app.history(self.shared),[])
             self.assertEqual(calls(),())
 

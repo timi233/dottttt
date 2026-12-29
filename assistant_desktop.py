@@ -2465,7 +2465,7 @@ class AssistantWindow:
         self.make_panel("memory", "记忆", "这里是你主动保存的本机记忆。修改或删除不会改写已有聊天。", [("新增记忆", self.add_memory), ("编辑所选", self.edit_memory), ("删除所选", self.del_memory)])
         self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder), ("撤回所选", self.cancel_reminder),
                 ("周期提醒…", self.open_recurring_rules)])
-        self.make_panel("followups", "跟进", "记录下一步，必要时设一次提醒。",
+        self.make_panel("followups", "跟进", "选中事项，按回车或双击读下一步；Esc 返回列表。",
                         [("新建跟进", self.add_followup), ("查看关联提醒", self._open_followup_reminder),
                          ("完成所选", self.complete_followup)])
         self.make_panel("alerts", "通知", "提醒、任务结果和本机文件变更显示在这里。",
@@ -2673,7 +2673,7 @@ class AssistantWindow:
         box.pack(fill="x")
         detail = ScrolledText(frame, wrap="word", height=4, width=40, state="disabled", padx=8, pady=8)
         detail.pack(fill="both", expand=True, pady=(8, 0))
-        if key == "reminders":
+        if key in ("reminders", "followups"):
             # Navigate from the chosen plan to its read-only text, not the
             # scrollbar. Tab must also leave a Text widget without editing it.
             detail.configure(takefocus=True, exportselection=False)
@@ -2682,6 +2682,30 @@ class AssistantWindow:
             detail.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
             if self.root.tk.call("tk", "windowingsystem") == "x11":
                 detail.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
+        if key == "followups":
+            def read_step(event, pointer=False):
+                chosen = box.curselection()
+                row = self.selected_record("followups")
+                target = getattr(detail, "_step_entry", None)
+                if not chosen or not row or not target or target[0] != row_id(row):
+                    return "break"
+                if pointer:
+                    bounds = box.bbox(chosen[0])
+                    if not bounds or not bounds[1] <= event.y < bounds[1] + bounds[3]:
+                        return "break"
+                detail.tag_remove("sel", "1.0", "end")
+                detail.mark_set("insert", target[1])
+                detail.see("insert")
+                detail.focus_set()
+                return "break"
+
+            def back_to_steps(_event):
+                box.focus_set()
+                return "break"
+
+            box.bind("<Return>", read_step)
+            box.bind("<Double-Button-1>", lambda event: read_step(event, pointer=True))
+            detail.bind("<Escape>", back_to_steps)
         self.panels[key] = (frame, title, box, detail)
         box.bind("<<ListboxSelect>>", lambda _event: self.panel_detail(key))
         if key == "alerts":
@@ -2870,8 +2894,15 @@ class AssistantWindow:
                 across.grid_remove()
 
         self.attachment_list.configure(yscrollcommand=scroll.set, xscrollcommand=sync_draft_width)
-        self.attachment_remove = ttk.Button(self.attachment_list_row, text="移除所选", command=self.remove_chat_attachment)
-        self.attachment_remove.grid(row=0, column=2, padx=(6, 0))
+        edit_actions = ttk.Frame(self.attachment_list_row)
+        edit_actions.grid(row=0, column=2, padx=(6, 0))
+        self.attachment_remove = ttk.Button(edit_actions, text="移除所选", width=0, command=self.remove_chat_attachment)
+        self.attachment_remove.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self._attachment_move_buttons = []
+        for column, (label, step) in enumerate((("上移", -1), ("下移", 1))):
+            button = ttk.Button(edit_actions, text=label, width=0, command=lambda d=step: self._move_chat_attachment(d))
+            button.grid(row=1, column=column, sticky="ew", pady=(2, 0))
+            self._attachment_move_buttons.append(button)
         self.attachment_examples = ttk.Frame(area)
         self.attachment_field_example = ttk.Button(self.attachment_examples, text="填入字段核对示例", width=0,
                                                    command=self._insert_mixed_field_example)
@@ -3446,6 +3477,29 @@ class AssistantWindow:
 
         self.run("attach-read", read_selection, ready,
                  on_error=failed, notice="正在读取你选择的文件；尚未提交…")
+
+    def _move_chat_attachment(self, step):
+        # Reorder only existing, unsubmitted objects in this visible draft. Never
+        # reopen a source or reinterpret an already frozen manifest/retry.
+        identifier = self.chat_id
+        items = self.attachment_drafts.get(identifier, ())
+        selected = self._selected_attachment_key()
+        if (step not in (-1, 1) or selected is None or identifier in self.attachment_pending
+                or self._attachment_resume_dialog or {"create", "send", "attach-read", "retry-turn"} & self.active
+                or self.snapshot.get("inline_attachments_enabled") is not True
+                or self.tabs.select() != str(self.chat_tab) or not self.attachment_list.winfo_viewable()
+                or not self._thread_visit_current(identifier, self._attachment_selection_revision)
+                or tuple(item.source_key for item in items) != self._attachment_painted_keys):
+            return
+        old = self._attachment_painted_keys.index(selected)
+        new = old + step
+        if not 0 <= new < len(items):
+            return
+        ordered = list(items)
+        ordered[old], ordered[new] = ordered[new], ordered[old]
+        self.attachment_drafts[identifier] = tuple(ordered)
+        self._paint_chat_attachments()
+        self.status.set(f"已移至第 {new + 1} / {len(items)} 份，尚未提交。")
 
     def remove_chat_attachment(self):
         identifier = self.chat_id
@@ -4638,7 +4692,18 @@ class AssistantWindow:
         self.attach_button.configure(
             text="新建会话并加附件…" if self.chat_id is None else "＋ 附件",
             state="normal" if (start_attachment or can_attach) and len(items) < ATTACHMENT_LIMIT else "disabled")
-        self.attachment_remove.configure(state="normal" if editable and self._selected_attachment_key() is not None else "disabled")
+        selected_key = self._selected_attachment_key()
+        self.attachment_remove.configure(state="normal" if editable and selected_key is not None else "disabled")
+        can_move = (can_attach and selected_key is not None and not self._attachment_resume_dialog
+                    and "retry-turn" not in self.active)
+        index = self._attachment_painted_keys.index(selected_key) if can_move else -1
+        for step, button in zip((-1, 1), self._attachment_move_buttons):
+            if len(items) > 1 and not frozen:
+                if not button.winfo_manager():
+                    button.grid()
+                button.configure(state="normal" if can_move and 0 <= index + step < len(items) else "disabled")
+            elif button.winfo_manager():
+                button.grid_remove()
         self.attachment_edit.configure(state="normal" if frozen and not busy else "disabled")
         self.attachment_resume.configure(state="normal" if editable and not self._attachment_resume_dialog
                                          and self.attachment_resume_rows.get(self.chat_id) else "disabled")
@@ -5321,6 +5386,7 @@ class AssistantWindow:
                 value += ("\n\n当前只监视 dot-watch 中的 " + active["filename"] if active
                           else "\n\n没有启用文件监视。")
         if key == "followups":
+            detail._step_entry = None
             pair = self._visible_followup_pair(row) if row else None
             self._followup_plan_button.configure(state="normal" if pair and pair["reminder"] else "disabled")
         if row and key == "followups":
@@ -5328,6 +5394,9 @@ class AssistantWindow:
             if row.get("due_at") is not None:
                 local_clock, utc_clock = reminder_plan_clock(row.get("due_at"))
                 value += f"\n原计划时间（本机）：{local_clock}\nUTC：{utc_clock}"
+            # Compute the start from this rendered field boundary; the title and
+            # step may themselves contain newlines or the literal label.
+            detail._step_entry = (row_id(row), f"{value.count(chr(10)) + 3}.{len('下一步：')}")
             value += "\n\n下一步：" + row["next_step"]
             if _TASK_ID.fullmatch(row_id(row)):
                 value += "\n\n跟进编号：" + row_id(row)

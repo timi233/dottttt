@@ -398,11 +398,12 @@ const MARKUP = `
       <form class="mc-sheet mc-composer" data-el="form" autocomplete="off">
         <label class="mc-label" data-el="label">想接着说点什么？</label>
         <p class="mc-help" data-el="help" aria-live="polite">这一条会发到桌面已授权的对话。</p>
+        <p class="mc-help" data-el="trimNote" hidden></p>
         <textarea data-el="draft" rows="4" placeholder="例如：继续刚才的讨论，先告诉我最重要的下一步。"
           autocomplete="off" spellcheck="false" autocapitalize="off" disabled></textarea>
         <div class="mc-controls" data-el="controls">
           <p class="mc-shortcut">Ctrl / ⌘ + Enter 发送</p>
-          <span class="mc-count" data-el="count" aria-hidden="true"></span>
+          <span class="mc-count" data-el="count"></span>
           <button type="submit" class="mc-button mc-primary" data-el="send"
             aria-keyshortcuts="Control+Enter Meta+Enter" disabled><span>发送</span><span aria-hidden="true">↗</span></button>
         </div>
@@ -446,6 +447,8 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
   elements.label.htmlFor = elements.draft.id;
   elements.help.id = prefix + '-help';
   elements.detail.id = prefix + '-status';
+  elements.count.id = prefix + '-remaining';
+  elements.trimNote.id = prefix + '-trim';
   elements.status.tabIndex = -1;
   elements.draft.setAttribute('aria-describedby', elements.help.id + ' ' + elements.detail.id);
   // Use a new native editor from the active document when it becomes writable.
@@ -609,6 +612,19 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     if (changedQuestion) expandQuestion(false);
     elements.count.textContent = view.remaining + ' 字可用';
     elements.count.hidden = !writable || !view.draft;
+    // Do not announce every edit as a live alert. Expose the same quiet
+    // budget beside the editor and in its description. Count only bounded
+    // rejected input in place; never retain the rejected string.
+    const overSize = writable && !composing && view.draftIssue === 'length' &&
+      elements.draft.value.length <= MAX_INPUT * 2
+      ? countScalars(elements.draft.value, MAX_INPUT * 2) : null;
+    const trim = overSize !== null && overSize > MAX_INPUT ? '还需删减 ' + (overSize - MAX_INPUT) + ' 字。' : '';
+    elements.trimNote.hidden = !trim;
+    if (elements.trimNote.textContent !== trim) elements.trimNote.textContent = trim;
+    const budgetId = !elements.count.hidden ? elements.count.id : trim ? elements.trimNote.id : '';
+    const described = [elements.help.id, elements.detail.id, budgetId].filter(Boolean).join(' ');
+    if (elements.draft.getAttribute('aria-describedby') !== described)
+      elements.draft.setAttribute('aria-describedby', described);
     const hint = view.draftIssue === 'length' ? '消息超过 ' + MAX_INPUT + ' 字，请缩短后再发送。'
       : view.draftIssue ? '消息包含无效字符，请修改后再发送。'
       : held ? '只能查看和选择原文，不能在本次审核下重新发送。'

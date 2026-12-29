@@ -396,6 +396,91 @@ class TestNativeChatAttachments(TestCase):
             app = root = None
             gc.collect()
 
+    def test_reorder_same_name_office_draft_before_explicit_send(self):
+        from tkinter import ttk
+        from test_attachment_typed_field import book, typed_row, word
+        root, app = self.root(), None
+        try:
+            with TemporaryDirectory() as directory, running_service(Path(directory) / "order.sqlite") as port:
+                api, control = RecordingAPI(port), AssistantAPI(port)
+                other, owner = [control.request(BASE + "/threads", {"title": "原件顺序"})["id"] for _ in range(2)]
+                source = (word("数量：17"), book(typed_row(2, "数量", "n", "42")), word("数量：23"))
+                paths = []
+                for i, (name, raw, _) in enumerate(source):
+                    path = Path(directory) / str(i) / name
+                    path.parent.mkdir()
+                    path.write_bytes(raw)
+                    paths.append(path)
+                root.tk.call("tk", "scaling", 2.0)
+                app = InstalledWindow(root, api)
+                root.geometry("700x500")
+                self.pump(root, lambda: app.chat_id == owner and not app.active)
+                draft = "按当前顺序整理三份原件"
+                app.compose.insert("1.0", draft)
+                self.pick(root, app, *paths)
+                root.update()
+                original = app.attachment_drafts[owner]
+                box = app.attachment_list
+                box.selection_set(2)
+                box.event_generate("<<ListboxSelect>>")
+                root.update()
+                def buttons(widget):
+                    for child in widget.winfo_children():
+                        if isinstance(child, ttk.Button) and child.winfo_viewable():
+                            yield child.cget("text"), child
+                        yield from buttons(child)
+                actions = dict(buttons(app.attachment_list_row))
+                self.assertIn("上移", actions, "no visible way to correct the staged order without removing/re-reading files")
+                up, down = actions["上移"], actions["下移"]
+                self.assertTrue(down.instate(["disabled"]))
+                for w in (up, down, app.attachment_remove):
+                    self.assertGreaterEqual(w.winfo_width(), w.winfo_reqwidth())
+                    self.assertLessEqual(w.winfo_rootx() + w.winfo_width(), root.winfo_rootx() + root.winfo_width())
+                    self.assertLessEqual(w.winfo_rooty() + w.winfo_height(), root.winfo_rooty() + root.winfo_height())
+                with patch("assistant_desktop.read_chat_attachments", side_effect=AssertionError("unexpected reread")), \
+                        patch("tkinter.filedialog.askopenfilenames", side_effect=AssertionError("unexpected picker")), \
+                        patch.object(api, "request", wraps=api.request) as requests:
+                    for position, button in ((1, up), (0, up), (1, down)):
+                        button.invoke()
+                        root.update()
+                        self.assertIs(app.attachment_drafts[owner][position], original[2])
+                        self.assertEqual(box.curselection(), (position,))
+                        self.assertEqual((box.index("active"), box.index("anchor")), (position, position))
+                        self.assertIn(f"第 {position + 1} 份", box.get(position))
+                        if position == 0:
+                            self.assertTrue(up.instate(["disabled"]))
+                    expected = (original[0], original[2], original[1])
+                    self.assertTrue(all(a is b for a, b in zip(app.attachment_drafts[owner], expected)))
+                    # The list can change before Tk delivers its thread-selection event.
+                    other_row = next(i for i, t in enumerate(app.thread_rows) if t["id"] == other)
+                    owner_row = next(i for i, t in enumerate(app.thread_rows) if t["id"] == owner)
+                    app.threads.selection_clear(0, "end")
+                    app.threads.selection_set(other_row)
+                    up.invoke()
+                    self.assertEqual(app.attachment_drafts[owner], expected)
+                    app.threads.selection_clear(0, "end")
+                    app.threads.selection_set(owner_row)
+                    requests.assert_not_called()
+                    self.assertEqual(app.compose.get("1.0", "end-1c"), draft)
+                    self.assertEqual(api.writes, [])
+                    self.assertEqual(control.tasks(), [])
+                    app.send_button.invoke()
+                    frozen = app.attachment_pending[owner][0].files
+                    app._move_chat_attachment(-1)  # ignore even a stale gesture after freeze
+                    self.assertIs(app.attachment_drafts[owner], frozen)
+                    self.assertEqual(frozen, expected)
+                    self.pump(root, lambda: "send" not in app.active and owner not in app.attachment_drafts)
+                    self.assertEqual(len(api.writes), 4)
+                    registration, = [body for path, body, _ in api.writes if path.endswith("/attachment-batches")]
+                    self.assertEqual(registration["files"], [item.manifest for item in expected])
+                    sent = [base64.b64decode(body["data"]) for path, body, _ in api.writes if path.endswith("/files")]
+                    self.assertEqual(sent, [item.data for item in expected])
+                    self.assertEqual(len(control.tasks()), 1)
+        finally:
+            self.close(root, app)
+            app = root = None
+            gc.collect()
+
     def test_pending_thread_row_selection_cannot_remove_another_chats_original(self):
         root, app = self.root(), None
         try:

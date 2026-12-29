@@ -14,6 +14,7 @@ case "${1:-relay-draft}" in
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
   workbench-source-reading-intent) module=evidence.browser.check_workbench_source_reading_intent_webkit ;;
   workbench-word-withheld-focus) module=evidence.browser.check_workbench_word_withheld_focus_webkit ;;
+  workbench-unanswered-history) module=evidence.browser.check_workbench_unanswered_history_webkit ;;
   workbench-mixed-withheld) module=evidence.browser.check_workbench_mixed_withheld_webkit ;;
   mixed-comparison-status) module=evidence.browser.check_mixed_comparison_status_webkit ;;
   recurring-duplicate-identity) module=evidence.browser.check_recurring_duplicate_identity_webkit ;;
@@ -53,6 +54,7 @@ case "${1:-relay-draft}" in
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;
   memory-duplicate-cards) module=evidence.browser.check_memory_duplicate_cards_webkit ;;
   memory-list-reader) module=evidence.browser.check_memory_list_reader_webkit ;;
+  memory-browse-entry) module=evidence.browser.check_memory_browse_entry_webkit ;;
   memory-line-search) module=evidence.browser.check_memory_line_search_webkit ;;
   alert-list-reader) module=evidence.browser.check_alert_list_reader_webkit ;;
   memory-edit-correction) module=evidence.browser.check_memory_edit_correction_webkit ;;
@@ -98,6 +100,7 @@ case "${1:-relay-draft}" in
   review-id-identity) module=evidence.browser.check_review_id_identity_webkit ;;
   preflight-deadline) module=evidence.browser.check_preflight_deadline_webkit ;;
   rejected-preview-race) module=evidence.browser.check_rejected_preflight_race_webkit ;;
+  word-delivery-focus) module=evidence.browser.check_word_delivery_focus_webkit ;;
   word-queue-receipt) module=evidence.browser.check_word_queue_receipt_webkit ;;
   word-table-source) module=evidence.browser.check_word_table_source_webkit ;;
   upload-resume) module=evidence.browser.check_upload_resume_webkit ;;

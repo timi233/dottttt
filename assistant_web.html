@@ -219,6 +219,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <ul id="rcRules" class="recordlist" aria-label="已保存的周期提醒"></ul></details>
 <details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><p id="reminderOverview" class="meta wrap" role="status">提醒状态待核对 · 本机服务须保持运行</p><button type="button" id="nextReminderJump" class="quiet" aria-controls="reminders" hidden>查看最早计划</button><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required aria-describedby="remTextError" placeholder="例如：准备周报"><small id="remTextError" role="status" hidden></small><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required aria-describedby="zone remTimeError"><small id="remTimeError" role="status" hidden></small><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><p id="reminderCancelStorageStatus" class="meta wrap" role="status" hidden></p><ul id="reminders" class="recordlist"></ul></details>
 <details id="memPanel"><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p>
+<button type="button" id="memoryBrowse" class="quiet" aria-controls="memory">浏览已保存的记忆</button>
 <form id="memLookupForm" class="memory-lookup stack" aria-labelledby="memLookupTitle">
 <h3 id="memLookupTitle">查已保存的记忆</h3><p id="memLookupHint" class="meta">只查本机的完整标签，不翻聊天，也不让模型猜。</p>
 <label for="memLookupLabel" class="fieldlabel">完整标签</label><div class="memory-lookup-entry">
@@ -1108,7 +1109,7 @@ function addInlineReceivedManifest(row,item,receipt,proof){
 function drawLinkedTasks(){
  const list=$('linkedTaskList'),focused=list.contains(document.activeElement)?document.activeElement:null;
  const focusedHref=focused?.tagName==='A'&&/^\/#task=[a-f0-9]{32}$/.test(focused.getAttribute('href')||'')?focused.getAttribute('href'):null;
- const focusedEvidence=(focused?.matches('.inline-task-result,[data-inline-xlsx-open],[data-inline-word-open],[data-inline-relation-open],[data-inline-relation-compare-open],[data-inline-relation-followup-open],.inline-xlsx-value,.inline-xlsx-close')||focused?.closest('.inline-relation-followup,[data-inline-receipt]'))?focused.closest('[data-inline-batch]')?.dataset.inlineBatch:null;
+ const focusedEvidence=(focused?.matches('.inline-task-result,[data-inline-word-delivery],[data-inline-xlsx-open],[data-inline-word-open],[data-inline-relation-open],[data-inline-relation-compare-open],[data-inline-relation-followup-open],.inline-xlsx-value,.inline-xlsx-close')||focused?.closest('.inline-relation-followup,[data-inline-receipt]'))?focused.closest('[data-inline-batch]')?.dataset.inlineBatch:null;
  // Preserve a reader's actual DOM node only for a fully revalidated,
  // exactly unchanged completed inline result in the same conversation/epoch.
  // A new or changing sibling must not reset its scroll position or selection.
@@ -1176,7 +1177,7 @@ function drawLinkedTasks(){
     if(word_pair===true&&isTaskId(active)){
      const outputs=tag('div',null,'line');
      for(const [index,label] of ['原文核对报告','待复核清单'].entries()){
-      const file=tag('a','下载'+label+'（Word）');
+      const file=tag('a','下载'+label+'（Word）');file.dataset.inlineWordDelivery='';
       file.href='/api/assistant/threads/'+active+'/tasks/'+task_id+'/word-results/'+(index+1)+'.docx';
       file.download='document-'+(index+1)+'.docx';outputs.append(file);
      }
@@ -5422,6 +5423,7 @@ $('prompt').onkeydown=e=>{
   $('sendForm').requestSubmit();
  }
 };
+$('memoryBrowse').onclick=()=>{const list=$('memory');list.focus({preventScroll:true});list.scrollIntoView({block:'nearest'})};
 $('memFilter').oninput=drawMemoryList;
 $('memFilterClear').onclick=()=>{$('memFilter').value='';drawMemoryList();$('memFilter').focus()};
 $('memLookupLabel').oninput=()=>clearMemoryLookup();
