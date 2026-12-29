@@ -27,8 +27,9 @@ def exercise(folder,mode):
     # slash/dot identifiers even when the natural-sentence helper is narrower.
     FIELD,TARGET = ("资产/标识","余量.1") if mode=="wide-key" else ("资产标识","余量")
     FIRST,SECOND,THIRD = ("Aster-71","Quartz.38","Not-present") if mode=="wide-key" else ("Aster-71","Quartz-38","Not-present")
+    count=3 if mode=="compare-original" else 2
     def question(entity):
-        return f"逐份比较这2份附件中「{FIELD}」为「{entity}」的「{TARGET}」原文字面及原始类型"
+        return f"逐份比较这{count}份附件中「{FIELD}」为「{entity}」的「{TARGET}」原文字面及原始类型"
     FIRST_Q,SECOND_Q=question(FIRST),question(SECOND)
     case=native.OrdinaryMemoryNative()
     real=AssistantAPI.request
@@ -42,6 +43,8 @@ def exercise(folder,mode):
     old_card,old_md,old_db,window,entry,do_read,view=None,None,None,None,None,None,None
     rows=(txt(f"{FIELD}\t{TARGET}\n{FIRST}\tOld-31\n{SECOND}\t0005","清点.txt"),
           book_xml(cols(1,FIELD,TARGET)+cols(6,FIRST,"Old-32")+typed_row(9,SECOND,"n","5")))
+    if mode=="compare-original":
+        rows+= (txt(f"{FIELD}\t{TARGET}\n{FIRST}\tOld-33\n{SECOND}\tNew-33","复核.txt"),)
     paths=[]
     for name,raw,_ in rows:
         p=folder/name;p.write_bytes(raw);paths.append(str(p))
@@ -104,7 +107,7 @@ def exercise(folder,mode):
             with patch("tkinter.filedialog.askopenfilenames",new=lambda *a,**kw:tuple(paths)):
                 app.attach_button.invoke()
         elif stage==2:
-            case.assertEqual(app.attachment_list.size(),2)
+            case.assertEqual(app.attachment_list.size(),len(rows))
             app.compose.insert("1.0",FIRST_Q);app.send_button.invoke()
         elif stage==3:
             links=real(app.api,thread_path(owners[0])+"/task-links")["tasks"]
@@ -304,7 +307,34 @@ def exercise(folder,mode):
             case.assertEqual(export(app),old_md)
             case.assertEqual(snapshot(),old_db)
             case.assertEqual(value(app.compose),"当前另一个未发送的草稿")
-            app._dismiss_relation_followup()
+            if mode=="compare-original":
+                origin_view=next(w for w in walk(window) if w.winfo_class()=="Text")
+                manifest=value(origin_view)
+                followup=value(view)
+                case.assertIn("Old-33",old_card);case.assertIn("New-33",followup)
+                case.assertIs(window.grab_current(),window)
+                before=list(requests)
+                def button(label):
+                    return next((w for w in walk(window) if w.winfo_class()=="TButton" and w.cget("text")==label),None)
+                compare=button("查看原核对结果")
+                case.assertIsNotNone(compare,"续问对话框阻挡原结果，关闭后又将失去本次临时结果")
+                compare.invoke()
+                case.assertIn(old_card,value(origin_view))
+                case.assertNotIn("New-33",value(origin_view))
+                case.assertEqual(value(view),followup)
+                button("返回原问题与文件").invoke()
+                case.assertEqual(value(origin_view),manifest)
+                case.assertEqual(value(view),followup)
+                button("关闭").invoke()
+                case.assertFalse(window.winfo_exists())
+                case.assertEqual(value(app.attachment_card),old_card)
+                app.attachment_history_button.invoke()
+                case.assertFalse(app.attachment_history_open)
+                case.assertTrue(app.compose.winfo_viewable())
+                case.assertEqual(value(app.compose),"当前另一个未发送的草稿")
+                case.assertEqual(requests,before);case.assertEqual(snapshot(),old_db)
+            else:
+                app._dismiss_relation_followup()
             app.compose.delete("1.0","end")
             return True
         elif stage==6:
@@ -386,6 +416,7 @@ class NativeRelationFollowup(unittest.TestCase):
                                   capture_output=True,text=True,timeout=45)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr[-4000:])
     def test_explicit_same_batch_readonly_followup_keeps_original_report_and_draft(self):self.check("success")
+    def test_compare_three_original_values_and_temporary_followup_without_losing_draft(self):self.check("compare-original")
     def test_high_dpi_combined_actions_are_clickable_and_chat_history_reachable(self):self.check("combined-layout")
     def test_missing_entity_displays_no_partial_value(self):self.check("missing")
     def test_wrong_context_proof_never_displays_followup(self):self.check("foreign")

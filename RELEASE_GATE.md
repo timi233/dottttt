@@ -4,11 +4,13 @@
 
 ## 当前候选：能否交付
 
-**不能正式交付。** 以下是 R146 [`f9a821fe`](https://github.com/timi233/dottttt/commit/f9a821fe0dd483a6d73bbc950f5f3b549e4fb8c1) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
+**不能正式交付。** 以下是 R147 [`c563e11`](https://github.com/timi233/dottttt/commit/c563e11d9a6c5b0e68b408ce91f480c7a4b015e5) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
 
-- **Windows：普通源码通过；开发安装的手机组出现一处失败，旧首写候选仍拒绝。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52592549782/job/162737497546) 2911 项、1830 通过、1081 条件跳过、0 失败；旧首写候选因 `assistant_store.py` 基线不同拒绝执行，整个作业仍失败。[安装作业](https://github.com/timi233/dottttt/actions/runs/52592549782/job/162737498199) 中 Edge 合成手机页面组 33/34，430px 的回复查询按钮在原 5 秒期限内仍隐藏，原因未明；其余已运行的安装专项通过。托管 Windows 服务器不是 Windows 11 标准用户证据。
-- **Ubuntu、Arch：常规源码及双开发包通过。** [Ubuntu](https://github.com/timi233/dottttt/actions/runs/52592549821/job/162737498468) 2749 项、2404 通过、345 条件跳过、0 失败；[Arch](https://github.com/timi233/dottttt/actions/runs/52592549821/job/162737498518) 2749 项、2342 通过、407 条件跳过、0 失败，先前查找回归通过；后续专项均通过。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52592549709/job/162737497609) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52592549709/job/162737496764) 各 188/188。
-- **macOS：普通源码通过，实际目录选择未通过。** [源码](https://github.com/timi233/dottttt/actions/runs/52592549821/job/162737498027) 2896 项、2192 通过、704 条件跳过、0 失败；[冻结包](https://github.com/timi233/dottttt/actions/runs/52592549754/job/162737497274) 普通冻结包与已持句柄读写 4/4 通过，实际 Aqua 目录选择仍为 `rc=22, posted=0`。签名、公证、正式分发未验收。
+- **Windows：普通源码和开发安装通过；旧首写候选仍拒绝。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52598347695/job/162757455994) 2911 项、1830 通过、1081 条件跳过、0 失败；旧首写候选因 `assistant_store.py` 基线不同拒绝执行，整个作业仍失败。[安装作业](https://github.com/timi233/dottttt/actions/runs/52598347695/job/162757456395) 成功，Edge 手机组34/34；此前隐藏查询按钮的失败未复现，仍无证明的根因或修复。托管 Windows 服务器不是 Windows 11 标准用户证据。
+- **Ubuntu、Arch：当前常规源码通过，开发包沿用 R146 证据。** [Ubuntu](https://github.com/timi233/dottttt/actions/runs/52598347755/job/162757456273) 2749 项、2404 通过、345 条件跳过、0 失败；[Arch](https://github.com/timi233/dottttt/actions/runs/52598347755/job/162757455879) 2749 项、2342 通过、407 条件跳过、0 失败，后续专项均通过；R147未触发独立开发包作业。R146 [Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52592549709/job/162737497609) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52592549709/job/162737496764) 各 188/188。
+- **macOS：普通源码通过，实际目录选择未通过。** [当前源码](https://github.com/timi233/dottttt/actions/runs/52598347755/job/162757456350) 2896 项、2192 通过、704 条件跳过、0 失败；R147未触发冻结包。R146 [冻结包](https://github.com/timi233/dottttt/actions/runs/52592549754/job/162737497274) 普通冻结包与已持句柄读写4/4，实际 Aqua 目录选择仍为 `rc=22, posted=0`。签名、公证、正式分发未验收。
+
+R148：六路独立验收中五处实际交互缺陷已修。普通 Web 多选附件出现不支持或超大文件时在选择处指出出错份号、有效名称和整批未添加，先前草稿与已选附件保留，纠正后明确发送才登记；原生三附件同批续问可以在弹窗内切换到已验证的原结果与原问题/原件清单，同时保留临时核对结果，切换与关闭零请求、不重传、不改草稿；Web 跟进事项按原确切身份跳关联提醒并返回原事项，导航不提交且读取失效后清旧入口；原生空白欢迎页键盘起点与可见首字一致；手机页面长回复对照末端可以收起并回到原草稿，不发送、不改选区。另增加新合成 TXT/DOCX/实际双工作表 XLSX 离线验证，六个原值及来源准确、混写单位和同名字段的排名整批拒绝，明确分字段原值列表只显示独立确定项。合并隔离验证共25项通过：真实桌面 Tk 15、WebKit 4、纯离线6；无失败。没有真实模型推理或扩大证据权限；不是物理手机、Win11普通用户、Mac原生目录或正式发行验收。
 
 R147：Windows 合成手机页未显示回复查询按钮的原断言与原 5 秒期限不变。仅在失败后快照既有有界请求类别、受控结果枚举、模拟回执状态和两个固定界面阶段；不记录正文、路径、凭据或任意错误文字，不额外发送、重试或放宽期限。独立无网络 Mock 对照调用实际测试方法，区分尚未提交完成与已处理但未显示回执的两类合成情况，原断言仍失败，脱敏及单次调用核对 2/2。未复现真实 430px Edge 失败，不证明产品根因或修复，仅待未来自然失败时观察；真实手机与模型仍未验收。
 

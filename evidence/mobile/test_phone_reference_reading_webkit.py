@@ -12,6 +12,7 @@ from unittest.mock import patch
 from evidence.mobile import test_matching_originals_webkit as fixture
 from evidence.mobile.run_webkit_relay_draft import bind
 from evidence.mobile.test_attachment_result_keyboard_webkit import KeyboardPhone
+from evidence.mobile.test_enrolled_native_browser_webkit import Input
 from mobile_first_party_chat import SEND_ROUTE, REPLY_ROUTE
 from mobile_first_party_host import open_first_party_mobile_host
 from mobile_loopback_text_provider import LoopbackMobileTextProvider
@@ -97,7 +98,42 @@ class ReferenceReader(unittest.TestCase):
             b.expect("q('draft').value===" + json.dumps(draft) + "&&q('draft').selectionStart===2&&q('draft').selectionEnd===5",
                      "existing draft and selection unchanged")
             self.assertEqual(wire,before)
+            # Reader -> editor is a separate action from the initial reply's
+            # "continue" (which starts a new turn). It must not traverse Send
+            # or a help panel, or reset the in-progress edit/selection.
+            user_input = Input(stack,b)
             gtk = CDLL("libgtk-3.so.0")
+            bind(gtk,"gtk_window_move",None,c_void_p,c_int,c_int)(b.window,25,25)
+            bind(wk,"webkit_settings_set_default_font_size",None,c_void_p,c_uint)(settings,32)
+            for width in (320,390):
+                b.size(width,568); b.spin(.15)
+                b.expect("innerWidth===" + str(width) + "&&getComputedStyle(q('draft')).fontSize==='32px'",
+                         "200 percent actual type")
+                if not user_input.read("q('previous').open", "disclosure state"):
+                    b.activate("[data-el=previous] summary")
+                # Reach the scroll region in normal document order; read its
+                # last line with a real End, then advance with a physical Tab.
+                b.act("q('previousTitle').focus()"); b.tab()
+                b.expect("document.activeElement===q('previousReply')","readable region focus")
+                self.assertTrue(press(d,code,1,0) and press(d,code,0,0))
+                bind(x11,"XSync",c_int,c_void_p,c_int)(d,0)
+                b.expect("q('previousReply').scrollTop+q('previousReply').clientHeight>=q('previousReply').scrollHeight-2",
+                         "read last reference line")
+                b.tab()
+                active = user_input.read("(()=>{const e=document.activeElement;return [e.tagName,e.id,e.dataset.el||'',e.textContent.trim().slice(0,20)]})()","focus after reading")
+                self.assertEqual(active[2],"returnToDraft",f"{width}px: next Tab from the reply went to {active!r}")
+                b.expect("q('returnToDraft').type==='button'&&q('returnToDraft').textContent.includes('草稿')&&"
+                         "document.documentElement.scrollWidth<=innerWidth","visible, named, nonsubmitting action")
+                if width==320: user_input.phone("[data-el=returnToDraft]")
+                else: b.enter()
+                b.expect("!q('previous').open&&document.activeElement===q('draft')&&"
+                         "q('draft').getBoundingClientRect().bottom>0&&q('draft').getBoundingClientRect().top<innerHeight",
+                         "return to the visible editor")
+                b.expect("q('draft').value===" + json.dumps(draft) + "&&q('draft').selectionStart===2&&q('draft').selectionEnd===5&&"
+                         "q('previousReply').textContent===" + json.dumps(answer),"draft selection and reference preserved")
+                self.assertEqual(wire,before)
+            b.activate("[data-el=previous] summary")
+            b.expect("q('previous').open","reopened before background scrubs local reference")
             bind(gtk,"gtk_widget_hide",None,c_void_p)(b.window)
             b.expect("document.hidden&&!q('previousReply').textContent&&q('previous').hidden","reference cleared on actual background")
             bind(gtk,"gtk_widget_show_all",None,c_void_p)(b.window)

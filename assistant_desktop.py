@@ -4122,12 +4122,27 @@ class AssistantWindow:
                            "\n只核对另一实体，原结果不变；不重新上传、不保存新问题或结果、不调用模型。",
                            wraplength=420, justify="left")
         header.pack(fill="x", anchor="w")
+        manifest_text = ("原任务编号："+task+"\n原问题："+detail.comparison_instruction+"\n原件清单：\n"+
+                         "\n".join(f"附件 {i} · {name} · {digest}"
+                                   for i,(name,digest) in enumerate(detail.manifest,1)))
+        showing_original = False
+        def toggle_original():
+            nonlocal showing_original
+            if not current():
+                return
+            showing_original = not showing_original
+            origin.configure(state="normal")
+            origin.delete("1.0","end")
+            origin.insert("1.0", "原核对结果（不是本次续问）\n"+detail.text if showing_original else manifest_text)
+            origin.configure(state="disabled")
+            origin.yview_moveto(0)
+            switch.configure(text="返回原问题与文件" if showing_original else "查看原核对结果")
+        switch = ttk.Button(form, text="查看原核对结果", width=0, command=toggle_original)
+        switch.pack(anchor="w")
         origin = ScrolledText(form, wrap="word", height=4, width=42, state="normal", exportselection=False)
-        origin.insert("1.0","原任务编号："+task+"\n原问题："+detail.comparison_instruction+"\n原件清单：\n"+
-                      "\n".join(f"附件 {i} · {name} · {digest}"
-                                for i,(name,digest) in enumerate(detail.manifest,1)))
+        origin.insert("1.0",manifest_text)
         origin.configure(state="disabled")
-        origin.pack(fill="x", pady=(5, 5))
+        origin.pack(fill="x", pady=(2, 5))
         row = ttk.Frame(form)
         row.pack(fill="x")
         ttk.Label(row, text="另一实体原文").pack(side="left", padx=(0, 6))
@@ -6157,6 +6172,9 @@ class AssistantWindow:
             if getattr(self, "_workspace_style", False):
                 self._intro_button.configure(style="WorkPrimary.TButton")
             self.history.window_create("end", window=self._intro_button, padx=8, pady=3)
+        # The viewport starts at the title; begin keyboard reading there too,
+        # not at Tk's trailing newline after the embedded preference action.
+        self.history.mark_set("insert", "1.0")
         self.history.configure(state="disabled")
         self.history.yview_moveto(0)
 

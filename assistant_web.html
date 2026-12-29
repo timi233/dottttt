@@ -277,6 +277,7 @@ let relationPlan=null,relationOffer=null;
 let chatFileDropIntent=null,activeRelationFollowup=null,activeRelationClipboardWrite=null;
 const CHAT_FILES_MAX=8, CHAT_RECOVERY_LIMIT=8, CHAT_FILE_BYTES=256*1024;
 let filePickerThread=null, fileWork=null, renderedFiles="", separateEditor=null;
+let rejectedChatSelection=null; // metadata feedback only; never a staged draft
 const chatFileDraft=()=>chatFileDrafts.get(active);
 const validChatFileName=name=>typeof name==='string'&&Array.from(name).length<=255&&
  !/[\u0000-\u001f\u007f/:\\]/u.test(name)&&/\.(txt|md|csv|tsv|json|log|xlsx|docx)$/i.test(name);
@@ -1303,7 +1304,7 @@ function moveChatComposer(thread,bindNew=false,keepPreedit=false){
  if(state.firstCreateUnsubmitted){$('firstCreateRecoveryDetails').open=false;paintFirstCreateRecovery()}
  cancelTurnReceipt();clearSeparateText(true);
  resumeDraft=null;resumePicker=null;$('chatResumePicker').value='';
- filePickerThread=null;$('chatFilePicker').value='';
+ rejectedChatSelection=null;filePickerThread=null;$('chatFilePicker').value='';
  const prompt=$('prompt'),previous=chatFileDraft(),text=prompt.value;
  if(previous&&!previous.attempt)previous.text=text;
  else if(!previous&&active){
@@ -1607,7 +1608,9 @@ function renderChatFiles(){
  $('send').textContent=files.length?'发送附件任务':'发送';
  if(files.length)$('send').disabled=!allow||Boolean(relationPlan);
  if(files.length)$('chatOnly').disabled=true;
- $('chatFileStatus').textContent=draft?.note||(!existing?'先新建或选择会话，再添加文件。':chatFileHelp(files));
+ const rejected=rejectedChatSelection;
+ const selectionNote=existing&&rejected?.thread===active&&reviewScopeCurrent(rejected.epoch,rejected.generation)?rejected.note:'';
+ $('chatFileStatus').textContent=draft?.note||selectionNote||(!existing?'先新建或选择会话，再添加文件。':chatFileHelp(files));
  if(files.length)$('sendStatus').textContent=sending?'正在提交附件任务…':relationPlan?'请先采用或取消核对计划。':'附件需要点击按钮确认发送。';
  const key=JSON.stringify([active,locked,sending,threadBusy,files.map(f=>[f.name,f.size,f.lastModified])]);
  if(key===renderedFiles)return;renderedFiles=key;
@@ -1660,12 +1663,31 @@ function stageChatFiles(added,thread){
  if(!before&&chatFileDrafts.size>=CHAT_FILES_MAX){say('本页已有 8 个会话的待发附件，请先完成或移除其中一批。');return}
  const draft=before||{thread,files:[],text:$('prompt').value,note:'',attempt:null};
  let note='';
- if(added.some(f=>!validChatFileName(f.name)||f.size>CHAT_FILE_BYTES))
-  note='本次未添加：请选择普通正文 .docx、.xlsx 或 UTF-8 文本，每份不超过 256 KiB。';
- else if(added.length+draft.files.length>CHAT_FILES_MAX)note='本次未添加：每个附件任务最多 8 份。';
- else {draft.files.push(...added);draft.readFailure=null;proposalHint();say('')}
+ rejectedChatSelection=null;
+ if(added.length+draft.files.length>CHAT_FILES_MAX)note='本次未添加：每个附件任务最多 8 份。';
+ else{
+  const issues=[];let suggestFormats=false;
+  for(const [i,f] of added.entries()){
+   const badName=!validChatFileName(f.name),tooLarge=f.size>CHAT_FILE_BYTES;
+   if(!badName&&!tooLarge)continue;
+   if(badName)suggestFormats=true;
+   // Do not echo path-like or direction/control-bearing metadata. The slot
+   // remains useful even when the basename itself cannot safely be shown.
+   const display=f.name.length<=255&&!/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069/:\\]/u.test(f.name)?'「'+f.name+'」':'';
+   const reasons=[badName?'名称或格式不支持':'',tooLarge?'超过 256 KiB':''].filter(Boolean);
+   issues.push('第 '+(i+1)+' 份'+display+'：'+reasons.join('，'));
+  }
+  if(issues.length)note=issues.join('；')+'。本次选择的 '+added.length+' 份均未添加。'
+   +(draft.files.length?'之前的 '+draft.files.length+' 份仍在。':'')
+   +(suggestFormats?'可选普通正文 .docx、.xlsx 或 UTF-8 文本。':'')+'请重新选择要添加的文件。';
+  else {draft.files.push(...added);draft.readFailure=null;proposalHint();say('')}
+ }
  if(draft.files.length){draft.note=note;chatFileDrafts.set(thread,draft)}
- else if(note)say(note);
+ else if(note){
+  rejectedChatSelection={thread,epoch:state.memory_create_epoch,generation:reviewGeneration,note};
+  // Keep the global notice generic: filenames belong beside this picker.
+  say('本次未添加：每个附件任务最多 8 份，每份不超过 256 KiB。请查看添加附件处的说明。');
+ }
  renderChatFiles();
 }
 function chatFileDropScope(){
@@ -3103,12 +3125,18 @@ function followupPlanClock(stamp){
  const local=localPlanClock(stamp);
  return local===null?'原计划时间无法核对':'原计划时间（本机）：'+local+'\nUTC：'+stamp.replace('T',' ');
 }
+// One ephemeral navigation aid, tied to the exact task/plan the user just visited.
+let followupReturn=null;
+function clearFollowupReturn(){
+ if(followupReturn)followupReturn.control.remove();
+ followupReturn=null;
+}
 function paintFollowupPlanStatuses(){
  paintFollowupCount();
  // Update only these status labels on a failed read or during an existing
  // operation. Leave the follow-up card, focus and active composer alone.
  const labels=$('followups').querySelectorAll('[data-followup-plan-status]');
- if(!labels.length)return;
+ if(!labels.length){clearFollowupReturn();return}
  const index=indexFollowupPlans(state);
  for(const label of labels){
   const id=label.closest('li')?.dataset.followupId;
@@ -3117,6 +3145,7 @@ function paintFollowupPlanStatuses(){
   const link=label.parentElement.querySelector('[data-linked-reminder]');
   if(link)link.hidden=!pair?.reminder||pair.reminder.id!==link.dataset.linkedReminder;
  }
+ if(followupReturn&&!followupReturn.current(index))clearFollowupReturn();
 }
 function putFollowupPair(snapshot,pair){
  const f=pair.followup,r=pair.reminder;
@@ -4470,14 +4499,28 @@ function drawFollowups(){
     if(isTaskId(r.reminder_id)){
      const link=tag('a','查看关联提醒');link.href='#reminder-record-'+r.reminder_id;
      link.dataset.linkedReminder=r.reminder_id;link.hidden=true;
-     link.addEventListener('click',event=>{
-      event.preventDefault();
-      if(link.hidden||!link.isConnected||!followupScopeCurrent(epoch,generation))return;
-      const plan=verifiedFollowupPair(r.id,indexFollowupPlans(state))?.reminder;
-      if(!plan||plan.id!==r.reminder_id)return;
+     const linkedTarget=index=>{
+      if(link.hidden||!link.isConnected||!followupScopeCurrent(epoch,generation))return null;
+      const plan=verifiedFollowupPair(r.id,index)?.reminder;
+      if(!plan||plan.id!==r.reminder_id)return null;
       const cards=$('reminders').querySelectorAll('[data-reminder-id="'+plan.id+'"]'),
        target=cards.length===1?cards[0]:null,shown=target&&reminderCardIdentity.get(target);
-      if(!sameReminderCreate(plan,shown)||plan.state!==shown.state||plan.cancelled_at!==shown.cancelled_at)return;
+      return sameReminderCreate(plan,shown)&&plan.state===shown.state&&plan.cancelled_at===shown.cancelled_at?target:null;
+     };
+     link.addEventListener('click',event=>{
+      event.preventDefault();
+      const target=linkedTarget(indexFollowupPlans(state));
+      if(!target)return;
+      clearFollowupReturn();
+      const back=btn('返回原跟进事项',()=>{
+       if(!back.isConnected||followupReturn?.control!==back||linkedTarget(indexFollowupPlans(state))!==target)return;
+       $('followupPanel').open=true;
+       clearFollowupReturn();
+       link.focus({preventScroll:true});link.scrollIntoView({block:'center',inline:'nearest'});
+      },'quiet');
+      back.dataset.followupReturn='';back.setAttribute('aria-controls','followups');
+      target.insertBefore(back,target.querySelector('.line'));
+      followupReturn={control:back,current:index=>back.isConnected&&linkedTarget(index)===target};
       $('reminderPanel').open=true;
       target.focus({preventScroll:true});target.scrollIntoView({block:'nearest',inline:'nearest'});
      });

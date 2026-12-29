@@ -410,6 +410,7 @@ const MARKUP = `
           <summary data-el="previousTitle">对照上一条回复</summary>
           <p class="mc-previous-note">仅供对照，这条回复不会随新消息发送。</p>
           <p data-el="previousReply" tabindex="0" role="region"></p>
+          <button type="button" class="mc-button mc-secondary" data-el="returnToDraft">收起对照，返回草稿</button>
         </details>
       </form>
     </div>
@@ -542,6 +543,11 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     if (!elements.replyJump.hidden && !elements.again.hidden && !elements.again.disabled)
       elements.again.focus();
   });
+  elements.returnToDraft.addEventListener('click', () => {
+    if (!elements.previous.open || elements.previous.hidden || elements.draft.disabled || elements.draft.readOnly) return;
+    elements.previous.open = false;
+    elements.draft.focus();
+  });
   host.addEventListener('resize', fitReplyJump);
   const observer = host.ResizeObserver ? new host.ResizeObserver(() => {fitQuestion(); fitReplyJump();}) : null;
   observer?.observe(elements.reply);
@@ -591,6 +597,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
       elements.previousReply.textContent = view.previousReply;
     }
     elements.previous.hidden = !view.previousReply;
+    elements.returnToDraft.hidden = !writable;
     elements.send.disabled = composing || !view.canSend;
     elements.form.setAttribute('aria-busy', String(view.phase === 'sending' || view.phase === 'checking'));
     elements.questionBlock.hidden = !view.question;

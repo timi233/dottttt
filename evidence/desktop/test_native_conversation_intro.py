@@ -150,6 +150,77 @@ class ConversationIntro(unittest.TestCase):
         with TemporaryDirectory() as d, patch.object(unix_launcher, "_tk", make):
             native.OrdinaryMemoryNative().run_app(Path(d)/"owned.sqlite", visit, discard_verified_text=True)
 
+    def test_keyboard_reads_fresh_welcome_from_visible_title(self):
+        """A newly painted welcome starts keyboard reading where its viewport starts."""
+        import unix_launcher
+        from tkinter import ttk
+        factory = unix_launcher._tk
+        for geometry, scaling in (("700x500", 2.0), ("1100x760", 1.333)):
+            with self.subTest(geometry=geometry):
+                def make():
+                    tk, root = factory()
+                    root.tk.call("tk", "scaling", scaling)
+                    ttk.Style(root).theme_use("clam")
+                    return tk, root
+
+                resized = False
+                def visit(app):
+                    nonlocal resized
+                    if app.active or not app.snapshot:
+                        return False
+                    root, history = app.root, app.history
+                    if not resized:
+                        root.geometry(geometry)
+                        resized = True
+                        return False
+                    root.update_idletasks()
+                    self.assertIsNotNone(app._intro_button)
+                    self.assertIsNotNone(history.bbox("1.0"))
+                    title = history.get("1.0", "1.end")
+                    self.assertGreater(len(title), 1)
+                    self.assertIs(root.winfo_containing(
+                        app.compose.winfo_rootx() + app.compose.winfo_width() // 2,
+                        app.compose.winfo_rooty() + app.compose.winfo_height() - 3), app.compose)
+                    app.compose.insert("1.0", "未发送的草稿")
+                    previous = history.tk_focusPrev()
+                    previous.focus_force()
+                    root.update()
+                    def key(sequence):
+                        root.focus_get().event_generate(sequence)
+                        root.update()
+                    with patch.object(app.api, "request", wraps=app.api.request) as requests:
+                        key("<Tab>")
+                        self.assertIs(root.focus_get(), history)
+                        # No preliminary Ctrl+Home: the first selection should
+                        # be the visible title, not the trailing embedded action.
+                        key("<Shift-Right>")
+                        self.assertEqual(tuple(map(str, history.tag_ranges("sel"))), ("1.0", "1.1"))
+                        self.assertEqual(history.get(*history.tag_ranges("sel")), title[:1])
+                        self.assertEqual(history.yview()[0], 0)
+                        # A same-state redraw should preserve that reading position.
+                        app._refresh_empty_intro()
+                        key("<Shift-Right>")
+                        self.assertEqual(history.get(*history.tag_ranges("sel")), title[:2])
+                        # Ordinary forward traversal still exposes the explicit
+                        # preference action and then reaches the original draft.
+                        key("<Tab>")
+                        self.assertIs(root.focus_get(), app._intro_button)
+                        for _ in range(20):
+                            if root.focus_get() is app.compose:
+                                break
+                            key("<Tab>")
+                        self.assertIs(root.focus_get(), app.compose)
+                        self.assertEqual(app.compose.get("1.0", "end-1c"), "未发送的草稿")
+                        writes = [c for c in requests.call_args_list if
+                                  (len(c.args) > 1 and c.args[1] is not None) or c.kwargs.get("data") is not None]
+                        self.assertEqual(writes, [])
+                    self.assertEqual(app.api.request(BASE)["threads"], [])
+                    return True
+
+                with TemporaryDirectory() as d, patch.object(unix_launcher, "_tk", make):
+                    native.OrdinaryMemoryNative().run_app(Path(d) / "blank.sqlite", visit,
+                                                          discard_verified_text=True)
+
     def test_attachment_only_then_plain_thread_never_paints_the_other_thread(self):
         step, first = 0, None
         with TemporaryDirectory() as d:
