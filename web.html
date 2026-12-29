@@ -56,6 +56,11 @@
  #detailHeading{scroll-margin-top:.5rem}
  #prompt,#count{font-size:16px}
 }
+.matched-files{margin:0 0 8px;padding:0 8px;overflow-wrap:anywhere}
+.matched-files summary{cursor:pointer;padding:5px 2px;color:#215e48;font-size:.87rem}
+.matched-files summary:focus-visible{outline:3px solid #559cdb;outline-offset:2px}
+.matched-files ul{margin:0;padding:0 0 5px 1.3rem;font-size:.87rem}
+@media(max-width:700px){.matched-files summary{min-height:44px;align-content:center}}
 .task-find input{flex:1 1 10rem;min-width:0;max-width:100%;padding:7px;border:1px solid #98b1a5;border-radius:7px;color:inherit}#taskFindStatus:empty{display:none}
 </style></head>
 <body><header><div><h1>小蛙 · 本地任务工作台</h1><span class="badge" id="modeBadge">仅限本机</span><a href="/assistant" id="mobileAssistantLink">返回对话</a></div></header>
@@ -784,6 +789,22 @@ function drawXlsxCitations(task,withheld){
   el('hashes').open=true;sourceOpeners[0](null,btn,{sheet:proof.sheet,cell:picker.value});
  };
 }
+// A filename match can belong to several received files in one row. Show the
+// rest on request without opening the task or fetching any original.
+function drawMatchedFiles(row,names){
+ let panel=row.querySelector('.matched-files');
+ if(names.length<2){panel?.remove();return;}
+ if(!panel){
+  panel=document.createElement('details');panel.className='matched-files';
+  panel.append(document.createElement('summary'),document.createElement('ul'));row.append(panel);
+ }
+ const [summary,list]=panel.children;
+ const title='查看 '+names.length+' 个匹配文件名';
+ if(summary.textContent!==title)summary.textContent=title;
+ if(list.childElementCount===names.length&&names.every((n,i)=>list.children[i].textContent===n))return;
+ panel.open=false;list.replaceChildren();
+ for(const name of names)line(list,name);
+}
 function drawTaskList(){
  const list=el('list'),focused=list.contains(document.activeElement)?document.activeElement:null;
  const existing=new Map(Array.from(list.children,row=>[row.dataset.taskId,row]));
@@ -800,7 +821,7 @@ function drawTaskList(){
  });
  let cursor=list.firstElementChild,matches=0;
  for(const {t,state,title,key,suffix} of rows){
-  let fileCue='';
+  let fileCue='',matchedNames=[];
   if(words.length){
    const detail=(t.instruction+' '+state+' #'+t.batch_id+' #'+suffix).normalize('NFKC').toLowerCase();
    const other=words.filter(w=>!detail.includes(w));
@@ -810,8 +831,8 @@ function drawTaskList(){
     const filenames=(t.files||[]).map(f=>f?.filename).filter(n=>typeof n==='string')
      .map(name=>({name,folded:name.normalize('NFKC').toLowerCase()}));
     if(!other.every(w=>filenames.some(f=>f.folded.includes(w))))continue;
-    const matched=filenames.filter(f=>other.some(w=>f.folded.includes(w)));
-    fileCue=' · 文件：'+matched[0].name+(matched.length>1?' 等 '+matched.length+' 份':'');
+    matchedNames=filenames.filter(f=>other.some(w=>f.folded.includes(w))).map(f=>f.name);
+    fileCue=' · 文件：'+matchedNames[0]+(matchedNames.length>1?' 等 '+matchedNames.length+' 份':'');
    }
   }
   matches++;
@@ -839,6 +860,7 @@ function drawTaskList(){
   const button=row.firstElementChild;
   button.setAttribute('aria-current',String(selected===id));button.disabled=busy;
   if(button.textContent!==label)button.textContent=label;
+  drawMatchedFiles(row,matchedNames);
   if(row!==cursor)list.insertBefore(row,cursor);
   cursor=row.nextElementSibling;
  }

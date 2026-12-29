@@ -30,6 +30,10 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
  .chat button,.rail button,.desk button{min-height:44px;min-width:44px}
  .desk details summary{min-height:44px}
  #prompt,#chatSeparateText,#title,#desk input,#desk textarea,.relation-plan input,.inline-relation-followup input{font-size:16px}
+ /* An empty-history hint is not a transcript. Reserve reading space only
+    once there are actual rows, without scrolling or stealing focus. */
+ .messages:has(> [data-empty-history]:only-child){min-height:0;padding:.35rem .8rem}
+ .messages>[data-empty-history]:only-child{padding:.2rem .45rem;line-height:1.4}
  .chat,.rail,.desk{scroll-margin-top:.6rem}
 }
 .phone-handoff{margin:.55rem 0 0;padding:.35rem 0 0;border-top:0;font-size:.85rem;line-height:1.55}

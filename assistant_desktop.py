@@ -2187,6 +2187,11 @@ class AssistantWindow:
         self._live_history = None
         self._latest_pack = {"side": "right", "before": chat_title_label}
         def show_latest():
+            # Match the explicit visual jump with a keyboard destination.
+            # Each ordinary row ends with two display newlines, before Tk's
+            # mandatory final newline. Select from the message, not padding.
+            self.history.mark_set("insert", "end-3c")
+            self.history.tag_remove("sel", "1.0", "end")
             self.history.see("end")
             self.history.focus_set()
         self._latest_button = ttk.Button(chat_heading, text="查看新消息", width=0, command=show_latest)
@@ -2668,6 +2673,15 @@ class AssistantWindow:
         box.pack(fill="x")
         detail = ScrolledText(frame, wrap="word", height=4, width=40, state="disabled", padx=8, pady=8)
         detail.pack(fill="both", expand=True, pady=(8, 0))
+        if key == "reminders":
+            # Navigate from the chosen plan to its read-only text, not the
+            # scrollbar. Tab must also leave a Text widget without editing it.
+            detail.configure(takefocus=True, exportselection=False)
+            detail.vbar.configure(takefocus=False)
+            detail.bind("<Tab>", self.traverse_composer)
+            detail.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
+            if self.root.tk.call("tk", "windowingsystem") == "x11":
+                detail.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
         self.panels[key] = (frame, title, box, detail)
         box.bind("<<ListboxSelect>>", lambda _event: self.panel_detail(key))
         if key == "alerts":
@@ -3871,7 +3885,7 @@ class AssistantWindow:
         self._refresh_word_save_controls()
         try:
             destination = filedialog.asksaveasfilename(
-                title=f"保存{title}", parent=self.root, initialfile=title + ".docx",
+                title=f"保存{title} · {self.attachment_choice.get()}", parent=self.root, initialfile=title + ".docx",
                 defaultextension=".docx", filetypes=(("Word 文档", "*.docx"),), confirmoverwrite=False)
         finally:
             self.attachment_word_dialog = False
@@ -3884,7 +3898,11 @@ class AssistantWindow:
                 return  # A late GET must not write for a dismissed/switched card.
             def done(cleanup_warning):
                 if self._current_word_card(context):
-                    message = f"已保存{title}，没有自动打开。"
+                    # Only the validated, user-picked basename belongs on the current card;
+                    # the local destination path never enters chat history or service requests.
+                    filename = Path(destination).name
+                    message = (f"已保存 Word：「{filename}」（{title}），没有自动打开。"
+                               if filename.isprintable() else f"已保存{title}，没有自动打开。")
                     if cleanup_warning:
                         message += "另有隐藏暂存文件未能清理。"
                     self.status.set(message)
@@ -4329,6 +4347,8 @@ class AssistantWindow:
             dialog.close()
 
     def reset_attachment_card(self):
+        if self.attachment_word_context is not None and self.status.get().startswith("已保存 Word："):
+            self.status.set("已收起上一份 Word 的保存提示。")
         self._dismiss_relation_followup()
         self._retire_private_attachment_dialog()
         self.attachment_card_revision += 1
@@ -5365,6 +5385,11 @@ class AssistantWindow:
             detail.configure(state="normal")
             detail.delete("1.0", "end")
             detail.insert("end", value)
+            if key == "reminders":
+                # A new plan opens at its date, for pointer and keyboard alike.
+                # Unchanged refreshes leave the reading selection intact.
+                detail.mark_set("insert", "1.0")
+                detail.yview_moveto(0)
             detail.configure(state="disabled")
         if key == "actions":
             rendered = self._action_preview_key(row)

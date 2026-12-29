@@ -165,6 +165,73 @@ class NativePairedWord(TestCase):
         detail = f"; {describe()}" if describe is not None else ""
         self.fail("native attachment Word controls did not settle" + detail)
 
+    def test_save_dialog_identifies_selected_batch_and_confirms_chosen_basename(self):
+        import tkinter as tk
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("native Tk display required")
+        def dispose():
+            for token in root.tk.splitlist(root.tk.call("after", "info")):
+                root.after_cancel(token)
+            root.destroy()
+            gc.collect()
+        self.addCleanup(dispose)
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        with running_httpd(directory / "fixture.sqlite") as httpd, \
+                patch("server.ask_model", side_effect=AssertionError("no model")):
+            api = AssistantAPI(httpd.server_port)
+            thread = api.request(BASE + "/threads", {"title": "交接"})["id"]
+            tasks = {}
+            for batch in ("东区", "西区"):
+                items = []
+                for pos in (1, 2):
+                    body = f"负责人：{batch}{pos}".encode()
+                    items.append(ChatAttachment(str(pos), f"{batch}{pos}.txt", body, sha256(body).hexdigest()))
+                task, _ = submit_chat_attachments(api, ChatAttachmentBatch(
+                    thread, WORD_PAIR_EXAMPLE, uuid4().hex, tuple(items)), [])
+                self.wait_for(root, lambda: api.task(task)["state"] == "complete")
+                tasks[task] = batch
+            app = AssistantWindow(root, api)
+            self.wait_for(root, lambda: app.chat_id == thread and len(app.attachment_history_rows) == 2)
+            app.compose.insert("1.0", "未发的草稿")
+            app.attachment_history_button.invoke()
+            with patch.object(api, "get_chat_word", wraps=api.get_chat_word) as get:
+                for index, (task, _) in enumerate(app.attachment_history_rows):
+                    app.attachment_choice.current(index)
+                    app.attachment_choice.event_generate("<<ComboboxSelected>>")
+                    root.update()
+                    app.attachment_read.invoke()
+                    self.wait_for(root, lambda: app.attachment_word_actions.winfo_viewable())
+                    choice = app.attachment_choice.get()
+                    slot = index + 1
+                    title = WORD_PAIR_TITLES[slot - 1]
+                    basename = f"{tasks[task]}-业务交接-{slot}.docx"
+                    path = directory / basename
+                    self.assertEqual(get.call_count, index)
+                    button = app.attachment_word_buttons[slot - 1]
+                    with patch("tkinter.filedialog.asksaveasfilename", return_value=str(path)) as choose:
+                        button.invoke()
+                    self.wait_for(root, lambda: path.exists() and button.instate(["!disabled"]))
+                    self.assertIn(title, choose.call_args.kwargs["title"])
+                    self.assertIn(choice, choose.call_args.kwargs["title"])
+                    self.assertEqual(choose.call_args.kwargs["initialfile"], title + ".docx")
+                    self.assertIn(basename, app.status.get())
+                    self.assertNotIn(str(directory), app.status.get())
+                    self.assertEqual(read_docx(path.read_bytes())[0], title)
+                    self.assertEqual(get.call_args.args, (thread, task, slot))
+                    self.assertEqual(get.call_count, index + 1)
+                    self.assertEqual(app.compose.get("1.0", "end-1c"), "未发的草稿")
+                    # Neither switching cards nor dismissing the last one should
+                    # leave an adopted local filename in the global status.
+                    if index == 0:
+                        app.attachment_choice.current(1)
+                        app.attachment_choice.event_generate("<<ComboboxSelected>>")
+                    else:
+                        app.attachment_history_button.invoke()
+                    root.update()
+                    self.assertNotIn(basename, app.status.get())
+
     @skipUnless(sys.platform == "win32", "Win32 fresh-root placement only")
     def test_fresh_windows_root_initial_placement_and_focus_target(self):
         # No prior mapped empty root, forced activation, sizing, sleeps or polling.

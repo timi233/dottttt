@@ -8,6 +8,7 @@ case "${1:-relay-draft}" in
   enrolled-readiness) module=evidence.mobile.test_enrolled_readiness_presenter_webkit ;;
   enrolled-native-browser) module=evidence.mobile.test_enrolled_native_browser_webkit ;;
   enrolled-invite-detach) module=evidence.mobile.test_enrolled_invite_detach ;;
+  phone-long-reply-jump) module=evidence.mobile.test_phone_long_reply_jump_webkit ;;
   phone-reference-reading) module=evidence.mobile.test_phone_reference_reading_webkit ;;
   phone-preferred-text-size) module=evidence.mobile.test_phone_preferred_text_size_webkit ;;
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
@@ -32,6 +33,7 @@ case "${1:-relay-draft}" in
   inline-evidence-refresh) module=evidence.browser.check_inline_evidence_refresh_webkit ;;
   reconciled-turn-wire) module=evidence.browser.check_reconciled_turn_wire_webkit ;;
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;
+  first-run-composer) module=evidence.browser.check_first_run_composer_webkit ;;
   thread-visible-identity) module=evidence.browser.check_thread_visible_identity_webkit ;;
   live-conversation) module=evidence.browser.check_live_conversation_webkit ;;
   history-selection-epoch) module=evidence.browser.check_history_selection_epoch_webkit ;;
@@ -45,6 +47,7 @@ case "${1:-relay-draft}" in
   mobile-task-record) module=evidence.browser.check_workbench_mobile_record_webkit ;;
   workbench-task-finder) module=evidence.browser.check_workbench_task_finder_webkit ;;
   workbench-filename-finder) module=evidence.browser.check_workbench_filename_finder_webkit ;;
+  workbench-matched-names) module=evidence.browser.check_workbench_matched_names_webkit ;;
   workbench-current-record) module=evidence.browser.check_workbench_current_record_webkit ;;
   workbench-source-slot-labels) module=evidence.browser.check_workbench_source_slot_labels_webkit ;;
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;

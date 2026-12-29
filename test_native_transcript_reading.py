@@ -159,6 +159,44 @@ class NativeTranscriptReading(unittest.TestCase):
         self.root.update()
         self.assertFalse(button.winfo_ismapped())
 
+    def test_jump_to_newest_message_moves_keyboard_reading_point_as_well_as_scroll(self):
+        # Re-enter an ordinary same-title thread, then use the actual keyboard
+        # reader. Mouse wheel / tag manipulation alone never moves Tk's insert.
+        self.root.geometry("700x500")
+        self.app.activate(self.b)
+        self.settle(lambda: not self.app.active)
+        self.app.activate(self.a)
+        self.settle(lambda: not self.app.active)
+        self.app.compose.insert("1.0", "切回后的未发草稿")
+        reader = self.h
+        reader.focus_force()
+        self.root.update()
+        reader.event_generate("<Control-Home>")
+        for _ in range(5):
+            reader.event_generate("<Down>")
+        self.root.update()
+        old_point = reader.index("insert")
+        self.assertLess(reader.yview()[1], .6)
+        self.api.chat(self.a, "合成的新末行：乙")
+        self.refresh()
+        self.assertEqual(reader.index("insert"), old_point)
+        button = self.app._latest_button
+        self.assertTrue(button.winfo_viewable())
+        with patch.object(self.api, "request", side_effect=AssertionError("local navigation only")) as request:
+            button.invoke()
+            self.root.update()
+            self.assertIs(self.root.focus_get(), reader)
+            self.assertEqual(reader.yview()[1], 1)
+            reader.event_generate("<Shift-Left>")
+            self.root.update()
+            selected = reader.tag_ranges("sel")
+            self.assertTrue(selected)
+            self.assertEqual(reader.get(*selected), reader.get("end-4c", "end-3c"))
+            self.assertNotEqual(reader.get(*selected), "\n")
+            self.assertGreater(reader.yview()[0], .7, "first keyboard selection jumped back to the previous message")
+            request.assert_not_called()
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), "切回后的未发草稿")
+
     def test_same_title_other_thread_clears_selection_and_opens_its_own_tail(self):
         self.mark_reading()
         self.app.activate(self.b)

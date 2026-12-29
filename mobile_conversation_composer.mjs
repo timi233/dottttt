@@ -376,7 +376,13 @@ const MARKUP = `
         </div>
         <div class="mc-message mc-assistant" data-el="replyBlock" hidden>
           <span class="mc-avatar" aria-hidden="true">蛙</span>
-          <div><h2 data-el="replyTitle" tabindex="-1">小蛙的回复</h2><p data-el="reply"></p></div>
+          <div>
+            <div class="mc-question-heading">
+              <h2 data-el="replyTitle" tabindex="-1">小蛙的回复</h2>
+              <button type="button" data-el="replyJump" class="mc-question-toggle" hidden>跳至「继续提问」</button>
+            </div>
+            <p data-el="reply"></p>
+          </div>
         </div>
         <div class="mc-resume" data-el="recoveryBlock" hidden>
           <h2>找回上一条回复</h2>
@@ -526,7 +532,19 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
   elements.questionToggle.addEventListener('click', () => {
     expandQuestion(elements.questionToggle.getAttribute('aria-expanded') !== 'true');
   });
-  const observer = host.ResizeObserver ? new host.ResizeObserver(fitQuestion) : null;
+  // Long replies stay fully readable in normal document flow. This shortcut
+  // only moves focus to the existing continuation; it does not activate it.
+  function fitReplyJump() {
+    elements.replyJump.hidden = elements.replyBlock.hidden || elements.again.hidden ||
+      host.innerWidth >= 720 || elements.reply.offsetHeight <= host.innerHeight * 2;
+  }
+  elements.replyJump.addEventListener('click', () => {
+    if (!elements.replyJump.hidden && !elements.again.hidden && !elements.again.disabled)
+      elements.again.focus();
+  });
+  host.addEventListener('resize', fitReplyJump);
+  const observer = host.ResizeObserver ? new host.ResizeObserver(() => {fitQuestion(); fitReplyJump();}) : null;
+  observer?.observe(elements.reply);
   observer?.observe(elements.question);
   function paint(view) {
     if (view.phase === 'locked' || view.phase === 'revoked') clearKeyboardFocus();
@@ -602,6 +620,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
       ? '写一条新消息' : '继续提问';
     if (elements.again.textContent !== againText) elements.again.textContent = againText;
     elements.actions.hidden = elements.check.hidden && elements.retry.hidden && elements.revise.hidden && elements.again.hidden;
+    fitReplyJump();
     // Presentation only, after the state machine accepted and displayed the reply.
     // No text, scope, proof, or resend action leaves the composer.
     if (firstDisplay) onReplyShown?.();
@@ -693,6 +712,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     destroy() {
       host.removeEventListener('pagehide', leave);
       doc.removeEventListener('visibilitychange', hideReference);
+      host.removeEventListener('resize', fitReplyJump);
       observer?.disconnect();
       machine.destroy();
       content.remove();

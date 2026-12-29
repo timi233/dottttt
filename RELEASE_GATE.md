@@ -4,11 +4,13 @@
 
 ## 当前候选：能否交付
 
-**不能正式交付。** 以下是 R143 [`2e29e1a`](https://github.com/timi233/dottttt/commit/2e29e1a7fd636820195902343a665a0e316bdcd7) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
+**不能正式交付。** 以下是 R144 [`a5831004`](https://github.com/timi233/dottttt/commit/a583100499c39f1a367a14e1bc4418f9abc34826) 的最终托管结果。普通源码、开发安装包与独立真机验收是不同门槛，不能相互代替。
 
-- **Windows：普通源码与开发安装通过；旧首写候选仍拒绝。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52562553157/job/162633305035) 2908 项、1828 通过、1080 条件跳过、0 失败；旧首写候选后续因 `assistant_store.py` 基线不同拒绝执行，整个作业仍失败。[安装作业](https://github.com/timi233/dottttt/actions/runs/52562553157/job/162633304439) 全部通过，Edge 键盘 32/32、合成手机 34/34、另一宿主与手机组 13/13、Edge Word 3/3。托管 Windows 服务器不是 Windows 11 标准用户证据。
-- **Ubuntu、Arch：普通源码及开发包通过。** [Ubuntu](https://github.com/timi233/dottttt/actions/runs/52562553233/job/162633304669) 2746 项、2401 通过、345 条件跳过、0 失败；[Arch](https://github.com/timi233/dottttt/actions/runs/52562553233/job/162633304258) 2746 项、2339 通过、407 条件跳过、0 失败；后续专项通过。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52562553186/job/162633303796) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52562553186/job/162633304555) 各 188/188。
-- **macOS：R143 源码取消，普通冻结包已安装但实际选择未通过。** [源码](https://github.com/timi233/dottttt/actions/runs/52562553233/job/162633304793) 取消；R142 普通源码零失败。[冻结包](https://github.com/timi233/dottttt/actions/runs/52562553508/job/162633305493) 普通安装及已持句柄读写 4/4 通过，实际 Aqua 目录选择仍为 `rc=22, posted=0`，签名、公证、正式分发未验收。
+- **Windows：普通源码与开发安装通过；旧首写候选仍拒绝。** [源码作业](https://github.com/timi233/dottttt/actions/runs/52573537545/job/162671599508) 2908 项、1828 通过、1080 条件跳过、0 失败；旧首写候选因 `assistant_store.py` 基线不同拒绝执行，整个作业仍失败。[安装作业](https://github.com/timi233/dottttt/actions/runs/52573537545/job/162671601255) 通过。托管 Windows 服务器不是 Windows 11 标准用户证据。
+- **Ubuntu、Arch：常规源码及开发包通过，Ubuntu 后续专项取消。** [Ubuntu](https://github.com/timi233/dottttt/actions/runs/52573538215/job/162671599765) 2746 项、2401 通过、345 条件跳过、0 失败，后续专项未执行完；[Arch](https://github.com/timi233/dottttt/actions/runs/52573538215/job/162671600213) 2746 项、2339 通过、407 条件跳过、0 失败，作业通过。[Ubuntu amd64 包](https://github.com/timi233/dottttt/actions/runs/52573537699/job/162671599736) 与 [Arch x86_64 包](https://github.com/timi233/dottttt/actions/runs/52573537699/job/162671600279) 各 188/188。
+- **macOS：R144 源码、冻结包均取消。** [源码](https://github.com/timi233/dottttt/actions/runs/52573538215/job/162671600101) 与 [冻结包](https://github.com/timi233/dottttt/actions/runs/52573537473/job/162671599414) 无完成证据。R143 普通冻结包安装及已持句柄读写 4/4 通过，但实际 Aqua 目录选择仍为 `rc=22, posted=0`。签名、公证、正式分发未验收。
+
+R145：六路独立界面修复。在 320×568 的空白 Web 对话页，输入框从首屏仅露约 4 像素变为完整显示（390×664 也完整），已有会话历史仍保留阅读空间；Web 工作台可以用键盘按需展开当前记录的所有匹配文件名，区分同前缀的长名称，不读取原件、不切任务。手机大小的 WebKit 页面在 200% 字号下可从长回复首屏跳到原「继续提问」按钮，不会触发下一轮。原生 Tk 的「查看新消息」将键盘阅读点与视口同步；提醒正文可用 Tab 从选中提醒进入并从可见首行阅读，普通刷新保留位置；Word 另存标题显示本批，成功后提示用户所选文件名（不显示目录），不更改既有导出建议名、服务协议或存储。独立合并验证：实际 Linux Tk 15 项、14 通过、1 个 Windows 条件跳过、0 失败；三项新增实际 WebKit 各 1/1（手机长回复、匹配文件名、空白首屏），合计 17 通过、1 跳过、0 失败。另有原生 Tk 真实另存窗口双批保存和相邻独立回归通过。不是物理手机、Win11 普通用户、Mac Aqua 目录或真实模型验收，正式交付仍未通过。
 
 R144：Web 工作台用当前已经载入的附件文件名查找同题历史任务，320 与 1160 像素两种视口的实际 WebKit 新测试通过 1/1（14 条记录）；显示匹配文件名，仍须用户明确选择才切任务，不读取原件、不改草稿。另核对两批独立 Word 成果的实际浏览器下载建议名，4/4 下载成功且属正确批次，但两批分别都建议 document-1.docx 和 document-2.docx，脱离页面无法识别用途或批次。未观察覆盖，不更改既有导出合同、验证响应头或文件内容；命名改进暂未接入。
 
