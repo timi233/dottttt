@@ -663,7 +663,9 @@ function drawSources(task,withheld){
  hashes.open=withheld&&files.length>0;
  const hasWorkbook=files.some(file=>isWorkbook(file.filename));
  el('textSourceHelp').hidden=hasWorkbook;el('sheetSourceHelp').hidden=!hasWorkbook;
- const numbered=new Set(files.map(file=>file.filename)).size!==files.length;
+ // Normal-flow labels collapse HTML whitespace. Number visually colliding
+ // originals, but always open the exact unmodified slot/name/digest.
+ const numbered=new Set(files.map(file=>file.filename.replace(/[\t\n\f\r ]+/g,' ').trim())).size!==files.length;
  const neutralOriginalCount=withheld?files.length:0;
  files.forEach((file,index)=>{
   const li=document.createElement('li'),label=document.createElement('span'),btn=document.createElement('button');

@@ -4299,7 +4299,31 @@ function makeMemoryCard(r,epoch,pendingCreate){
   actions.append(tag('small','尚未核实本机服务，暂不能编辑或删除。'));return li;
  }
  const current=()=>li.isConnected&&$('memory').contains(li)&&state.memory_create_epoch===epoch&&memoryPointer?.id!==id;
- actions.append(btn('编辑记忆',()=>{
+ const multiline=/[\r\n]/.test(old);
+ function openEditor(source){
+  if(!current()||actions.hidden)return;
+  const box=tag('div',null,'stack'),label=tag('label','编辑这条记忆（Enter 换行）','fieldlabel'),
+   field=tag('textarea'),status=tag('small'),buttons=tag('div',null,'line');
+  field.id='memory-editor-'+id;label.htmlFor=field.id;
+  field.rows=4;field.value=old;status.setAttribute('role','status');
+  const editing=()=>current()&&box.isConnected&&field.closest('li')===li;
+  const close=()=>{box.remove();actions.hidden=false;if(current())source.focus()};
+  const save=btn('保存修改',()=>{
+   if(!editing())return;
+   const text=field.value.trim(),count=Array.from(text).length;
+   if(!text||count>2048||text.includes('\0')){
+    status.textContent='当前 '+count+' 字。请输入 1 至 2048 字，且不能包含空字符。未提交修改。';
+    field.focus();return;
+   }
+   close();if(text!==old)void changeMemory(id,old,{text},'记忆已更新。',current,epoch);
+  });
+  const cancel=btn('取消编辑',()=>{if(editing())close()});
+  save.dataset.memorySave='';cancel.dataset.memoryCancel='';
+  buttons.append(save,cancel);box.append(label,field,status,buttons);
+  actions.hidden=true;li.append(box);field.focus();
+ }
+ const edit=btn('编辑记忆',()=>{
+  if(multiline){openEditor(edit);return}
   let draft=old,question='修改这条本机记忆';
   while(current()){
    const entered=prompt(question,draft);
@@ -4314,10 +4338,13 @@ function makeMemoryCard(r,epoch,pendingCreate){
    // correction in this interaction only; cancelling discards it.
    draft=entered;question='当前 '+count+' 字。请输入 1 至 2048 字，且不能包含空字符。未提交修改。';
   }
- }),btn('删除记忆',()=>{
+ });actions.append(edit,btn('删除记忆',()=>{
   if(current()&&confirm('删除这条本机记忆？\n\n'+old)&&current())
    void changeMemory(id,old,{delete:true},'记忆已删除。',current,epoch);
  },'danger'));
+ if(!multiline){
+  const expand=btn('多行编辑',()=>openEditor(expand));actions.append(expand);
+ }
  return li;
 }
 function drawMemoryList(){

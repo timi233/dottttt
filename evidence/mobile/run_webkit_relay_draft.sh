@@ -42,10 +42,12 @@ case "${1:-relay-draft}" in
   mobile-task-record) module=evidence.browser.check_workbench_mobile_record_webkit ;;
   workbench-task-finder) module=evidence.browser.check_workbench_task_finder_webkit ;;
   workbench-current-record) module=evidence.browser.check_workbench_current_record_webkit ;;
+  workbench-source-slot-labels) module=evidence.browser.check_workbench_source_slot_labels_webkit ;;
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;
   memory-duplicate-cards) module=evidence.browser.check_memory_duplicate_cards_webkit ;;
   memory-list-reader) module=evidence.browser.check_memory_list_reader_webkit ;;
   memory-edit-correction) module=evidence.browser.check_memory_edit_correction_webkit ;;
+  memory-multiline) module=evidence.browser.check_memory_multiline_webkit ;;
   memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
   followup-completion-plan) module=evidence.browser.check_followup_completion_plan_webkit ;;

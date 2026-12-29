@@ -69,9 +69,15 @@ _PER_FILE_VALUE_QUESTIONS = (
 )
 
 
-# Scope-first imperatives list raw values per original, never a common
+# Scope-first instructions list raw values per original, never a common
 # value or comparison. Parse every remaining character as a quoted list.
 _SCOPE_FIRST_VALUE_LISTS = (
+    (re.compile(r"(?:请问[，, ]*)?这([两二三四五六七八2-8])份附件各自的 *"
+                r"""(?=[「“"'].{0,1024}(?:原文值|原始值)(?:分别)?是什么[？?]\Z)"""),
+     re.compile(r"的?(?:原文值|原始值)(?:分别)?是什么[？?]")),
+    (re.compile(r"for each of these (two|three|four|five|six|seven|eight|[2-8]) attachments, "
+                r"what are the original values of ", re.ASCII | re.IGNORECASE),
+     re.compile(r"\?")),
     (re.compile(r"这([两二三四五六七八2-8])份附件[，,] *(?:请)?逐份列出 *"),
      re.compile(r"的(?:原文值|原始值)[。.]?")),
     (re.compile(r"for each of these (two|three|four|five|six|seven|eight|[2-8]) attachments, "

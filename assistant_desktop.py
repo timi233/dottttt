@@ -2443,7 +2443,8 @@ class AssistantWindow:
         self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder), ("撤回所选", self.cancel_reminder),
                 ("周期提醒…", self.open_recurring_rules)])
         self.make_panel("followups", "跟进", "记录下一步，必要时设一次提醒。",
-                        [("新建跟进", self.add_followup), ("完成所选", self.complete_followup)])
+                        [("新建跟进", self.add_followup), ("查看关联提醒", self._open_followup_reminder),
+                         ("完成所选", self.complete_followup)])
         self.make_panel("alerts", "通知", "提醒、任务结果和本机文件变更显示在这里。",
                         [("查看来源", self.open_alert_source), ("标为已读", self.dismiss_alert),
                          ("准备监视目录", self.prepare_file_watch), ("监视文件", self.arm_file_watch),
@@ -2612,7 +2613,8 @@ class AssistantWindow:
             self._reminder_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
             self._cancel_plan_button.configure(state="disabled")
         if key == "followups":
-            self._followup_new_button = buttons[0]
+            self._followup_new_button, self._followup_plan_button = buttons[:2]
+            self._followup_plan_button.configure(state="disabled")
             self._followup_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
         if key == "alerts":
             self._open_alert_button, self._dismiss_alert_button = buttons[:2]
@@ -5225,8 +5227,11 @@ class AssistantWindow:
             if watch.get("enabled") and not (row and row.get("kind") == "file-watch"):
                 value += ("\n\n当前只监视 dot-watch 中的 " + active["filename"] if active
                           else "\n\n没有启用文件监视。")
+        if key == "followups":
+            pair = self._visible_followup_pair(row) if row else None
+            self._followup_plan_button.configure(state="normal" if pair and pair["reminder"] else "disabled")
         if row and key == "followups":
-            value += "\n\n关联提醒：" + self._followup_plan_label(row)
+            value += "\n\n关联提醒：" + self._followup_plan_label(pair)
             if row.get("due_at") is not None:
                 local_clock, utc_clock = reminder_plan_clock(row.get("due_at"))
                 value += f"\n原计划时间（本机）：{local_clock}\nUTC：{utc_clock}"
@@ -5286,7 +5291,18 @@ class AssistantWindow:
             plan = (scope, row_id(row), row.get("state")) if scope is not None and row else None
             plan_changed = plan is None or plan != getattr(detail, "_reading_plan", None)
             detail._reading_plan = plan
-        if (draft_changed or plan_changed or key not in ("actions", "memory", "drafts", "followups", "reminders")
+        notice_changed = False
+        if key == "alerts":
+            # Identical text can belong to different notifications. Preserve
+            # a reading position only for the same uniquely selected notice.
+            scope = self._followup_receipt_scope()
+            ident = row_id(row) if row is not None else None
+            notice = ((scope, ident, row.get("state")) if scope is not None and _history_identity(ident)
+                      and sum(row_id(item) == ident for item in self.snapshot.get("alerts", ())) == 1 else None)
+            notice_changed = notice is None or notice != getattr(detail, "_reading_notice", None)
+            detail._reading_notice = notice
+        if (draft_changed or plan_changed or notice_changed
+                or key not in ("actions", "memory", "drafts", "followups", "reminders", "alerts")
                 or detail.get("1.0", "end-1c") != value):
             detail.configure(state="normal")
             detail.delete("1.0", "end")
@@ -7576,8 +7592,8 @@ class AssistantWindow:
         pair = {"followup": row, "reminder": plan}
         return pair if cls._matches_followup_create((ident, text, step, due), pair) else None
 
-    def _followup_plan_label(self, row):
-        unknown = "状态待核对"
+    def _visible_followup_pair(self, row):
+        """Only an exact pair from the same current, already displayed overview."""
         scope = self._followup_receipt_scope()
         observation = self._followup_plan_overview
         if (not self._intro_snapshot_ok or scope is None or observation is None
@@ -7585,16 +7601,50 @@ class AssistantWindow:
                 or {"change-followups", "change-reminders"} & self.active
                 or row_id(row) in self._unverified_followups
                 or (scope, row.get("reminder_id")) in self._unverified_reminders):
-            return unknown
+            return None
         observed = self._followup_plan_pair(row, observation[1])
         if observed is None or self._followup_plan_pair(row, self.snapshot) != observed:
-            return unknown
-        plan = observed["reminder"]
+            return None
+        return observed
+
+    @staticmethod
+    def _followup_plan_label(pair):
+        if pair is None:
+            return "状态待核对"
+        plan = pair["reminder"]
         return ("未设置提醒" if plan is None else {
             "scheduled": "待触发 · 本机服务须保持运行",
             "fired": "已触发 · 不代表通知已读",
             "cancelled": "已撤回 · 不会触发",
         }[plan["state"]])
+
+    def _open_followup_reminder(self):
+        # Synchronous navigation between two rendered panels, not an action
+        # on the reminder. Recheck identity at click time; never use captions.
+        origin, _, source, _ = self.panels["followups"]
+        dest, _, target, _ = self.panels["reminders"]
+        selected = source.curselection()
+        row = self.selected_record("followups")
+        if self.tabs.select() != str(origin) or not selected or not row:
+            return
+        if (getattr(source, "_row_ids", ()) != [row_id(r) for r in self.snapshot.get("followups", ())]
+                or getattr(source, "_focus_id", None) != row_id(row)):
+            return
+        pair = self._visible_followup_pair(row)
+        if not pair or not pair["reminder"]:
+            return
+        ids = getattr(target, "_row_ids", ())
+        if ids != [row_id(r) for r in self.snapshot.get("reminders", ())] or target.size() != len(ids):
+            return
+        idx = ids.index(pair["reminder"]["id"])
+        self.tabs.select(dest)
+        target.selection_clear(0, "end")
+        target.selection_set(idx)
+        target.activate(idx)
+        target.selection_anchor(idx)
+        target.see(idx)
+        self.panel_detail("reminders")
+        target.focus_set()
 
     def _observe_pending_followup(self, pending, row, reminders):
         # An overview cannot confirm a create. It can disqualify older
