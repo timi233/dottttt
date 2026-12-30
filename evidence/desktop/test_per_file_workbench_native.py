@@ -156,14 +156,54 @@ class PerFileWorkbenchNative(TestCase):
         self.assertEqual(view.items[task]["ready"], 1)
         # Two selections for one slot are valid when one is an exact
         # replay. Never deduplicate by display name or skip the real proof.
-        with patch.object(api, "upload", wraps=api.upload) as upload, \
+        with patch.object(api, "request", wraps=api.request) as requests, \
                 patch("tkinter.filedialog.askopenfilenames", return_value=(str(kept), str(correct))):
             view.add_btn.invoke()
             wait_for(lambda: view.items[task]["state"] == "complete")
-            self.assertEqual([c.args for c in upload.call_args_list],
-                             [(task, str(kept)), (task, str(correct))])
+            posts = [c.args for c in requests.call_args_list if len(c.args) > 1]
+            self.assertEqual([(url, p["filename"]) for url, p in posts],
+                             [(api.path(task) + "/files", p.name) for p in (kept, correct)])
+            self.assertEqual([p["event_id"] for _, p in posts], [f["event_id"] for f in api.task(task)["files"]])
         self.assertEqual([f["filename"] for f in api.task(task)["files"]], [kept.name, correct.name])
         self.assertEqual(len(api.tasks()), 1)
+        model.assert_not_called()
+
+    def test_changed_original_is_not_a_replay_when_reselecting_the_whole_batch(self):
+        directory, api, view, model, wait_for = self.workbench()
+        task = api.create(EVIDENCE_EXAMPLE, 2)["batch_id"]
+        sibling = api.create(EVIDENCE_EXAMPLE, 2)["batch_id"]
+        first, second = (directory / name for name in ("第一份.txt", "第二份.txt"))
+        first.write_text("负责人：原记录", encoding="utf-8")
+        second.write_text("负责人：正确第二份", encoding="utf-8")
+        old = api.upload(task, first)["files"]
+        view.refresh_btn.invoke()
+        wait_for(lambda: task in view.items)
+        view.tree.selection_set(task)
+        view.win.update()
+        draft = "下一批的要求还没写完"
+        view.prompt.insert("1.0", draft)
+        first.write_text("负责人：原路径、内容已修改", encoding="utf-8")
+        with patch.object(api, "request", wraps=api.request) as requests, \
+                patch("tkinter.filedialog.askopenfilenames", return_value=(str(first), str(second))):
+            view.add_btn.invoke()
+            wait_for(lambda: not view.busy)
+            after = api.task(task)
+            self.assertEqual((after["state"], after["files"]), ("collecting", old))
+            self.assertFalse(any(len(call.args) > 1 for call in requests.call_args_list))
+        self.assertIn("本次没有发送任何附件", view.status.get())
+        self.assertIn("还能收 1", view.status.get())
+        self.assertEqual(view.selected, task)
+        # Correct by choosing only the missing original (no task recreated).
+        with patch("tkinter.filedialog.askopenfilenames", return_value=(str(second),)):
+            view.add_btn.invoke()
+            wait_for(lambda: view.items[task]["state"] == "complete")
+        final = api.task(task)
+        self.assertEqual(final["files"][0], old[0])
+        self.assertEqual([f["filename"] for f in final["files"]], [first.name, second.name])
+        self.assertIn("正确第二份", view.output.get("1.0", "end-1c"))
+        self.assertNotIn("内容已修改", view.output.get("1.0", "end-1c"))
+        self.assertEqual(api.task(sibling)["files"], [])
+        self.assertEqual(view.prompt.get("1.0", "end-1c"), draft)
         model.assert_not_called()
 
     def test_long_file_list_has_direct_keyboard_result_navigation(self):

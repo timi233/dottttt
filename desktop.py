@@ -387,7 +387,8 @@ class LocalAPI:
     def start(self, batch):
         return self.request(self.path(batch) + "/start", {})
 
-    def upload(self, batch, path):
+    @staticmethod
+    def _prepare_upload(batch, path):
         p = Path(path)
         if p.suffix.lower() not in (*EXTENSIONS, ".xlsx", ".docx"):
             raise ClientError(f"{p.name} 不是支持的 UTF-8 文本、.xlsx 表格或 .docx 正文。")
@@ -402,9 +403,11 @@ class LocalAPI:
         for part in (batch.encode(), str(p.resolve()).encode("utf-8", "surrogatepass"), raw):
             key.update(len(part).to_bytes(8, "big"))
             key.update(part)
-        return self.request(self.path(batch) + "/files", {
-            "event_id": "desktop-" + key.hexdigest(), "filename": p.name,
-            "data": base64.b64encode(raw).decode("ascii")})
+        return {"event_id": "desktop-" + key.hexdigest(), "filename": p.name,
+                "data": base64.b64encode(raw).decode("ascii")}
+
+    def upload(self, batch, path):
+        return self.request(self.path(batch) + "/files", self._prepare_upload(batch, path))
 
 
 def count_value(text):
@@ -1349,21 +1352,39 @@ class Desktop:
         def work():
             from inbox import MAX_FILES
             t = self.api.task(batch)
+            prepared = None
             if t["state"] == "collecting":
-                # Snapshot only. New names prove at least this many new
-                # events; a familiar name neither proves nor rules out a
-                # replay. The service still checks the full original, and
-                # concurrent changes may still interrupt the upload loop.
+                # Check a fresh task receipt, not the cached Tk row. Distinct
+                # unfamiliar names can prove overflow without opening any files.
                 files = t["files"]
                 remaining = (t["expected"] if t["expected"] is not None else MAX_FILES) - len(files)
                 new_names = {Path(p).name for p in paths} - {f["filename"] for f in files}
                 if len(new_names) > remaining:
                     return t, (f"此任务还能收 {remaining} 个新文件，本次至少选了 {len(new_names)} 个新文件。"
                                "本次没有发送任何附件。请重新选择。")
+                if len(paths) > remaining:
+                    # Same path/name is not a replay after an edit. Prepare the
+                    # exact bytes once and use the normal path+content event ID,
+                    # both for this capacity check and for the actual requests.
+                    # The server still validates every receipt; concurrent
+                    # external writers are not made atomic by this client check.
+                    if len(paths) > MAX_FILES:
+                        return t, f"一次最多选择 {MAX_FILES} 份；本次没有发送任何附件。请分次选择。"
+                    try:
+                        prepared = [self.api._prepare_upload(batch, path) for path in paths]
+                    except (OSError, ClientError) as exc:
+                        reason = str(exc) if isinstance(exc, ClientError) else "所选文件无法读取。"
+                        return t, f"{reason} 本次没有发送任何附件。请重新选择。"
+                    known = {f.get("event_id") for f in files}
+                    new_count = len({p["event_id"] for p in prepared} - known)
+                    if new_count > remaining:
+                        return t, (f"此任务还能收 {remaining} 个新文件，本次有 {new_count} 个新文件。"
+                                   "本次没有发送任何附件。请只选尚缺的原件。")
             for i, path in enumerate(paths, 1):
                 self.events.put(("progress", None, f"正在添加 {i}/{len(paths)}：{Path(path).name}"))
                 try:
-                    t = self.api.upload(batch, path)
+                    t = (self.api.upload(batch, path) if prepared is None else
+                         self.api.request(self.api.path(batch) + "/files", prepared[i - 1]))
                 except (OSError, ClientError) as exc:
                     message = str(exc) if isinstance(exc, ClientError) else "文件无法读取。"
                     return t, f"已确认 {i-1}/{len(paths)} 个；在 {Path(path).name} 处停止。{message} 请刷新核对。"

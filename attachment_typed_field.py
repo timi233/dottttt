@@ -151,12 +151,28 @@ class MixedFieldInventory:
     source_count: int
     common_only: bool = False
     exclusive_only: bool = False
+    required_labels: tuple[str, ...] = ()
 
     @classmethod
     def parse(cls, instruction):
         from literal_fields import _source_count
         count = r"([一两二三四五六七八九十0-9]{1,4})"
         text = instruction.strip()
+        # A checklist comes from the owner, not the union of observed labels:
+        # required names may be missing in *every* original. Match all text.
+        check = re.match(rf"这{count}份附件各缺哪些字段[？?] *(?:请)?按 *", text)
+        ending = re.compile(r"核对[。.]?")
+        if check is None:
+            check = re.match(r"which required fields are missing from each of these "
+                             r"(two|three|four|five|six|seven|eight|[2-8]) attachments\? check ",
+                             text, re.I | re.ASCII)
+            ending = re.compile(r"[.]?")
+        if check:
+            from literal_fields import _quoted_fields
+            number = _source_count(check[1])
+            if number > 8 or len(text) > 1024:
+                raise ValueError("字段缺项核对限 2–8 份附件、1–8 个不同原文字段名。")
+            return cls(number, required_labels=tuple(_quoted_fields(text[check.end():], ending)))
         # An intersection is not the existing union. Require an explicit
         # all-originals scope and consume the whole label-only request.
         common = re.fullmatch(rf"(?:请)?只列出这{count}份附件的共同字段名及出现位置[。.]?", text)
@@ -455,7 +471,10 @@ def check_mixed_field_inventory(request, originals, *, sealed_manifest):
     """Complete field-label coverage, not a value read, recommendation or grant."""
     if (type(request) is not MixedFieldInventory or type(request.source_count) is not int
             or type(request.common_only) is not bool or type(request.exclusive_only) is not bool
-            or (request.common_only and request.exclusive_only)
+            or type(request.required_labels) is not tuple or len(request.required_labels) > 8
+            or any(type(k) is not str or not _KEY.fullmatch(k) or k != k.strip() for k in request.required_labels)
+            or len(set(request.required_labels)) != len(request.required_labels)
+            or sum((request.common_only, request.exclusive_only, bool(request.required_labels))) > 1
             or not 2 <= request.source_count <= 8):
         return FieldCheck("unavailable", "")
     try:
@@ -482,12 +501,23 @@ def check_mixed_field_inventory(request, originals, *, sealed_manifest):
                     where = f"工作表 {_quote(location.sheet)}，字段 A{location.address[1:]}"
                 # No value, value type, or value visibility is projected.
                 # Blank values may still have an exact physical field label.
-                groups.setdefault(label, []).append((src.slot, _label(src) + " · " + where))
+                groups.setdefault(label, []).append((src.slot, where))
                 total += 1
                 if total > 96 or len(groups) > 32:
                     return FieldCheck("unsupported", "")  # never truncate a list presented as complete
         except _Layout:
             return FieldCheck("unsupported", "")  # no partial labels from another source
+    if request.required_labels:
+        blocks = [f"必需字段缺项核对 · {len(sources)} 份附件 · {len(request.required_labels)} 个指定字段。",
+                  "只核对字段名是否出现，不判断字段值是否填写或正确。未调用模型。"]
+        for src in sources:
+            found = {k: [where for slot, where in groups.get(k, ()) if slot == src.slot]
+                     for k in request.required_labels}
+            missing = [k for k, coords in found.items() if not coords]
+            blocks.append("\n".join([_label(src), "缺少：" + ("、".join(f"「{k}」" for k in missing) or "无"),
+                                     *(f"「{k}」：" + "；".join(coords) for k, coords in found.items() if coords)]))
+        text = "\n\n".join(blocks)
+        return FieldCheck("field-inventory", text) if len(text.encode("utf-8")) <= 24000 else FieldCheck("unsupported", "")
     common = sum(len({slot for slot, _ in hits}) == len(sources) for hits in groups.values())
     if request.common_only:
         # Verify the entire bounded batch before filtering display. A repeated
@@ -513,7 +543,7 @@ def check_mixed_field_inventory(request, originals, *, sealed_manifest):
         present = {slot for slot, _ in hits}
         report.append("\n".join([
             f"「{label}」 · {len(present)}/{len(sources)} 份附件 · {len(hits)} 处",
-            *(where for _, where in hits),
+            *(_label(sources[slot - 1]) + " · " + where for slot, where in hits),
             *(["未出现：" + "；".join(_label(src) for src in sources if src.slot not in present)]
               if len(present) != len(sources) else []),
         ]))
@@ -730,7 +760,7 @@ def check_mixed_numeric(request, originals, *, sealed_manifest):
     winners = [r for r in records if r[0] == records[0][0]]
     edge = "最高" if request.highest else "最低"
     tie = f"（并列 {len(winners)} 份）" if len(winners) > 1 else ""
-    best = "；".join(_label(sources[slot-1]) for _, _, _, _, slot in winners)
+    best = "；".join(_label(sources[slot - 1]) for _, _, _, _, slot in winners)
     order = "从高到低" if request.highest else "从低到高"
     scope = "全部原文均未标注单位。" if records[0][1] == (None, None) else ""
     return FieldCheck("numeric-compare", "\n".join([

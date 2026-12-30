@@ -907,7 +907,10 @@ function mountAttachmentPanel() {
           if (started) fail('原文件无法读取，未重新上传。请保留原页面并检查文件。');
           else {
             phase = 'review';
-            message = '至少一份文件不是可读取的 UTF-8 文本，没有上传。请取消选择后更换。';
+            // Only completed reads were pushed. An ordinal identifies the
+            // failed original even when multiple files have the same name.
+            message = '第 ' + (pending.length + 1) + ' 份附件无法按 UTF-8 文本读取，尚未上传。'
+              + (files.length > 1 ? '展开「调整顺序或移除一份」，仅移除这份再补选。' : '请取消选择后更换。');
             feedback(ui.cancel);
           }
           return;
@@ -916,13 +919,18 @@ function mountAttachmentPanel() {
         // The scoped upload click already read every remaining payload. Before
         // its very first write, distinguish same-metadata originals by exact
         // bytes; keep the former duplicate guard for actual repeated files.
-        if (!started && pending.some((part, i) => pending.slice(0, i).some((prior, j) =>
-          prior.filename === part.filename && files[j].file.lastModified === files[i].file.lastModified
-          && prior.data === part.data))) {
-          phase = 'review';
-          message = '有两份附件同名，修改时间和内容也完全相同。尚未上传，请取消选择后更换。';
-          feedback(ui.cancel);
-          return;
+        if (!started) {
+          for (let i = 1; i < pending.length; i++) {
+            const earlier = pending.findIndex((prior, j) => j < i
+              && prior.filename === pending[i].filename && files[j].file.lastModified === files[i].file.lastModified
+              && prior.data === pending[i].data);
+            if (earlier < 0) continue;
+            phase = 'review';
+            message = '第 ' + (earlier + 1) + ' 份和第 ' + (i + 1)
+              + ' 份附件同名，修改时间和内容也完全相同。尚未上传。展开「调整顺序或移除一份」，移除其中一份再补选。';
+            feedback(ui.cancel);
+            return;
+          }
         }
         for (let index = 0; index < pending.length; index++) {
           if (!pending[index]) continue;

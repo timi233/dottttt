@@ -80,7 +80,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div id="listSyncStatus" class="notice" role="status" aria-live="polite" aria-atomic="true"></div>
 <main>
 <aside class="rail" id="sessions" aria-labelledby="sessions-title"><h2 id="sessions-title" class="sectionlabel" tabindex="-1">会话</h2>
-<form id="newForm" class="stack"><label for="title" class="fieldlabel">新会话标题</label><input id="title" maxlength="120" placeholder="例如：周报讨论"><button type="submit" class="quiet">＋ 新建会话</button></form>
+<form id="newForm" class="stack"><label for="title" class="fieldlabel">新会话标题</label><input id="title" maxlength="120" placeholder="例如：周报讨论"><button type="submit" class="quiet" disabled>＋ 新建会话</button></form>
 <div class="thread-filter stack"><label for="threadFilter" class="fieldlabel">查找历史会话</label><div class="thread-filter-entry">
 <input id="threadFilter" type="search" maxlength="160" autocomplete="off" spellcheck="false" aria-controls="threads" aria-describedby="threadFilterHint" placeholder="标题关键词或编号">
 <button id="threadFilterClear" class="quiet" type="button" aria-label="清除会话筛选" disabled>清除</button></div>
@@ -199,7 +199,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <details id="firstOfflineLeaveDetails"><summary>放下核对，不重发</summary>
 <p class="meta">原消息可能已保存。请先查看会话历史；列表没有记录不代表没有写入。放下不会删除消息，也不会重发。当前输入会保留；如尚未选择会话，须明确核对历史、选择或手动新建后才可另发。</p>
 <button id="firstOfflineLeave" type="button" class="quiet">确认放下核对</button></details></section>
-<div class="line between"><span id="sendStatus" class="mutestatus" role="status" aria-live="polite">正在连接本机服务…</span><button type="submit" id="send" disabled>发送</button></div></form>
+<div class="line between"><span id="sendStatus" class="mutestatus" role="status" aria-live="polite">正在连接本机服务…</span><button type="button" class="quiet" id="firstOverviewRetry" aria-describedby="sendStatus" hidden>重新读取工作区</button><button type="submit" id="send" disabled>发送</button></div></form>
 </section>
 <aside class="desk" id="desk" aria-labelledby="desk-title"><h2 id="desk-title">记忆与待办</h2><p class="meta">这些记录保存在本机，刷新后仍可查看。</p>
 <details id="alertPanel" open><summary>通知 <span id="alertCount" class="count"></span></summary><ul id="alerts" class="recordlist" aria-label="未读通知正文" tabindex="-1"></ul></details>
@@ -218,7 +218,9 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <label class="fieldlabel" for="rcZone">规则时区</label><input id="rcZone" required maxlength="64" aria-describedby="rcZoneHelp" placeholder="Asia/Shanghai 或 UTC+08:00">
 <small id="rcZoneHelp">上面的时间以这里选择的时区为准，不一定是设备时区。地区时区可随夏令时调整；固定偏移（如 UTC+08:00）不随夏令时变化。</small>
 <button id="rcCreate" class="quiet" disabled>保存并启用周期提醒</button></form>
-<p id="rcStatus" class="meta" role="status" aria-live="polite"></p><div class="line"><button id="rcRefresh" type="button" class="quiet">刷新规则</button><button id="rcForget" type="button" class="quiet" hidden>放下本次核对</button></div>
+<p id="rcStatus" class="meta wrap" role="status" aria-live="polite"></p>
+<details id="rcReceiptDetails" hidden><summary>查看本次回执的规则编号</summary><code id="rcReceiptId" class="wrap"></code></details>
+<div class="line"><button id="rcRefresh" type="button" class="quiet">刷新规则</button><button id="rcForget" type="button" class="quiet" hidden>放下本次核对</button></div>
 <ul id="rcRules" class="recordlist" aria-label="已保存的周期提醒"></ul></details>
 <details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><p id="reminderOverview" class="meta wrap" role="status">提醒状态待核对 · 本机服务须保持运行</p><button type="button" id="nextReminderJump" class="quiet" aria-controls="reminders" hidden>查看最早计划</button><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" required aria-describedby="remTextError" placeholder="例如：准备周报"><small id="remTextError" role="status" hidden></small><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required aria-describedby="zone remTimeError"><small id="remTimeError" role="status" hidden></small><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><p id="reminderCancelStorageStatus" class="meta wrap" role="status" hidden></p><ul id="reminders" class="recordlist" aria-label="提醒计划记录"></ul></details>
 <details id="memPanel"><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p>
@@ -226,7 +228,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <form id="memLookupForm" class="memory-lookup stack" aria-labelledby="memLookupTitle">
 <h3 id="memLookupTitle">查已保存的记忆</h3><p id="memLookupHint" class="meta">只查本机的完整标签，不翻聊天，也不让模型猜。</p>
 <label for="memLookupLabel" class="fieldlabel">完整标签</label><div class="memory-lookup-entry">
-<input id="memLookupLabel" maxlength="96" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="memLookupHint memTagHint" placeholder="例如：来信称呼">
+<textarea id="memLookupLabel" rows="1" required autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" aria-describedby="memLookupHint memTagHint memLookupStatus" placeholder="例如：来信称呼"></textarea>
 <button id="memLookupRun" type="submit">查记忆</button></div>
 <div class="stack" role="status" aria-live="polite" aria-atomic="true"><p id="memLookupStatus" class="memory-lookup-response"></p>
 <p id="memLookupValue" class="memory-lookup-value wrap" tabindex="0" hidden></p></div>
@@ -324,6 +326,18 @@ const uncheckedProposals=new Map();
 const deviceZone=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||''}catch{return ''}})();
 const say=text=>{$('notice').textContent=text};
 const initialReadUnavailable='暂时无法读取本机记录；连接恢复后会核对会话列表。';
+const firstConnectionHint='尚未读取本机工作区。可以先写草稿，恢复前不会新建会话或发送消息。';
+let firstRetryBusy=false;
+$('firstOverviewRetry').onclick=async()=>{
+ if(state.ready||!state.firstReadFailed||firstRetryBusy)return;
+ firstRetryBusy=true;
+ const control=$('firstOverviewRetry'),controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+ control.setAttribute('aria-disabled','true');control.textContent='正在重新读取…';
+ try{await refresh(controller.signal)}catch{/* The current failed read keeps the same recovery UI. */}
+ finally{
+  clearTimeout(timer);firstRetryBusy=false;control.setAttribute('aria-disabled','false');control.textContent='重新读取工作区';
+ }
+};
 // The first overview may arrive after someone starts composing under “开始新的对话”.
 // Even an IME preedit with no committed textarea value owns that destination.
 let promptComposing=false;
@@ -380,13 +394,21 @@ function invalidateMemoryLookup(){
  const hadLookup=Boolean($('memLookupStatus').textContent);
  clearMemoryLookup(hadLookup?'记忆可能已变更，请重新查询。':'');
 }
+// A single-line input rewrites pasted newlines and maxlength can turn a
+// longer name into a different, valid label. Validate the intact edit.
+function memoryLabelProblem(raw){
+ if(/[\r\n]/.test(raw))return '未查询：标签不能换行。原输入已保留，请只留下要查的一行。';
+ const label=raw.trim();
+ if(!label||label.length>96||Array.from(label).length>48)return '未查询：请输入完整标签，最多 48 字。原输入已保留。';
+ return '';
+}
 async function findMemory(){
  if(memoryWrites||memoryLookupController||!$('memPanel').open)return;
  const field=$('memLookupLabel'),label=field.value.trim();
  field.focus({preventScroll:true});
- if(!label||Array.from(label).length>48){
-  clearMemoryLookup('请输入完整标签，最多 48 字。');return;
- }
+ const problem=memoryLabelProblem(field.value);
+ if(problem){field.setAttribute('aria-invalid','true');clearMemoryLookup(problem);return}
+ field.removeAttribute('aria-invalid');
  const rev=++memoryLookupVersion,controller=new AbortController();
  memoryLookupController=controller;$('memLookupRun').disabled=true;
  memoryLookupResult('正在核对本机记忆…');
@@ -2540,7 +2562,7 @@ function drawThreads(){
   });
  const hiddenActive=terms.length&&active&&!filtered.some(t=>idOf(t)===active);
  const count=state.ready?(terms.length?'匹配 '+filtered.length+' / '+state.threads.length+' 个会话':'共 '+state.threads.length+' 个会话')+
-  (hiddenActive?' · 当前对话不在筛选结果中':''):'正在读取本机会话…';
+  (hiddenActive?' · 当前对话不在筛选结果中':''):state.firstReadFailed?'尚未读取本机会话。':'正在读取本机会话…';
  if($('threadFilterCount').textContent!==count)$('threadFilterCount').textContent=count;
  $('threadFilterClear').disabled=!field.value;
  const titles=new Map(),prefixes=new Map();
@@ -4816,8 +4838,8 @@ function drawFollowups(){
 }
 function draw(){
  const key=JSON.stringify([state,active,sending,threadBusy,[...unverifiedFollowups.keys()],[...reminderCancelChecks].map(([id,check])=>[id,check.phase])]);if(key===renderKey)return;renderKey=key;drawThreads();paintTaskAttach();
- $('mode').textContent=state.model_enabled?'本机模型':'离线模式';
- $('modeInfo').textContent=(state.model_enabled?'本机模型已配置，可在同一会话内继续追问。':'未配置推理模型。你仍可使用本机记忆、提醒、草稿及附件工作台。')+
+ $('mode').textContent=!state.ready?(state.firstReadFailed?'工作区未就绪':'连接中'):state.model_enabled?'本机模型':'离线模式';
+ $('modeInfo').textContent=!state.ready?'':(state.model_enabled?'本机模型已配置，可在同一会话内继续追问。':'未配置推理模型。你仍可使用本机记忆、提醒、草稿及附件工作台。')+
    (state.chat_proposals_enabled?' 明确的提醒、跟进可先在对话中预览。':'');
  $('proposalZone').hidden=!state.chat_proposals_enabled;
  const watch=state.file_watch, rule=watch.active;
@@ -4837,8 +4859,8 @@ function draw(){
  $('createReceiptHelp').hidden=!needsThreadChoice||state.firstOfflineAbandoned===true||unboundDraft?.confirmedEarlier===true;
  $('firstOfflineAbandonHelp').hidden=!needsThreadChoice||state.firstOfflineAbandoned!==true;
  $('send').disabled=!state.ready||sending||threadBusy||needsThreadChoice||needsOriginalChoice;$('chatOnly').disabled=sending||threadBusy||needsThreadChoice||needsOriginalChoice;
- $('recurringPrefill').disabled=sending||threadBusy||needsThreadChoice||needsOriginalChoice;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
- $('sendStatus').textContent=sending&&!active&&state.firstCreatePending?'正在新建会话，尚未发送消息…':sending?'正在处理，请勿重复发送…':needsThreadChoice?(unboundDraft?.confirmedEarlier?'原稿已保存；改稿须明确选择目的地。':state.firstOfflineAbandoned?'先核对历史，再明确选择或新建。':'选择会话后即可发送。'):needsOriginalChoice?'先处理未发送的原稿。':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
+ $('recurringPrefill').disabled=sending||threadBusy||needsThreadChoice||needsOriginalChoice;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=!state.ready||sending||threadBusy;
+ $('sendStatus').textContent=sending&&!active&&state.firstCreatePending?'正在新建会话，尚未发送消息…':sending?'正在处理，请勿重复发送…':needsThreadChoice?(unboundDraft?.confirmedEarlier?'原稿已保存；改稿须明确选择目的地。':state.firstOfflineAbandoned?'先核对历史，再明确选择或新建。':'选择会话后即可发送。'):needsOriginalChoice?'先处理未发送的原稿。':state.ready?'Ctrl / ⌘ + Enter 发送':state.firstReadFailed?firstConnectionHint:'正在连接本机服务…';
  renderChatFiles();renderChatResume();paintFirstOffline();paintNewDraft();paintFirstCreatePending();paintFirstCreateRecovery();paintTurnReceipt();paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
 }
 let recurringOverviewSupported=false,recurringOverviewRevision=0,recurringOverviewPending=false;
@@ -4865,7 +4887,12 @@ async function refresh(signal){
  const rev=++version,actionsAt=actionRevision,draftsAt=draftRevision,recurringAt=recurringOverviewRevision;
  let d;
  try{d=await api('',undefined,signal)}catch(error){
-  if(rev===version){paintRecurringOverview(null,null,recurringOverviewSupported,recurringAt);
+  if(rev===version){
+   if(!state.ready){
+    state.firstReadFailed=true;$('mode').textContent='工作区未就绪';$('sendStatus').textContent=firstConnectionHint;
+    $('threadFilterCount').textContent='尚未读取本机会话。';$('firstOverviewRetry').hidden=false;
+   }
+   paintRecurringOverview(null,null,recurringOverviewSupported,recurringAt);
    followupCountSnapshot=null;followupPlanOverview=null;paintFollowupPlanStatuses();reminderOverview=null;paintReminderOverview();throw error}
   return
  }
@@ -4905,7 +4932,13 @@ async function refresh(signal){
  // A page can load while the first snapshot request is disconnected.
  // Restore the remembered conversation after the first successful read.
  const first=!state.ready;
- if(first&&$('notice').textContent===initialReadUnavailable)say('已重新连接本机。');
+ if(first&&state.firstReadFailed){
+  const control=$('firstOverviewRetry');
+  // Return keyboard focus only if the recovery control itself is leaving.
+  if(document.activeElement===control)$('prompt').focus({preventScroll:true});
+  control.hidden=true;delete state.firstReadFailed;
+  if($('notice').textContent===initialReadUnavailable)say('已重新连接本机。');
+ }
  for(const k of ['threads','memory','reminders','alerts','drafts','followups','actions']){
   if((k==='actions'&&actionsAt!==actionRevision||k==='drafts'&&draftsAt!==draftRevision)&&
      state.memory_create_epoch===nextEpoch)continue;
@@ -5356,7 +5389,7 @@ async function makeThread(title){
  observedThreadIds.add(id);++version;state.threads=[created,...state.threads.filter(t=>idOf(t)!==id)];
  moveChatComposer(id,true);active=id;localActive(id);++historyVersion;resetProposals(id);resetTracked();resetLinkedTasks();messageKey='';msgList([]);draw();return id;
 }
-$('newForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return;threadBusy=true;draw();
+$('newForm').onsubmit=async e=>{e.preventDefault();if(!state.ready||sending||threadBusy)return;threadBusy=true;draw();
  const button=$('newForm').querySelector('button'),label=button.textContent;
  button.textContent='正在新建…';say('正在新建会话，收到确认后会切换。');
  try{await makeThread($('title').value.trim()||'新会话');$('title').value='';say('已新建会话。');$('prompt').focus()}
@@ -5692,7 +5725,20 @@ $('prompt').onkeydown=e=>{
 $('memoryBrowse').onclick=()=>{const list=$('memory');list.focus({preventScroll:true});list.scrollIntoView({block:'nearest'})};
 $('memFilter').oninput=drawMemoryList;
 $('memFilterClear').onclick=()=>{$('memFilter').value='';drawMemoryList();$('memFilter').focus()};
-$('memLookupLabel').oninput=()=>clearMemoryLookup();
+const labelField=$('memLookupLabel');
+let composingMemoryLabel=false;
+labelField.oninput=()=>{
+ const problem=labelField.hasAttribute('aria-invalid')?memoryLabelProblem(labelField.value):'';
+ if(!problem)labelField.removeAttribute('aria-invalid');
+ clearMemoryLookup(problem);
+};
+labelField.addEventListener('compositionstart',()=>{composingMemoryLabel=true});
+labelField.addEventListener('compositionend',()=>{composingMemoryLabel=false});
+labelField.addEventListener('keydown',e=>{
+ if(e.key==='Enter'&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!composingMemoryLabel){
+  e.preventDefault();$('memLookupForm').requestSubmit();
+ }
+});
 $('memLookupForm').onsubmit=e=>{e.preventDefault();void findMemory()};
 $('memPanel').ontoggle=()=>{if(!$('memPanel').open)clearMemoryLookup()};
 window.addEventListener('pagehide',()=>clearMemoryLookup());
@@ -5814,7 +5860,15 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
   if(saved){held=JSON.parse(saved);if(!record(held)){held=null;storageOK=false}}
  }catch{storageOK=false}
  if(held)retireRecurringOverview(true);
- const note=s=>{$('rcStatus').textContent=s};
+ const note=(s,receiptId=null)=>{
+  const details=$('rcReceiptDetails');
+  details.open=false;details.hidden=!receiptId;
+  $('rcReceiptId').textContent=receiptId||'';$('rcStatus').textContent=s;
+ };
+ const planWhen=r=>(r.weekday===null?'每天':'每'+days[r.weekday])+' '+r.minute+' · '+r.zone;
+ // Name the verified target even after the row has moved or disappeared.
+ // Keep the full receipt ID available for otherwise identical schedules.
+ const ruleReceipt=(message,r)=>note(message+' '+r.text+'（'+planWhen(r)+'）',r.id);
  const minuteOK=m=>typeof m==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(m);
  const rowOK=r=>r&&isTaskId(r.id)&&typeof r.text==='string'&&r.text.trim()&&typeof r.zone==='string'&&r.zone&&minuteOK(r.minute)&&
   (r.weekday===null||Number.isInteger(r.weekday)&&r.weekday>=0&&r.weekday<=6)&&typeof r.active==='boolean'&&
@@ -5841,7 +5895,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
   list.replaceChildren();
   if(!rows.length)list.append(tag('li',snapshot?'还没有周期规则。':'尚未读取规则。','meta'));
   for(const r of rows){
-   const li=tag('li',null,'record rc-rule'),when=(r.weekday===null?'每天':'每'+days[r.weekday])+' '+r.minute+' · '+r.zone;
+   const li=tag('li',null,'record rc-rule'),when=planWhen(r);
    const uncertain=[busyTarget,held].some(pointer=>pointer?.epoch===snapshot.epoch&&pointer.id===r.id);
    const identity=counts.get(planKey(r))>1?'同名同计划 · 规则编号：'+r.id:'';
    const controlName=label=>label+'：'+r.text+'，'+when+(identity?'，'+identity:'');
@@ -5895,12 +5949,15 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
    if(held){
     const row=s.rules.find(r=>r.id===held.id);
     if(s.epoch!==held.epoch)note('当前服务与上次不同，不能核对原操作。没有重新提交。');
-    else if(held.op==='delete'&&!row){if(save(null))note('已核对：当前规则列表里没有该编号。没有重新删除。')}
+    else if(held.op==='delete'&&!row){
+     const id=held.id;
+     if(save(null))note('已核对：当前规则列表里没有该编号。没有重新删除。',id);
+    }
     else if(held.op!=='delete'&&row&&await fingerprint(row)===held.digest&&matches(held,row)){
      const receipt=held;
      if(save(null)){
       settleCreation(receipt);
-      note('已核对原规则，当前为'+(row.active?'启用':'停用')+'。本次没有重新提交。');
+      ruleReceipt('已核对原规则，当前为'+(row.active?'启用':'停用')+'。本次没有重新提交。',row);
      }
     }else note('尚未找到匹配的操作回执。没有重新提交；可以稍后再核对。');
    }else note(rowsNote(s.rules.length));
@@ -5925,6 +5982,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
    minute:t,weekday:$('rcRepeat').value===''?null:Number($('rcRepeat').value)}:row;
   if(!spec.text||!spec.zone){note('请填写提醒内容和时区。');return}
   const submitted=op==='create'?{id:spec.id,revision:formRevision,values:rawForm()}:null;
+  note('正在等待本机操作回执。');
   busyTarget=op==='create'?null:{id:row.id,epoch};
   retireRecurringOverview(true);
   busy=true;paint();const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),8000);
@@ -5939,15 +5997,17 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
     if(reply?.epoch!==epoch||reply?.deleted!==row.id)throw Error('不匹配的删除回执');
     snapshot={epoch,rules:snapshot.rules.filter(x=>x.id!==row.id)};
     overviewNeeded=true;
-    if(save(null))note('已删除这条未启用的规则。');return;
+    if(save(null))ruleReceipt('已删除这条未启用的规则。',row);
+    else note('操作收到回执，但无法清除本页编号。请核对规则。');
+    return;
    }
    if(reply?.epoch!==epoch||!rowOK(r)||r.id!==spec.id||await fingerprint(r)!==pointer.digest||
       !matches(pointer,r)||op==='create'&&r.active!==true)throw Error('不匹配的保存回执');
    snapshot={epoch,rules:[r,...snapshot.rules.filter(x=>x.id!==r.id)]};
    overviewNeeded=true;
    if(!save(null)){note('操作收到回执，但无法清除本页编号。请核对规则。');return}
-   if(op==='create'){settleCreation(pointer);note('规则已保存并启用。')}
-   else note(op==='start'?'已启用这条规则。':'已停用这条规则。');
+   if(op==='create'){settleCreation(pointer);ruleReceipt('规则已保存并启用。',r)}
+   else ruleReceipt(op==='start'?'已启用这条规则。':'已停用这条规则。',r);
   }catch(e){
    if(e.serverRejection&&e.status===400){save(null);creationDraft=null;snapshot=null;note('未执行。'+e.message+' 请刷新规则后再操作。')}
    else note(held?'未确认操作结果。'+e.message+' 请只读核对，不要重复提交。':'没有发送。'+e.message);

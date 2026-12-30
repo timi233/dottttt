@@ -10,6 +10,7 @@ case "${1:-relay-draft}" in
   enrolled-invite-detach) module=evidence.mobile.test_enrolled_invite_detach ;;
   phone-unsent-editing-range) module=evidence.mobile.test_phone_unsent_editing_range_webkit ;;
   phone-pending-reading) module=evidence.mobile.test_phone_pending_reading_webkit ;;
+  phone-upload-correction) module=evidence.mobile.test_phone_upload_correction_webkit ;;
   phone-restore-slot-order) module=evidence.mobile.test_phone_restore_slot_order_webkit ;;
   phone-correct-selected-slot) module=evidence.mobile.test_phone_correct_slot_webkit ;;
   phone-return-read-focus) module=evidence.mobile.test_phone_return_read_focus_webkit ;;
@@ -33,6 +34,7 @@ case "${1:-relay-draft}" in
   workbench-mixed-withheld) module=evidence.browser.check_workbench_mixed_withheld_webkit ;;
   mixed-comparison-status) module=evidence.browser.check_mixed_comparison_status_webkit ;;
   recurring-duplicate-identity) module=evidence.browser.check_recurring_duplicate_identity_webkit ;;
+  recurring-receipt-identity) module=evidence.browser.check_recurring_receipt_identity_webkit ;;
   recurring-keep-focus) module=evidence.browser.check_recurring_keep_focus_webkit ;;
   recurring-resume-cue) module=evidence.browser.check_recurring_resume_cue_webkit ;;
   recurring-exact-text) module=evidence.browser.check_recurring_exact_text_webkit ;;
@@ -52,6 +54,7 @@ case "${1:-relay-draft}" in
   reconciled-turn-wire) module=evidence.browser.check_reconciled_turn_wire_webkit ;;
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;
   thread-list-clock-cost) module=evidence.browser.check_thread_list_clock_cost_webkit ;;
+  first-overview-reconnect) module=evidence.browser.check_first_overview_reconnect_webkit ;;
   first-run-composer) module=evidence.browser.check_first_run_composer_webkit ;;
   thread-visible-identity) module=evidence.browser.check_thread_visible_identity_webkit ;;
   separate-text-exact-paste) module=evidence.browser.check_separate_text_exact_paste_webkit ;;
@@ -82,6 +85,7 @@ case "${1:-relay-draft}" in
   memory-list-reader) module=evidence.browser.check_memory_list_reader_webkit ;;
   memory-browse-entry) module=evidence.browser.check_memory_browse_entry_webkit ;;
   memory-create-exact-paste) module=evidence.browser.check_memory_create_exact_paste_webkit ;;
+  memory-lookup-exact-input) module=evidence.browser.check_memory_lookup_exact_input_webkit ;;
   memory-line-search) module=evidence.browser.check_memory_line_search_webkit ;;
   alert-list-reader) module=evidence.browser.check_alert_list_reader_webkit ;;
   alert-record-return) module=evidence.browser.check_alert_record_return_webkit ;;
