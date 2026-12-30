@@ -2264,7 +2264,9 @@ class AssistantWindow:
         self._intro_key = self._intro_owner = self._intro_button = None
         self.history.tag_configure("speaker", foreground="#24588f", spacing1=8)
         self._init_chat_attachments(conv, history_before=chat_title_label)
-        self.compose = tk.Text(conv, height=4, width=22, wrap="word", padx=6, pady=4, undo=True)
+        # A selection in another pane/window must not erase a pending draft edit.
+        self.compose = tk.Text(conv, height=4, width=22, wrap="word", padx=6, pady=4,
+                               undo=True, exportselection=False)
         self.attachment_area.pack_configure(side="bottom", before=self.history.frame)
         self.compose.pack(side="bottom", fill="x", before=self.attachment_area)
 
@@ -5194,6 +5196,9 @@ class AssistantWindow:
             self._intro_snapshot_ok = False
             self._followup_plan_overview = None
             self._sync_reminder_overview()
+            selected_plan = self.selected_record("reminders")
+            if selected_plan and selected_plan.get("state") == "fired":
+                self.panel_detail("reminders")  # Retire the previously verified notice clock.
             self.panel_detail("followups")
             self._sync_recurring_resume_cue()
             self._sync_alert_dismiss_control()
@@ -5221,6 +5226,22 @@ class AssistantWindow:
         rows = self._memory_rows if key == "memory" else self.snapshot.get(key) or []
         index = self.panels[key][2].curselection()
         return rows[index[0]] if index and index[0] < len(rows) else None
+
+    def _visible_fired_notice_clock(self, row):
+        # Only a display of the current, already-loaded notification. A
+        # missing/dismissed notice is not evidence that delivery failed.
+        scope = self._followup_receipt_scope()
+        seen = self._followup_plan_overview
+        ident = row_id(row)
+        if (not self._intro_snapshot_ok or scope is None or seen is None
+                or seen[0] != (scope, self._followup_revision, self._reminder_revision, self._alert_revision)
+                or [r for r in seen[1]["reminders"] if row_id(r) == ident] != [row]
+                or sum(r["reminder_id"] == ident for r in seen[1]["alerts"]) != 1):
+            return None
+        matches = [r for r in self.snapshot.get("alerts", ()) if r.get("reminder_id") == ident]
+        if len(matches) == 1:
+            return _verified_notice_times(self.snapshot).get(row_id(matches[0]))
+        return None
 
     def _linked_reminder_status(self, row):
         """A completed/uncertain follow-up cannot leave an actionable old plan."""
@@ -5388,7 +5409,13 @@ class AssistantWindow:
             if row:
                 local_clock, utc_clock = reminder_plan_clock(row.get("due_at"))
                 cue = f"同名同刻 · 提醒编号：{row_id(row)}\n" if row_id(row) in box._twin_ids else ""
-                value = f"{cue}本机时间：{local_clock}\nUTC：{utc_clock}\n\n" + value
+                clocks = f"{cue}本机时间：{local_clock}\nUTC：{utc_clock}"
+                if row.get("state") == "fired":
+                    notice_clock = self._visible_fired_notice_clock(row)
+                    clocks += (f"\n本机通知记录：{notice_clock[0]}\n通知记录时间（本机）：{notice_clock[2]}"
+                               "\n这条记录不代表送达、已读或事项完成。"
+                               if notice_clock else "\n通知记录时间待核对。")
+                value = clocks + "\n\n" + value
                 if linked_pending:
                     value += "\n\n" + linked_pending
                 elif checking:

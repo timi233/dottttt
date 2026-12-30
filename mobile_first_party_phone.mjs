@@ -1330,6 +1330,10 @@ function mountHistoryReader() {
         return item;
       }));
       list.hidden = !rows.length;
+      // Open recent conversation at its latest line, keeping chronological DOM
+      // order. Only this explicit disclosure moves the list, never the page,
+      // draft focus, or a reader's position during metadata-only checks.
+      if (rows.length) list.scrollTop = list.scrollHeight;
       action.textContent = '收起记录'; action.setAttribute('aria-expanded', 'true');
       status.textContent = rows.length ? '电脑授权的最近 ' + rows.length + ' 条文字。收起、切到后台或授权到期后清除。'
         : '这次授权中没有可显示的文字。';

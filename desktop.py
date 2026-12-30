@@ -661,7 +661,8 @@ class Desktop:
         examples.bind("<Configure>", fit_examples)
         authoring.bind("<Configure>", fit_examples)
 
-        self.prompt = tk.Text(form, height=3, width=20, wrap="word", undo=True)
+        # Keep the draft's edit range independent of selections in saved results.
+        self.prompt = tk.Text(form, height=3, width=20, wrap="word", undo=True, exportselection=False)
         _workbench_text_traversal(self.prompt)
         self.prompt.pack(fill="x", pady=4)
         self.text_only = tk.BooleanVar(value=False)

@@ -3175,6 +3175,14 @@ function paintFollowupPlanStatuses(){
   const id=label.closest('li')?.dataset.followupId;
   const pair=verifiedFollowupPair(id,index),text=followupPlanLabel(pair);
   if(label.textContent!==text)label.textContent=text;
+  // A scheduled reminder and the time its follow-up actually finished are
+  // different events. Use only the verified snapshot for this exact card.
+  const clock=label.parentElement.querySelector('[data-followup-done-clock]');
+  if(clock){
+   const stamp=pair?.followup.state==='done'?pair.followup.completed_at:null,local=localPlanClock(stamp);
+   const shown=local===null?'完成时间待核对':'完成时间（本机）：'+local+'\nUTC：'+stamp.replace('T',' ');
+   if(clock.textContent!==shown)clock.textContent=shown;
+  }
   const link=label.parentElement.querySelector('[data-linked-reminder]');
   if(link)link.hidden=!pair?.reminder||pair.reminder.id!==link.dataset.linkedReminder;
  }
@@ -4519,6 +4527,9 @@ function drawFollowups(){
    else{
     const planStatus=tag('p',followupPlanLabel(verifiedFollowupPair(r.id,plans)),'mutestatus wrap');planStatus.dataset.followupPlanStatus='';
     li.append(tag('p',textOf(r)),planStatus);
+    if(r.state==='done'){
+     const clock=tag('p','完成时间待核对','mutestatus wrap');clock.dataset.followupDoneClock='';li.append(clock);
+    }
     if(r.due_at!==null&&r.due_at!==undefined)li.append(tag('p',followupPlanClock(r.due_at),'mutestatus wrap'));
     li.append(tag('small','下一步：'+r.next_step,'wrap'));
     if(isTaskId(r.id))li.append(tag('p','事项编号：'+r.id,'mutestatus wrap'));
