@@ -361,8 +361,8 @@ jobs:
           SOURCE_TEST
           test -z "$(git status --porcelain --untracked-files=all)"
 
-      - name: Witness installed Ubuntu upgrade and rollback across distinct source revisions
-        if: matrix.distro == 'ubuntu' && github.event_name == 'push' && github.ref == 'refs/heads/feat/dot-benchmark'
+      - name: Witness installed native upgrade and rollback across distinct source revisions
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/dot-benchmark'
         run: |
           set -euo pipefail
           # One immutable historical revision; B is the exact tested checkout.
@@ -386,21 +386,26 @@ jobs:
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/checkout,readonly" \
             --mount "type=bind,source=$root/build,target=/scratch" \
             --mount "type=bind,source=$root/replay,target=/qa,readonly" \
-            "$BUILD_IMAGE" /bin/bash -euo pipefail -s <<'UPGRADE_BUILD'
+            --env DISTRO "$BUILD_IMAGE" /bin/bash -euo pipefail -s <<'UPGRADE_BUILD'
           export HOME=/scratch/home LANG=C.UTF-8 LC_ALL=C.UTF-8
           py=/opt/dot-build/bin/python
           tool=/qa/linux_package_upgrade_witness.py
           cd /checkout
-          "$py" -B -m unittest -v test_linux_package_upgrade_witness
+          case "$DISTRO" in
+            ubuntu) builder=build_deb.py; ext=deb; test_class=UpgradeArchiveControls ;;
+            arch) builder=build_arch.py; ext=pkg.tar.zst; test_class=ArchUpgradeArchiveControls ;;
+            *) exit 2 ;;
+          esac
+          "$py" -B -m unittest -v "test_linux_package_upgrade_witness.$test_class"
           cd /previous
           "$py" -IB unix/build_frozen.py /scratch/qa-A-frozen
           frozen=/scratch/qa-A-frozen/bundle/Dottttt
           readelf -h "$frozen/Dottttt" | grep -E 'Machine:[[:space:]]+Advanced Micro Devices X86-64'
           "$py" -IB linux/stage_desktop.py "$frozen" /scratch/qa-A-stage
-          "$py" -IB "$tool" build A /previous/linux/build_deb.py /scratch/qa-A-stage /scratch/qa-upgrade/A.deb
-          "$py" -IB "$tool" build B /checkout/linux/build_deb.py /scratch/staged /scratch/qa-upgrade/B.deb
+          "$py" -IB "$tool" build A "/previous/linux/$builder" /scratch/qa-A-stage "/scratch/qa-upgrade/A.$ext"
+          "$py" -IB "$tool" build B "/checkout/linux/$builder" /scratch/staged "/scratch/qa-upgrade/B.$ext"
           cd /scratch/qa-upgrade
-          sha256sum A.deb B.deb > packages.sha256
+          sha256sum "A.$ext" "B.$ext" > packages.sha256
           sha256sum "$frozen/Dottttt" | awk '{print $1}' > A.sha256
           cp /scratch/output/executable.sha256 B.sha256
           cmp -s A.sha256 B.sha256 && exit 1
@@ -412,11 +417,15 @@ jobs:
             --tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777 --security-opt no-new-privileges \
             --mount "type=bind,source=$root/build/qa-upgrade,target=/upgrade,readonly" \
             --mount "type=bind,source=$root/replay,target=/qa,readonly" \
-            --env DOT_TEST_PARENT_NETNS --env DOT_TEST_PARENT_MNTNS \
+            --env DISTRO --env DOT_TEST_PARENT_NETNS --env DOT_TEST_PARENT_MNTNS \
             "$RUNTIME_IMAGE" /bin/bash -euo pipefail -s <<'UPGRADE_REPLAY'
           export LANG=C.UTF-8 LC_ALL=C.UTF-8
           . /etc/os-release
-          test "$ID:$VERSION_ID" = ubuntu:24.04
+          case "$DISTRO" in
+            ubuntu) test "$ID:$VERSION_ID" = ubuntu:24.04; ext=deb ;;
+            arch) test "$ID" = arch; test "$(uname -m)" = x86_64; ext=pkg.tar.zst ;;
+            *) exit 2 ;;
+          esac
           cd /upgrade
           test ! -e /opt/dottttt
           sha256sum --check --strict packages.sha256
@@ -425,19 +434,39 @@ jobs:
           a="$(cat A.sha256)"
           b="$(cat B.sha256)"
           [[ "$a" =~ ^[0-9a-f]{64}$ && "$b" =~ ^[0-9a-f]{64}$ && "$a" != "$b" ]]
-          dpkg --compare-versions "$(dpkg-deb -f A.deb Version)" lt "$(dpkg-deb -f B.deb Version)"
+          case "$DISTRO" in
+            ubuntu)
+              dpkg --compare-versions "$(dpkg-deb -f A.deb Version)" lt "$(dpkg-deb -f B.deb Version)"
+              ;;
+            arch)
+              read -r a_name a_version <<< "$(pacman -Qp A.pkg.tar.zst)"
+              read -r b_name b_version <<< "$(pacman -Qp B.pkg.tar.zst)"
+              [[ "$a_name" == dottttt-desktop && "$b_name" == dottttt-desktop ]]
+              [[ "$a_version" == 0.1.0+qa.1-1 && "$b_version" == 0.1.0+qa.2-1 ]]
+              test "$(vercmp "$a_version" "$b_version")" = -1
+              ;;
+          esac
           inspect_home="$(mktemp -d /tmp/dottttt-upgrade-inspect.XXXXXX)"
           for slot in A B; do
-            artifact="/upgrade/$slot.deb"
+            artifact="/upgrade/$slot.$ext"
             HOME="$inspect_home" /usr/bin/python3 -IB "$tool" verify "$slot" "$artifact"
           done
           install_exact() {
-            local slot="$1" expected="$2" artifact="/upgrade/$1.deb"
+            local slot="$1" expected="$2" artifact="/upgrade/$1.$ext"
             sha256sum --check --strict packages.sha256
-            dpkg --install "$artifact"
-            test "$(dpkg-query -W -f='${Status}' dottttt-desktop)" = 'install ok installed'
-            test "$(dpkg-query -W -f='${Version}' dottttt-desktop)" = "$(dpkg-deb -f "$artifact" Version)"
-            test "$(dpkg-query -S "$exe")" = "dottttt-desktop: $exe"
+            case "$DISTRO" in
+              ubuntu)
+                dpkg --install "$artifact"
+                test "$(dpkg-query -W -f='${Status}' dottttt-desktop)" = 'install ok installed'
+                test "$(dpkg-query -W -f='${Version}' dottttt-desktop)" = "$(dpkg-deb -f "$artifact" Version)"
+                test "$(dpkg-query -S "$exe")" = "dottttt-desktop: $exe"
+                ;;
+              arch)
+                pacman -U --noconfirm "$artifact"
+                test "$(pacman -Q dottttt-desktop)" = "$(pacman -Qp "$artifact")"
+                pacman -Qk dottttt-desktop
+                ;;
+            esac
             test "$(sha256sum "$exe" | awk '{print $1}')" = "$expected"
             HOME="$inspect_home" /usr/bin/python3 -IB "$tool" verify "$slot" "$artifact" --installed
           }
@@ -450,7 +479,7 @@ jobs:
             exec runuser -u dottttt-ci -- env -i \
               PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$home" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
               DOT_TEST_PARENT_NETNS="$DOT_TEST_PARENT_NETNS" DOT_TEST_PARENT_MNTNS="$DOT_TEST_PARENT_MNTNS" \
-              bash /qa/linux_package_display.sh /usr/bin/python3 -IB "$tool" replay "$a" "$b"
+              bash /qa/linux_package_display.sh /usr/bin/python3 -IB "$tool" replay "$a" "$b" --distro "$DISTRO"
           }
           replay_pid=$REPLAY_PID
           IFS= read -r -t 180 phase <&"${REPLAY[0]}"

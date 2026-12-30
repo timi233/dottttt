@@ -1,4 +1,4 @@
-"""Ubuntu package A->B->A evidence for CI's disposable runtime only.
+"""Ubuntu and Arch package A->B->A evidence for CI's disposable runtime only.
 
 The two version suffixes are strictly test-only; normal package metadata is not
 changed. Nothing is installed by this driver. The existing isolated CI package
@@ -39,6 +39,14 @@ PROMPT = "查原文字段：封签号、登记号"
 
 def build(builder, stage, output, slot):
     """Use the existing builder in a fresh process, overriding only QA version."""
+    if builder.name == "build_arch.py" and output.name.endswith(".pkg.tar.zst"):
+        fn = runpy.run_path(str(builder))["build_arch"]
+        scope = fn.__globals__
+        qa.require(scope["PKGVER"] == "0.1.0-1", "unexpected production Arch package version")
+        scope["PKGVER"] = VERSIONS[slot] + "-1"
+        return fn(stage, output)
+    qa.require(builder.name == "build_deb.py" and output.name.endswith(".deb"),
+               "unexpected QA package builder or output")
     fn = runpy.run_path(str(builder))["build"]
     scope = fn.__globals__
     qa.require(scope["VERSION"] == "0.1.0" and scope["CONTROL"].count(b"Version: 0.1.0\n") == 1,
@@ -54,9 +62,10 @@ def inspect(artifact, slot, installed=False, *, scratch=None):
     qa.require(package.VERSION == "0.1.0", "unexpected production verifier version")
     try:
         package.VERSION = VERSIONS[slot]
-        with TemporaryDirectory(prefix="qa-deb-version-", dir=Path.home().resolve() if scratch is None else scratch) as directory:
+        with TemporaryDirectory(prefix="qa-package-version-", dir=Path.home().resolve() if scratch is None else scratch) as directory:
             metadata, exe = package.inspect(artifact, Path(directory), installed_root="/" if installed else None)
-            qa.require(metadata["version"] == VERSIONS[slot], "wrong QA package version")
+            qa.require(metadata["version"] == VERSIONS[slot] + ("-1" if artifact.name.endswith(".pkg.tar.zst") else ""),
+                       "wrong QA package version")
             return metadata | {"executable_sha256": sha256(exe.read_bytes()).hexdigest()}
     finally:
         package.VERSION = "0.1.0"
@@ -128,9 +137,14 @@ def checkpoint(ready, expected):
                "unexpected package-manager checkpoint")
 
 
-def replay(a, b):
+def replay(a, b, distro="ubuntu"):
     qa.require(sys.platform == "linux" and os.geteuid() != 0 and a != b
                and all(re.fullmatch("[a-f0-9]{64}", x) for x in (a, b)), "invalid QA replay")
+    import platform
+    release = platform.freedesktop_os_release()
+    qa.require(platform.machine() == "x86_64" and release.get("ID") == distro and
+               (distro == "arch" or release.get("VERSION_ID") == "24.04"),
+               "unexpected native upgrade distro")
     qa.loopback_only_linux()
     def identity(expected):
         qa.require(BINARY.resolve(strict=True) == BINARY and BINARY.is_file()
@@ -167,7 +181,7 @@ def replay(a, b):
         identity(a)
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
             qa.require(conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "workspace integrity failed")
-        print(json.dumps({"evidence": "installed-ubuntu-A-B-A", "A": a, "B": b,
+        print(json.dumps({"evidence": f"installed-{distro}-A-B-A", "A": a, "B": b,
                           "report_sha256": sha256(witness[4]).hexdigest(),
                           "conversation": True, "multiline_memory": True, "B_marker_survived": True}), file=sys.stderr)
 
@@ -186,13 +200,14 @@ def main():
     runner = sub.add_parser("replay")
     runner.add_argument("A")
     runner.add_argument("B")
+    runner.add_argument("--distro", choices=("ubuntu", "arch"), default="ubuntu")
     args = parser.parse_args()
     if args.command == "build":
         build(args.builder, args.stage, args.output, args.slot)
     elif args.command == "verify":
         print(json.dumps(inspect(args.artifact, args.slot, args.installed), sort_keys=True))
     else:
-        replay(args.A, args.B)
+        replay(args.A, args.B, args.distro)
 
 
 if __name__ == "__main__":
