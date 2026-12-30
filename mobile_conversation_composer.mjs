@@ -467,6 +467,13 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     keyboardFocus = null;
     doc.removeEventListener('focusin', movedFocus);
     doc.removeEventListener('pointerdown', clearKeyboardFocus, true);
+    doc.removeEventListener('keydown', navigatedWhileWaiting, true);
+  }
+  // Reading with scrolling keys or a wheel does not move DOM focus.
+  // A late reply must not scroll the reader back to our preferred target.
+  function navigatedWhileWaiting(event) {
+    if (['Home','End','PageUp','PageDown','ArrowUp','ArrowDown',' '].includes(event.key))
+      clearKeyboardFocus();
   }
   function movedFocus(event) {
     if (keyboardFocus && event.target !== keyboardFocus.from) clearKeyboardFocus();
@@ -481,6 +488,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     keyboardFocus = ticket;
     doc.addEventListener('focusin', movedFocus);
     doc.addEventListener('pointerdown', clearKeyboardFocus, true);
+    doc.addEventListener('keydown', navigatedWhileWaiting, true);
     try {
       await action();
       if (keyboardFocus !== ticket || doc.hidden || !doc.hasFocus()
@@ -747,6 +755,9 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
   });
   const leave = () => { clearKeyboardFocus(); machine.disconnect(); };
   const hideReference = () => { if (doc.hidden) machine.clearPreviousReply(); };
+  // A passive window listener is in place before WebKit starts handling a
+  // wheel gesture on its scrolling thread; it never cancels the gesture.
+  host.addEventListener('wheel', clearKeyboardFocus, {capture:true, passive:true});
   host.addEventListener('pagehide', leave);
   doc.addEventListener('visibilitychange', hideReference);
   return Object.freeze({
@@ -755,6 +766,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     offerRecovery: machine.offerRecovery,
     disconnect: machine.disconnect,
     destroy() {
+      host.removeEventListener('wheel', clearKeyboardFocus, true);
       host.removeEventListener('pagehide', leave);
       doc.removeEventListener('visibilitychange', hideReference);
       host.removeEventListener('resize', fitReplyJump);

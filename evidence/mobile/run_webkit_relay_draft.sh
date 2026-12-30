@@ -8,6 +8,7 @@ case "${1:-relay-draft}" in
   enrolled-readiness) module=evidence.mobile.test_enrolled_readiness_presenter_webkit ;;
   enrolled-native-browser) module=evidence.mobile.test_enrolled_native_browser_webkit ;;
   enrolled-invite-detach) module=evidence.mobile.test_enrolled_invite_detach ;;
+  phone-pending-reading) module=evidence.mobile.test_phone_pending_reading_webkit ;;
   phone-long-reply-jump) module=evidence.mobile.test_phone_long_reply_jump_webkit ;;
   phone-reference-reading) module=evidence.mobile.test_phone_reference_reading_webkit ;;
   phone-connection-layout) module=evidence.mobile.test_phone_connection_layout_webkit ;;
@@ -52,6 +53,7 @@ case "${1:-relay-draft}" in
   result-record-return) module=evidence.browser.check_workbench_result_return_webkit ;;
   relation-followup-return) module=evidence.browser.check_relation_followup_return_webkit ;;
   mobile-task-record) module=evidence.browser.check_workbench_mobile_record_webkit ;;
+  workbench-filter-churn) module=evidence.browser.check_workbench_filter_churn_webkit ;;
   workbench-task-finder) module=evidence.browser.check_workbench_task_finder_webkit ;;
   workbench-filename-finder) module=evidence.browser.check_workbench_filename_finder_webkit ;;
   workbench-matched-names) module=evidence.browser.check_workbench_matched_names_webkit ;;
@@ -75,6 +77,7 @@ case "${1:-relay-draft}" in
   followup-epoch) module=evidence.browser.check_followup_epoch_webkit ;;
   followup-create-epoch) module=evidence.browser.check_followup_create_epoch_webkit ;;
   followup-count-recovery) module=evidence.browser.check_followup_count_recovery_webkit ;;
+  followup-clip-correction) module=evidence.browser.check_followup_clip_correction_webkit ;;
   followup-form-error) module=evidence.browser.check_followup_form_error_webkit ;;
   followup-linked-reminder) module=evidence.browser.check_followup_linked_reminder_webkit ;;
   followup-plan-roundtrip) module=evidence.browser.check_followup_plan_roundtrip_webkit ;;

@@ -37,6 +37,19 @@ def upload(api, task_id, i, value):
 
 
 class ResumeSchema(TestCase):
+    def test_resume_hint_does_not_guess_between_identical_originals(self):
+        from types import SimpleNamespace
+        from assistant_desktop import ChatAttachmentResume, verified_missing_prefix
+
+        same = ("same.txt", sha256(b"one").hexdigest())
+        needed = ("same.txt", sha256(b"two").hexdigest())
+        batch = ChatAttachmentResume("a"*32, "b"*32, "c"*32, "compare", (same, needed, same), 1)
+        choice = SimpleNamespace(filename=same[0], sha256=same[1])
+        with self.assertRaises(ClientError) as rejected:
+            verified_missing_prefix(batch, (), (choice,))
+        self.assertIn("请从第 2 份重新选择", str(rejected.exception))
+        self.assertNotIn("相符", str(rejected.exception))
+
     def test_rejects_invalid_or_ambiguous_recovery_metadata(self):
         valid = {"task_id": "b" * 32, "request_id": "e" * 32, "files": manifest(b"data", b"more"),
                  "instruction": "compare", "received": 1}
@@ -248,6 +261,28 @@ class NativeChatResume(TestCase):
                     self.pump(root, lambda: not app.active)
                     app.compose.insert("1.0", "这一条新草稿不要清除")
                     self.pick(root, app, unrelated)
+
+                    # A cold receipt knows which same-named originals arrived, not their
+                    # paths. Tell the person which choice to change, retaining the new draft.
+                    for positions, cue in (((0,), "与已收到的第 1 份相符"),
+                                           ((2,), "与第 3 份相符"),
+                                           ((1, 0), "与已收到的第 1 份相符"),
+                                           ((3,), "第 2 份")):
+                        with self.subTest(positions=positions), recorded_native_dialog(
+                                "tkinter.filedialog.askopenfilenames",
+                                return_value=tuple(str(paths[i]) for i in positions)), recorded_native_dialog(
+                                "tkinter.messagebox.askyesno") as consent:
+                            app.attachment_resume.invoke()
+                            self.pump(root, lambda: not app.active)
+                            consent.assert_not_called()
+                            notice = app.status.get()
+                            self.assertIn(cue, notice)
+                            self.assertIn("请从第 2 份重新选择", notice)
+                            self.assertIn("没有上传文件", notice)
+                            self.assertNotIn(str(home), notice)
+                            self.assertEqual(api.writes, [])
+                            self.assertEqual(control.task(task_id)["ready"], 1)
+                            self.assertEqual(app.compose.get("1.0", "end-1c"), "这一条新草稿不要清除")
 
                     for wrong in ((paths[3], paths[2]), (paths[2], paths[1])):
                         with recorded_native_dialog("tkinter.filedialog.askopenfilenames", return_value=tuple(map(str, wrong))) as picker, \

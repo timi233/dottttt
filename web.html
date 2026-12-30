@@ -834,7 +834,13 @@ function drawTaskList(){
     // original bytes, paths, hashes, pending picks or generated answer text.
     const filenames=(t.files||[]).map(f=>f?.filename).filter(n=>typeof n==='string')
      .map(name=>({name,folded:name.normalize('NFKC').toLowerCase()}));
-    if(!other.every(w=>filenames.some(f=>f.folded.includes(w))))continue;
+    if(!other.every(w=>filenames.some(f=>f.folded.includes(w)))){
+     // Remove a filtered-out row at its turn. Leaving it at the cursor
+     // detaches and reinserts every still-matching row that follows it.
+     const excluded=existing.get(t.batch_id);
+     if(excluded){if(excluded===cursor)cursor=excluded.nextElementSibling;excluded.remove();}
+     continue;
+    }
     matchedNames=filenames.filter(f=>other.some(w=>f.folded.includes(w))).map(f=>f.name);
     fileCue=' · 文件：'+matchedNames[0]+(matchedNames.length>1?' 等 '+matchedNames.length+' 份':'');
    }

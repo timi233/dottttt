@@ -140,8 +140,21 @@ def chat_attachment_resumes(api, thread_id):
 
 def verified_missing_prefix(candidate, before, selected):
     picked = tuple((item.filename, item.sha256) for item in before + selected)
-    if not selected or len(picked) > len(candidate.missing) or picked != candidate.missing[:len(picked)]:
+    if not selected or len(picked) > len(candidate.missing):
         raise ClientError("所选文件的名称、顺序或内容与原件不符。没有上传文件。")
+    for offset, (chosen, expected) in enumerate(zip(picked, candidate.missing)):
+        if chosen == expected:
+            continue
+        slot = candidate.received + offset + 1
+        # The recorded name + digest can identify a manifest slot but not a
+        # local path. Never guess among byte-identical repeated originals.
+        matches = [i for i, original in enumerate(candidate.files, 1) if original == chosen]
+        cue = ""
+        if len(matches) == 1:
+            i = matches[0]
+            which = "已收到的" if i <= candidate.received else ""
+            cue = f"所选文件与{which}第 {i} 份相符。"
+        raise ClientError(f"第 {slot} 份原件不符。{cue}请从第 {candidate.received + 1} 份重新选择；没有上传文件。")
     return before + selected
 
 
@@ -1210,6 +1223,31 @@ class AssistantAPI(LocalAPI):
 
 def brief(text, limit=56):
     return " ".join(str(text or "").split())[:limit] or "（空）"
+
+
+def _memory_list_captions(bodies):
+    """For clipped lookalikes, show real words around their first distinguishing character."""
+    flat = {body: " ".join(body.split()) for body in bodies}
+    groups = {}
+    for line in flat.values():
+        groups.setdefault(line[:56], set()).add(line)
+    labels = {}
+    for prefix, lines in groups.items():
+        if len(lines) == 1:
+            labels[next(iter(lines))] = prefix or "（空）"
+            continue
+        ordered = sorted(lines)
+        # The longest shared prefix with any distinct line is shared with
+        # one of the two lexical neighbors. Exact copies retain their separate
+        # existing ordinals; the snippet itself is not a record identity.
+        overlap = [0, *(len(os.path.commonprefix((left, right)))
+                        for left, right in zip(ordered, ordered[1:])), 0]
+        for i, line in enumerate(ordered):
+            point = max(overlap[i:i + 2])
+            start, end = max(0, point - 6), point + 23
+            excerpt = ("…" if start else "") + line[start:end] + ("…" if end < len(line) else "")
+            labels[line] = f"{excerpt}    ·    {prefix[:16]}…"
+    return {body: labels[line] for body, line in flat.items()}
 
 
 def row_id(row):
@@ -5277,6 +5315,7 @@ class AssistantWindow:
             # Number identical full bodies oldest-first within the already loaded
             # overview. Neither a filter nor a newer copy renumbers an older row.
             totals = Counter(row_text(row) for row in rows)
+            captions = _memory_list_captions(totals)
             seen = Counter()
             box._memory_copy_labels = {}
             for row in reversed(rows):
@@ -5347,7 +5386,8 @@ class AssistantWindow:
                 if _TASK_ID.fullmatch(ident):
                     cue = ident[:8] if followup_short_counts[ident[:8]] == 1 else ident
                     prefix = f"{state} · {cue} · 下一步：{brief(r.get('next_step'), 24)}"
-            label = (prefix + "    " if prefix else "") + brief(r["title"] if key == "actions" else row_text(r))
+            caption = captions[row_text(r)] if key == "memory" else brief(r["title"] if key == "actions" else row_text(r))
+            label = (prefix + "    " if prefix else "") + caption
             box.insert("end", label)
         if anchored and top_row in box._row_ids:
             box.yview(box._row_ids.index(top_row))
