@@ -27,6 +27,7 @@ case "${1:-relay-draft}" in
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
   workbench-source-reading-intent) module=evidence.browser.check_workbench_source_reading_intent_webkit ;;
   workbench-source-locator-handoff) module=evidence.browser.check_workbench_source_locator_handoff_webkit ;;
+  workbench-word-draft-return) module=evidence.browser.check_workbench_word_draft_return_webkit ;;
   workbench-word-withheld-focus) module=evidence.browser.check_workbench_word_withheld_focus_webkit ;;
   workbench-unanswered-history) module=evidence.browser.check_workbench_unanswered_history_webkit ;;
   workbench-mixed-withheld) module=evidence.browser.check_workbench_mixed_withheld_webkit ;;

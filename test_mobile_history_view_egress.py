@@ -1,6 +1,7 @@
 """Real loopback TLS with synthetic owners; never call a model or connect a phone."""
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from time import time_ns
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from uuid import uuid4
@@ -11,6 +12,23 @@ from mobile_first_party_host import (
 )
 from mobile_loopback_text_provider import LoopbackMobileTextProvider
 import test_mobile_first_party_history_host as wire
+
+
+def _assert_initial_history_grant(case, controls, phone):
+    shown = controls.snapshot(phone)
+    before = time_ns() // 1_000_000_000
+    permitted = controls.grant(phone, confirmed=True, _shown=shown)
+    detail = None
+    if not permitted:
+        # Outer wall-clock samples are context, not the authority clock or
+        # a cause. Never re-read the snapshot or retry the decision to diagnose it.
+        after = time_ns() // 1_000_000_000
+        span = "same" if before == after else ("advanced" if before < after else "backward")
+        state = getattr(shown, "state", None)
+        label = state if type(state) is str and state in ("ready", "empty", "shared") else (
+            "missing" if shown is None else "unclassified")
+        detail = f"initial history grant refused before bootstrap; preview={label}; outer wall-second={span}"
+    case.assertTrue(permitted, detail)
 
 
 @skipUnless(wire.OPENSSL, "synthetic first-party TLS requires OpenSSL")
@@ -27,7 +45,7 @@ class HistoryViewEgress(TestCase):
             local_model=LoopbackMobileTextProvider("unused", 1, enabled=True), enable_history_view=True))
         phone, cookie = self.pair(host)
         controls = host.history_controls
-        self.assertTrue(controls.grant(phone, confirmed=True, _shown=controls.snapshot(phone)))
+        _assert_initial_history_grant(self, controls, phone)
         status, info, _ = self.post(host, HISTORY_BOOTSTRAP_ROUTE, {}, cookie=cookie,
                                    extra={HISTORY_BOOTSTRAP_HEADER: "v1"})
         self.assertEqual(status, 200)
@@ -74,3 +92,33 @@ class HistoryViewEgress(TestCase):
                             ({}, {HISTORY_READ_HEADER:proof, "Origin":"https://invalid.example"})]:
             self.assertEqual(self.post(host,HISTORY_READ_ROUTE,data,cookie=cookie,extra=extra),
                              (403, {"status":"denied"}, None))
+
+
+class PreparationDiagnostic(TestCase):
+    def test_denial_still_fails_once_without_disclosing_snapshot(self):
+        # No host, key, database, or socket: only verify the test diagnostic.
+        class Preview:
+            state = "not-a-label/private-sentinel"
+            def __repr__(self):
+                raise AssertionError("must not render a reviewed preview")
+
+        class Ready(Preview):
+            state = "ready"
+
+        for shown, times, expected in [
+                (Preview(), [1_000_000_000, 2_000_000_000], "unclassified; outer wall-second=advanced"),
+                (None, [2_000_000_000, 2_001_000_000], "missing; outer wall-second=same"),
+                (Ready(), [2_000_000_000, 1_000_000_000], "ready; outer wall-second=backward")]:
+            calls, phone = [], object()
+            class Controls:
+                def snapshot(self, target):
+                    calls.append(("snapshot", target))
+                    return shown
+                def grant(self, target, *, confirmed, _shown):
+                    calls.append(("grant", target, confirmed, _shown))
+                    return False
+            with patch(__name__ + ".time_ns", side_effect=times), self.assertRaises(AssertionError) as raised:
+                _assert_initial_history_grant(self, Controls(), phone)
+            self.assertTrue(str(raised.exception).endswith("before bootstrap; preview=" + expected))
+            self.assertNotIn("private-sentinel", str(raised.exception))
+            self.assertEqual(calls, [("snapshot", phone), ("grant", phone, True, shown)])

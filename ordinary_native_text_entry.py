@@ -288,24 +288,27 @@ class NativeTextEntry:
         self._show_preference()
         self.hint.configure(text="未能核对保存状态。请关闭后重新打开，避免覆盖其他窗口的选择。")
 
+    def _focus_target_error(self):
+        # The original target is still rejected. Reuse the same pure
+        # validator with a known valid display port only to locate the
+        # first field to correct; never save/probe this diagnostic pair.
+        if self._canonical(self.model_var.get(), "1", display=True) is None:
+            field = self._model_edit
+            message = "请更正模型名，不要填密钥、网址或文件路径。"
+        else:
+            field = self._port_edit
+            message = "请填写有效本机端口（1 到 65535），不能与当前助理端口相同。"
+        self.hint.configure(text=message)
+        field.focus_set()
+        field.selection_range(0, "end")
+        field.icursor("end")
+
     def _remember(self):
         if not self._can_change_preference():
             return
         target = self._canonical(self.model_var.get(), self.port_var.get())
         if target is None:
-            # The original target is still rejected. Reuse the same pure
-            # validator with a known valid display port only to locate the
-            # first field to correct; never save/probe this diagnostic pair.
-            if self._canonical(self.model_var.get(), "1", display=True) is None:
-                field = self._model_edit
-                message = "请更正模型名，不要填密钥、网址或文件路径。"
-            else:
-                field = self._port_edit
-                message = "请填写有效本机端口（1 到 65535），不能与当前助理端口相同。"
-            self.hint.configure(text=message)
-            field.focus_set()
-            field.selection_range(0, "end")
-            field.icursor("end")
+            self._focus_target_error()
             return
         try:
             new = self.preferences.save(*target, checked=self._pref_view, confirmed=True)
@@ -384,7 +387,7 @@ class NativeTextEntry:
         thread, _visit, epoch, text = self.review
         model, port = self.model_var.get(), self.port_var.get()
         if self._canonical(model, port) is None:
-            self.hint.configure(text="请填写模型名和有效本机端口；不要填写密钥、网址或文件路径。")
+            self._focus_target_error()
             return
         try:
             offer = self.owner.prepare(thread, epoch, text, model, int(port))

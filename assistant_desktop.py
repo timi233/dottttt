@@ -1291,6 +1291,22 @@ def _reminder_clipped_captions(rows):
     return result
 
 
+def _followup_review_labels(target, rows):
+    """If equal-time open reviews look identical, show the differing words, not just IDs."""
+    fields = ("text", "next_step")
+    labels = tuple(brief(target[k], 100) for k in fields)
+    peers = [r for r in rows if r.get("state") == "open" and r.get("due_at") == target.get("due_at")
+             and tuple(brief(r.get(k), 100) for k in fields) == labels]
+    if len(peers) < 2:
+        return labels
+    result = []
+    for field, label in zip(fields, labels):
+        value = target[field]
+        captions = _distinct_list_captions([value, *(str(r.get(field) or "") for r in peers)])
+        result.append(captions[value] if captions[value] != brief(value) else label)
+    return tuple(result)
+
+
 def _history_rows(messages, thread):
     """Exact raw message identity, only for append-only passive history sync."""
     if not isinstance(messages, list) or not _history_identity(thread):
@@ -7554,7 +7570,13 @@ class AssistantWindow:
         if self._memory_action_allowed(r):
             key, old = row_id(r), row_text(r)
             scope = self._followup_receipt_scope()
-            value = self.prompt_memory_text("编辑记忆", "修改这条本机记忆，已有聊天保持原样：", old)
+            question = "修改这条本机记忆，已有聊天保持原样："
+            # Equal bodies are indistinguishable in the text field. Carry the
+            # list's existing copy cue into the editor; identity is still key.
+            copy_cue = self.panels["memory"][2]._memory_copy_labels.get(key)
+            if copy_cue:
+                question = f"所选：{copy_cue}。{question}"
+            value = self.prompt_memory_text("编辑记忆", question, old)
             if value and value != old:
                 if scope != self._followup_receipt_scope() or not self._memory_action_allowed(r):
                     # The dialog's original edit is still available to copy;
@@ -8364,9 +8386,10 @@ class AssistantWindow:
                 effect += f"\n原计划时间（本机）：{local}\nUTC：{utc}"
             else:
                 effect += "\n关联提醒时间待核对。"
+        title, step = _followup_review_labels(r, self.snapshot.get("followups", ()))
         if "change-followups" in self.active or not messagebox.askyesno(
                 "完成跟进", f"完成这条跟进？\n{effect}\n\n事项编号：{key}\n"
-                f"{brief(r['text'], 100)}\n下一步：{brief(r['next_step'], 100)}",
+                f"{title}\n下一步：{step}",
                 parent=self.root, default="no"):
             return
         # A native modal keeps processing events: the overview or selection

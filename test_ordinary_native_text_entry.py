@@ -134,6 +134,50 @@ class NativeTextUI(unittest.TestCase):
         self.assertEqual(self.owner.writes, [])
         return e.offer
 
+    def test_keyboard_corrects_temporary_target_without_saving_or_sending(self):
+        prefs = self.profile_window()
+        body = "临时核对\n原稿保持不变  "
+        self.app.compose.delete("1.0", "end")
+        self.app.compose.insert("1.0", body)
+        self.wait(lambda: self.entry.button.instate(["!disabled"]))
+        e = self.entry
+        e.button.invoke()
+        e.model_var.set("not/a/model")
+        e.port_var.set(str(self.app.api.port))
+        review, = (w for row in e._frame.winfo_children() for w in row.winfo_children()
+                   if w.winfo_class() == "TButton" and w.cget("text") == "核对本条发送…")
+
+        def press_review():
+            review.focus_force()  # Xorg has no window manager.
+            self.root.update()
+            review.event_generate("<space>")
+            self.root.update()
+
+        for field, other, unchanged, cue, replacement in (
+                (e._model_edit, e._port_edit, str(self.app.api.port), "更正模型名", "local"),
+                (e._port_edit, e._model_edit, "local", "端口", "23451" if self.app.api.port != 23451 else "23452")):
+            press_review()
+            self.assertIs(self.root.focus_get(), field)
+            self.assertIn(cue, e.hint.cget("text"))
+            self.assertEqual((field.index("sel.first"), field.index("sel.last")),
+                             (0, field.index("end")))
+            self.assertEqual(other.get(), unchanged)
+            self.assertEqual(self.owner.prepared, [])
+            for key in replacement:
+                field.event_generate("<KeyPress-" + key + ">")
+                field.event_generate("<KeyRelease-" + key + ">")
+            self.root.update()
+            self.assertEqual(field.get(), replacement)
+
+        press_review()
+        self.assertEqual(len(self.owner.prepared), 1)
+        self.assertEqual(e.offer.text, body)
+        self.click("取消")
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), body)
+        self.assertEqual(prefs.load().status, "missing")
+        self.assertEqual(self.owner.approved, [])
+        self.intact()
+
     def test_long_preflight_reads_from_visible_first_character_without_sending(self):
         from tkinter.scrolledtext import ScrolledText
         body = "甲：请核对这份草稿。\n" + "\n".join(f"第 {n} 段：单次文字预览。" for n in range(1, 65)) + "\n末尾保留  "

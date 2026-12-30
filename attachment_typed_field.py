@@ -634,6 +634,13 @@ def _verified_numeric_xlsx_cells(confirmed):
                  if type(loc) is XlsxCell and kind in ("number", "text"))
 
 
+def _unit_location(where, prefix, suffix):
+    # Use only markers already accepted by the operation's grammar; do not
+    # quote an original number, infer a currency, or choose a "correct" unit.
+    label = f"单位前缀 {prefix}" if prefix else f"单位后缀 {suffix}" if suffix else "未标注单位"
+    return f"{where}：{label}。"
+
+
 def check_mixed_count(request, originals, *, sealed_manifest):
     """Sum only explicitly requested counts; never coerce an Office cell or partial batch."""
     from attachment_numeric_comparison import CountTotal, _COUNT, _COUNT_FIELDS
@@ -665,6 +672,7 @@ def check_mixed_count(request, originals, *, sealed_manifest):
             counts.append((int(matched["count"].replace(",", "")), matched["unit"], where, value))
     if len({unit for _, unit, _, _ in counts}) > 1:
         problems.append("单位不一致；不换算，也不补全未标注的单位。")
+        problems.extend(_unit_location(where, None, unit) for _, unit, where, _ in counts)
     if problems:
         return FieldCheck("count-total", "\n".join(["未合计：整批原件不满足条件，不显示部分值或小计。",
                                                    *problems, "未调用模型。"]))
@@ -714,6 +722,7 @@ def check_mixed_numeric(request, originals, *, sealed_manifest):
         records.append((number, units, where, value, slot))
     if len({units for _, units, _, _, _ in records}) > 1:
         problems.append("单位不一致；不换算，也不补全未标注的单位或币种。")
+        problems.extend(_unit_location(where, *units) for _, units, where, _, _ in records)
     if problems:
         return FieldCheck("numeric-compare", "\n".join(["未比较数值：整批原件不满足条件，不显示部分值或排名。",
                                                         *problems, "未调用模型。"]))

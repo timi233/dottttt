@@ -232,7 +232,7 @@ function selectWorkbenchTask(id){
  if(location.hash!==hash)history.replaceState(history.state,'',location.pathname+location.search+hash);
 }
 let passiveRefreshPending=false,wordCheckDraftTask=null,queuedUploadRead=null;
-const wordCheckPending=new Map();  // This page only; never use persistent browser storage.
+const wordCheckDrafts=new Map(),wordCheckPending=new Map();  // This page only; never use persistent browser storage.
 let sourceSet='',previewGeneration=0,previewController=null,sourceReturn=null,sourceTableSensitive=false;
 let sourceOpeners=[],wordCitationKey='',xlsxCitationKey='',resultKey='';
 // Keep the active pick's File wrappers strongly held: WebKit may recover a
@@ -943,7 +943,14 @@ function updateWordCheckPrompt(){
  el('wordCheckPreview').textContent=field?'新任务将核对：'+wordCheckPrompt(field):'请输入原文上写的字段名。';
  el('wordCheckSubmit').disabled=busy||!field||wordCheckPending.has(selected);
 }
-el('wordCheckField').oninput=updateWordCheckPrompt;
+el('wordCheckField').oninput=()=>{
+ const field=el('wordCheckField').value;
+ if(wordCheckDraftTask){
+  if(field)wordCheckDrafts.set(wordCheckDraftTask,field);
+  else wordCheckDrafts.delete(wordCheckDraftTask);
+ }
+ updateWordCheckPrompt();
+};
 el('focusWordCheck').onclick=()=>{
  if(!el('wordCheck').hidden&&!el('wordCheckField').disabled)el('wordCheckField').focus();
 };
@@ -958,7 +965,7 @@ function drawWordCheck(task,withheld){
  el('wordCheck').hidden=!canUse;
  const current=canUse?task.batch_id:null;
  if(current!==wordCheckDraftTask){
-  el('wordCheckField').value='';wordCheckDraftTask=current;
+  el('wordCheckField').value=wordCheckDrafts.get(current)||'';wordCheckDraftTask=current;
  }
  const pending=canUse?wordCheckPending.get(current):null;
  el('wordCheckField').disabled=busy||!!pending;
@@ -1277,7 +1284,7 @@ function wordCheckMatches(source,files,receipt){
     file?.filename===files[i].filename&&file?.sha256===files[i].sha256&&file.status==='ready');
 }
 function showWordCheck(source,receipt){
- wordCheckPending.delete(source.batch_id);
+ wordCheckDrafts.delete(source.batch_id);wordCheckPending.delete(source.batch_id);
  items=[receipt,...items.filter(item=>item.batch_id!==receipt.batch_id)];selectWorkbenchTask(receipt.batch_id);
  notice('已打开对这批原件的核对任务。原任务未改动。');
  requestAnimationFrame(()=>{if(selected===receipt.batch_id&&!el('wordCheckOrigin').hidden)el('wordCheckOrigin').focus()});
