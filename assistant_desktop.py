@@ -7158,9 +7158,32 @@ class AssistantWindow:
                     entry.selection_range(0, "end")
                     def expand():
                         value, position = entry.get(), entry.index("insert")
+                        bounds = ((entry.index("sel.first"), entry.index("sel.last"))
+                                  if entry.selection_present() else None)
                         entry.destroy()
                         expand_button.destroy()
-                        open_multiline(value, f"1.0 + {position} chars")
+
+                        def text_index(offset):
+                            # A paste may contain line breaks even in an Entry.
+                            # Use Tk columns: "+ N chars" traverses astral characters
+                            # differently from Entry indices on Tk 8.
+                            if "\n" not in value:
+                                return f"1.{offset}"
+                            for number, line in enumerate(value.split("\n"), 1):
+                                width = int(dialog.tk.call("string", "length", line))
+                                if offset <= width:
+                                    return f"{number}.{offset}"
+                                offset -= width + 1
+                            return "end-1c"
+
+                        open_multiline(value, text_index(position))
+                        if bounds:
+                            first, last = bounds
+                            editor = dialog.entry
+                            editor.tag_add("sel", text_index(first), text_index(last))
+                            if editor.tk.call("info", "commands", "::tk::TextAnchor"):
+                                editor.mark_set(editor.tk.call("::tk::TextAnchor", editor),
+                                                text_index(last if position == first else first))
                         dialog.initial_focus = dialog.entry
                         dialog.entry.focus_set()
                     expand_button = ttk.Button(area, text="多行编辑", command=expand)

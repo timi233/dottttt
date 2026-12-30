@@ -908,8 +908,8 @@ class Desktop:
                 view.tag_configure("source_line", background="#d3e9da", foreground="#172a1e")
 
                 def jump(_event=None):
-                    view.tag_remove("source_line", "1.0", "end")
                     if not still_selected():
+                        view.tag_remove("source_line", "1.0", "end")
                         message.set("已切换附件或任务，请重新打开原文。")
                         return "break"
                     raw = line_entry.get().strip()
@@ -928,6 +928,8 @@ class Desktop:
                             end = before_lf
                     if view.compare(start, "==", end):
                         end = f"{start} +1c"
+                    # Keep the last valid passage marked while a typo is corrected.
+                    view.tag_remove("source_line", "1.0", "end")
                     view.tag_add("source_line", start, end)
                     # The visible locator and the next keyboard selection must
                     # start at the same original character.

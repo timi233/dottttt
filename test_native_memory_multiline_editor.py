@@ -195,3 +195,95 @@ class MultilineMemory(unittest.TestCase):
         with TemporaryDirectory() as tmp, patch.object(AssistantAPI, "request", record), patch(
                 "server.ask_model", side_effect=AssertionError("no inference")):
             ui.run_app(Path(tmp)/"synthetic.sqlite", visit)
+
+    def test_expand_selected_range_keeps_reverse_anchor_and_exact_edit(self):
+        from evidence.desktop.frozen_unix_acceptance import loopback_only_linux
+        loopback_only_linux()
+        ui = native.OrdinaryMemoryNative()
+        original, neighbor = "🐸下次复核东库时间", "🐸下次复核西库时间"
+        writes, ids = [], []
+        real = AssistantAPI.request
+        phase = 0
+
+        def observe(api, path, data=None, **kw):
+            if data is not None:
+                writes.append((path, dict(data)))
+            return real(api, path, data, **kw)
+
+        def visit(app):
+            nonlocal phase
+            if not app.snapshot or app.active:
+                return False
+            if phase == 0:
+                ids.extend(real(app.api, NOTE, {"text": s})["id"] for s in (original, neighbor))
+                app.refresh()
+            elif phase == 1:
+                if len(app.snapshot["memory"]) != 2:
+                    return False
+                _, box, _ = ui.open_panel(app)
+                idx = [r["id"] for r in app._memory_rows].index(ids[0])
+                box.selection_clear(0, "end")
+                box.selection_set(idx)
+                box.event_generate("<<ListboxSelect>>")
+                app.root.update_idletasks()
+                errors = []
+
+                def interact():
+                    dlg = next((w for w in app.root.winfo_children() if w.winfo_class() == "Toplevel"
+                                and w.title() == "编辑记忆" and w.winfo_viewable() and w.grab_current() is w), None)
+                    if not dlg:
+                        app.root.after(10, interact)
+                        return
+                    try:
+                        entry = dlg.entry
+                        entry.focus_force()
+                        dlg.update()
+                        entry.selection_clear()
+                        # Pasted text can contain a line break even in a ttk.Entry.
+                        entry.insert(0, "备注\n")
+                        column = int(entry.tk.call("string", "length", "🐸下次复核"))
+                        first = len("备注\n") + column
+                        last = first + 2
+                        entry.icursor(last)
+                        entry.event_generate("<Shift-Left>")
+                        entry.event_generate("<Shift-Left>")
+                        self.assertEqual((entry.index("sel.first"), entry.index("sel.last"), entry.index("insert")),
+                                         (first, last, first))
+                        ui.click(dlg, "多行编辑")
+                        editor = dlg.entry
+                        self.assertEqual(tuple(map(str, editor.tag_ranges("sel"))), (f"2.{column}", f"2.{column + 2}"))
+                        self.assertEqual(editor.index("insert"), f"2.{column}")
+                        dlg.update()
+                        editor.event_generate("<Shift-Right>")
+                        self.assertEqual(editor.get("sel.first", "sel.last"), "库")
+                        editor.event_generate("<KeyPress-A>")
+                        self.assertEqual(editor.get("1.0", "end-1c"), "备注\n🐸下次复核东A时间")
+                        self.assertFalse(writes, "switching editors or replacing a selection must not submit")
+                        ui.click(dlg, "保存")
+                    except Exception as exc:
+                        errors.append(exc)
+                        dlg.cancel()
+                def timeout():
+                    errors.append(AssertionError("missing active edit-memory dialog"))
+                    for child in app.root.winfo_children():
+                        if child.winfo_class() == "Toplevel":
+                            child.cancel()
+                alarm = app.root.after(2500, timeout)
+                try:
+                    app.root.after(10, interact)
+                    ui.click(app.panels["memory"][0], "编辑所选")
+                finally:
+                    app.root.after_cancel(alarm)
+                if errors:
+                    raise errors[0]
+            else:
+                self.assertEqual([(p, d["id"], d["text"]) for p, d in writes], [(NOTE, ids[0], "备注\n🐸下次复核东A时间")])
+                self.assertEqual({r["id"]: r["text"] for r in real(app.api, BASE)["memory"]},
+                                 {ids[0]: "备注\n🐸下次复核东A时间", ids[1]: neighbor})
+                return True
+            phase += 1
+            return False
+
+        with TemporaryDirectory() as tmp, patch.object(AssistantAPI, "request", observe), patch(
+                "server.ask_model", side_effect=AssertionError("no inference")):
+            ui.run_app(Path(tmp) / "synthetic.sqlite", visit)

@@ -83,6 +83,11 @@ _PER_FILE_VALUE_QUESTIONS = (
 )
 
 
+# Asking for the provenance already printed next to every original value
+# does not expand this operation. Consume the suffix in full, so a filter or
+# second operation after it still fails instead of being silently dropped.
+_ZH_CITED_VALUE_LIST = r"的(?:原文值|原始值)(?:[，,] *(?:并)?(?:标明|注明)(?:出处|来源))?"
+
 # Scope-first instructions list raw values per original, never a common
 # value or comparison. Parse every remaining character as a quoted list.
 _SCOPE_FIRST_VALUE_LISTS = (
@@ -93,7 +98,7 @@ _SCOPE_FIRST_VALUE_LISTS = (
                 r"what are the original values of ", re.ASCII | re.IGNORECASE),
      re.compile(r"\?")),
     (re.compile(r"这([两二三四五六七八2-8])份附件[，,] *(?:请)?逐份列出 *"),
-     re.compile(r"的(?:原文值|原始值)[。.]?")),
+     re.compile(_ZH_CITED_VALUE_LIST + r"[。.]?")),
     (re.compile(r"for each of these (two|three|four|five|six|seven|eight|[2-8]) attachments, "
                 r"(?:please )?list the original values of ", re.ASCII | re.IGNORECASE),
      re.compile(r"[.]?")),
@@ -132,7 +137,7 @@ class MixedFieldValues:
             if len(text) > 1024 or _unsafe(text):
                 raise ValueError()
             count = _source_count(prefix[1])
-            fields = tuple(_quoted_fields(text[prefix.end():], re.compile(r"的(?:原文值|原始值)[。？?]?")))
+            fields = tuple(_quoted_fields(text[prefix.end():], re.compile(_ZH_CITED_VALUE_LIST + r"[。？?]?")))
             if not 2 <= count <= 8 or not 1 <= len(fields) <= 8:
                 raise ValueError()
             return cls(fields, count)

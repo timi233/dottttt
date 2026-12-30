@@ -484,6 +484,12 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     const emptyContinuation = from === elements.again && doc.activeElement === doc.body;
     if ((!emptyContinuation && doc.activeElement !== from) || !doc.hasFocus() || doc.hidden) return action();
     clearKeyboardFocus();
+    // A keyboard send may fail its preflight before ever submitting. The old
+    // editor must still be scrubbed. Save only its viewport/selection offsets,
+    // never the text, and use them only on this same, live keyboard action.
+    const range = from === elements.draft && action === machine.send
+      ? {start: from.selectionStart, end: from.selectionEnd, direction: from.selectionDirection,
+          top: from.scrollTop, left: from.scrollLeft} : null;
     const ticket = {from};
     keyboardFocus = ticket;
     doc.addEventListener('focusin', movedFocus);
@@ -503,7 +509,15 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
         else if (machine.getView().canStartAnother) elements.again.focus();
         return;
       }
-      if (phase === 'unsent') elements.draft.focus();
+      if (phase === 'unsent') {
+        const editor = elements.draft;
+        editor.focus();
+        if (range) {
+          editor.setSelectionRange(range.start, range.end, range.direction);
+          editor.scrollTop = range.top;
+          editor.scrollLeft = range.left;
+        }
+      }
       else if (CAN_CHECK.has(phase)) elements.check.focus();
       else if (RELAY_RECOVER.has(phase)) elements.revise.focus();
       else if (FINISHED.has(phase) && phase !== 'done') {

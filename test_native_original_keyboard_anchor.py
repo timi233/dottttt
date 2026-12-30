@@ -21,7 +21,10 @@ class OriginalKeyboardAnchor(unittest.TestCase):
     def test_read_from_explicitly_located_original_line(self):
         self.check_reader(jump=True)
 
-    def check_reader(self, *, jump):
+    def test_invalid_locator_keeps_last_verified_passage_until_correction(self):
+        self.check_reader(jump=True, invalid=True)
+
+    def check_reader(self, *, jump, invalid=False):
         from tkinter import ttk
         from tkinter.scrolledtext import ScrolledText
 
@@ -97,10 +100,16 @@ class OriginalKeyboardAnchor(unittest.TestCase):
                 entry, = (w for w in children if isinstance(w, ttk.Entry))
                 self.assertEqual(reader.get("1.0", "end-1c"), body)
                 self.assertEqual(reader.cget("state"), "disabled")
-                win.focus_force()
+                def focus_for_keys(widget):
+                    # The isolated X11 display has no window manager. A
+                    # newly mapped transient may not yet own keyboard focus;
+                    # settle real focus events before synthesizing keystrokes.
+                    widget.focus_force()
+                    win.update()
+                    self.assertIs(win.focus_get(), widget, "keyboard event target did not receive focus")
+
                 def keyboard_select(row):
-                    reader.focus_set()
-                    self.assertIs(win.focus_get(), reader)
+                    focus_for_keys(reader)
                     reader.event_generate("<Shift-Right>")
                     win.update_idletasks()
                     self.assertEqual(tuple(map(str, reader.tag_ranges("sel"))),
@@ -112,16 +121,43 @@ class OriginalKeyboardAnchor(unittest.TestCase):
                 else:
                     # Simulate moving to the end first. Locating a different row
                     # must replace the former selection and keyboard starting point.
-                    reader.focus_set()
+                    focus_for_keys(reader)
                     reader.event_generate("<Control-End>")
                     reader.event_generate("<Shift-Left>")
                     entry.delete(0, "end")
                     entry.insert(0, "49")
-                    entry.focus_set()
+                    focus_for_keys(entry)
                     entry.event_generate("<Return>")
                     win.update_idletasks()
                     self.assertEqual(reader.get(*reader.tag_ranges("source_line")), label + "原文第49行")
                     keyboard_select(49)
+                    if invalid:
+                        # A failed new lookup must not erase the visible mark on
+                        # the last located passage or silently select a different one.
+                        last_view = reader.yview()
+                        for entered, diagnostic in (("4x", "请输入有效的原文行号。"),
+                                                    ("86", "原文只有 85 行。")):
+                            focus_for_keys(entry)
+                            entry.delete(0, "end")
+                            entry.insert(0, entered)
+                            entry.event_generate("<Return>")
+                            win.update_idletasks()
+                            labels = [w for w in children if isinstance(w, ttk.Label)
+                                      and w.cget("textvariable")]
+                            self.assertIn(diagnostic, [str(win.getvar(w.cget("textvariable"))) for w in labels])
+                            self.assertEqual(tuple(map(str, reader.tag_ranges("source_line"))),
+                                             ("49.0", str(reader.index("49.end"))),
+                                             "invalid locator erased the verified passage")
+                            self.assertIs(win.focus_get(), entry)
+                            self.assertEqual(entry.get(), entered)
+                            self.assertEqual(reader.yview(), last_view)
+                        entry.delete(0, "end")
+                        entry.insert(0, "61")
+                        entry.event_generate("<Return>")
+                        win.update_idletasks()
+                        self.assertEqual(reader.get(*reader.tag_ranges("source_line")), label + "原文第61行")
+                        self.assertEqual(str(reader.index("insert")), "61.0")
+                focus_for_keys(reader)
                 reader.event_generate("<Escape>")
                 self.assertFalse(win.winfo_exists())
                 view.win.tk.call(view.win.protocol("WM_DELETE_WINDOW"))

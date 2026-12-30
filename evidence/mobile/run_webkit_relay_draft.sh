@@ -8,6 +8,7 @@ case "${1:-relay-draft}" in
   enrolled-readiness) module=evidence.mobile.test_enrolled_readiness_presenter_webkit ;;
   enrolled-native-browser) module=evidence.mobile.test_enrolled_native_browser_webkit ;;
   enrolled-invite-detach) module=evidence.mobile.test_enrolled_invite_detach ;;
+  phone-unsent-editing-range) module=evidence.mobile.test_phone_unsent_editing_range_webkit ;;
   phone-pending-reading) module=evidence.mobile.test_phone_pending_reading_webkit ;;
   phone-long-reply-jump) module=evidence.mobile.test_phone_long_reply_jump_webkit ;;
   phone-reference-reading) module=evidence.mobile.test_phone_reference_reading_webkit ;;
@@ -67,6 +68,7 @@ case "${1:-relay-draft}" in
   memory-browse-entry) module=evidence.browser.check_memory_browse_entry_webkit ;;
   memory-line-search) module=evidence.browser.check_memory_line_search_webkit ;;
   alert-list-reader) module=evidence.browser.check_alert_list_reader_webkit ;;
+  alert-record-return) module=evidence.browser.check_alert_record_return_webkit ;;
   memory-edit-correction) module=evidence.browser.check_memory_edit_correction_webkit ;;
   memory-edit-identity) module=evidence.browser.check_memory_edit_identity_webkit ;;
   memory-live-correction) module=evidence.browser.check_memory_live_correction_webkit ;;

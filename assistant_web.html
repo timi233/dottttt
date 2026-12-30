@@ -3752,7 +3752,14 @@ function drawReminders(rows){
 }
 
 let alertCards=new Map(),alertJumpVersion=0;
-let alertRecordCheck=null;
+let alertRecordCheck=null,alertReturn=null;
+function clearAlertReturn(){
+ const old=alertReturn;alertReturn=null;
+ if(!old)return;
+ const focused=document.activeElement===old.button;
+ old.button.remove();
+ if(focused&&old.card.isConnected)old.card.focus({preventScroll:true});
+}
 function hasAlertSource(row){
  return row?.state==='unread'&&isTaskId(row.id)&&isTaskId(row.reminder_id)&&
         isTaskId(row.thread_id)&&isTaskId(row.message_id);
@@ -3822,7 +3829,7 @@ function alertReminderPlan(notice,plans,followups){
  const hits=plans.filter(row=>row?.id===notice.reminder_id),plan=hits[0];
  return hits.length===1&&plan.state==='fired'&&plan.due_at===notice.due_at&&plan.text===notice.text?plan:null;
 }
-async function openAlertRecord(notice,target,kind,epoch,generation){
+async function openAlertRecord(notice,target,kind,epoch,generation,origin){
  const isPlan=kind==='reminder',label=isPlan?'提醒计划':'跟进',list=isPlan?'reminders':'followups';
  if(sending||threadBusy||alertRecordCheck?.id===notice.id)return;
  const currentScope=()=>reviewScopeCurrent(epoch,generation);
@@ -3852,6 +3859,20 @@ async function openAlertRecord(notice,target,kind,epoch,generation){
   if(!unchanged())return;
   const cards=$(list).querySelectorAll('[data-'+kind+'-id="'+target.id+'"]');
   if(controller.signal.aborted||!available(fresh)||!available(state)||cards.length!==1){unavailable();return}
+  clearAlertReturn();
+  const card=cards[0];
+  // Only the original live opener is a return address. A same-caption
+  // sibling, a replacement DOM node or a different workspace never is.
+  if(origin&&$('alerts').contains(origin)){
+   const current=()=>card.isConnected&&$('alerts').contains(origin)&&available(state);
+   const back=btn('返回原通知',()=>{
+    if(alertReturn?.button!==back||!back.isConnected||!current())return;
+    $('alertPanel').open=true;clearAlertReturn();
+    origin.focus({preventScroll:true});origin.scrollIntoView({block:'center',inline:'nearest'});
+   });
+   back.dataset.alertReturn='';back.setAttribute('aria-controls','alerts');
+   card.insertBefore(back,card.querySelector('.line'));alertReturn={button:back,card,current};
+  }
   $(kind+'Panel').open=true;
   cards[0].focus({preventScroll:true});cards[0].scrollIntoView({block:'nearest'});
   say(isPlan?'已定位提醒计划。通知仍未读。':'已定位跟进事项。通知仍未读。');
@@ -3923,8 +3944,8 @@ function drawAlerts(rows,rule){
     link.href='/#task='+r.task_id;link.target='_blank';link.rel='noopener';row.append(link);
    }
    if(hasAlertSource(r))row.append(btn('回到原对话',()=>openAlertConversation(r)));
-   if(followup)row.append(btn('查看跟进',()=>openAlertRecord(r,followup,'followup',epoch,generation)));
-   if(plan)row.append(btn('查看提醒计划',()=>openAlertRecord(r,plan,'reminder',epoch,generation)));
+   if(followup)row.append(btn('查看跟进',e=>openAlertRecord(r,followup,'followup',epoch,generation,e.currentTarget)));
+   if(plan)row.append(btn('查看提醒计划',e=>openAlertRecord(r,plan,'reminder',epoch,generation,e.currentTarget)));
    if(watching)row.append(btn('停止监视',()=>stopWatch(rule),'danger'));
    row.append(btn('标为已读',()=>dismissAlert(r,epoch)));li.append(row);
   }
@@ -4683,6 +4704,7 @@ function draw(){
  drawAlerts(alerts,rule);
  drawFollowups();
  drawReminders(state.reminders);
+ if(alertReturn&&!alertReturn.current())clearAlertReturn();
  drawMemoryList();
  drawActions(state.actions);
  drawDrafts();

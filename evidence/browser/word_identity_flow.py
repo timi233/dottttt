@@ -5,6 +5,7 @@ from playwright.sync_api import expect
 
 from evidence.office.docx_fixture import QUERY, document
 from evidence.browser.word_upload_observation import WordUploadObservation
+from evidence.browser.word_preview_observation import observe_preview
 
 
 def exercise_same_name_identity(page, port):
@@ -54,8 +55,10 @@ def exercise_same_name_identity(page, port):
     # slot; the surrounding text must not be presented as verified.
     third = citations.get_by_role("button", name="查看附件 3 · 正文第 3 段", exact=True)
     third_url = origin + f"/api/tasks/{batch}/sources/2"
-    with page.expect_response(lambda r: r.url == origin + path and r.request.method == "POST") as genuine:
-        second.press("Enter")
+    with observe_preview(page, origin + path) as press_returned:
+        with page.expect_response(lambda r: r.url == origin + path and r.request.method == "POST") as genuine:
+            second.press("Enter")
+            press_returned()
     assert genuine.value.status == 200
     other = genuine.value.json()
     assert other["word_locator"] == {"task_id": batch, "attachment": 2,
