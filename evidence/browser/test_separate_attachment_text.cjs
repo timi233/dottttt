@@ -34,6 +34,9 @@ const releaseGate=()=>{
   // Include the real transient selection feedback and draft lookup used by renderChatFiles.
   segment('let rejectedChatSelection=', 'const initialAttach'),
   segment('const trackedLabels=', 'const deciding='),
+  // Include the actual paste-limit status helper and its input/paste listeners:
+  // switching composer destinations retires that local warning.
+  segment('function clearPromptPasteStatus(){', "$('prompt').addEventListener('compositionstart'"),
   segment('async function api(', 'let memoryLookupVersion'),
   segment('function paintEmptyHistory(', 'function msgList('),
   // This fixture starts with an ordinary selected conversation and no atomic
@@ -120,7 +123,9 @@ const releaseGate=()=>{
  const unsent='  只留在原批次的独立文字\n保留换行  ';
  prepare(unsent);
  const field=$('chatRelationPlanEntity');field.setAttribute('aria-invalid','true');
+ const pasteStatus=$('promptPasteStatus');pasteStatus.textContent='未粘贴：合成旧会话提示';
  await host.select(B);assert(!Object.hasOwn(field,'aria-invalid'),'old validation must retire on conversation switch');
+ assert.equal(pasteStatus.textContent,'','old paste warning must retire on conversation switch');
  assert.equal(plain.value,'');assert(open.hidden);assert.equal(prompt.value,'');
  // Deliberately seed a valid, read-only preview in the other independent
  // composer, then exercise the exact served input listener. This controlled
@@ -133,7 +138,9 @@ const releaseGate=()=>{
  assert.equal($('recurringPrefill').hidden,false);
  assert.equal(vm.runInContext('recurringChatReview.spec.minute',host),'15:30');
  const beforeEdit=generation();
+ pasteStatus.textContent='未粘贴：合成当前会话提示';
  prompt.value='同名 B 的独立主草稿';prompt.dispatchEvent(new Event('input'));
+ assert.equal(pasteStatus.textContent,'','ordinary input must retire the paste warning');
  assert.equal(generation(),beforeEdit+1);
  assert.equal(vm.runInContext('recurringChatReview',host),null);
  assert.equal($('recurringPrefill').hidden,true);
