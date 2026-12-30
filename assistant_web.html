@@ -4545,7 +4545,7 @@ async function decideDraft(r,approve,epoch=state.memory_create_epoch){
 // Free-text filtering is a local projection, not a managed-label lookup, a
 // model query or evidence that a memory was deleted. Keep the full overview
 // and pending-create tracking untouched. Never retain the query in storage.
-let memoryCards=new Map();
+let memoryCards=new Map(),filteredMemoryEdits=new Map();
 function makeMemoryCard(r,epoch,pendingCreate){
  const li=tag('li',null,'record'),old=textOf(r),id=r.id;
  if(isTaskId(id)){li.dataset.memoryId=id;li.tabIndex=-1}
@@ -4635,11 +4635,18 @@ function drawMemoryList(){
  // current overview only, never from a filtered position or a second read.
  const totals=new Map(),seen=new Map();
  for(const r of rows)totals.set(r.text,(totals.get(r.text)||0)+1);
- const cards=new Map();
+ const cards=new Map(),hiddenEdits=new Map();
  for(const r of rows){
-  if(q&&!memorySearchText(r.text).includes(q))continue;
-  const pendingCreate=memoryPointer?.id===r.id,key=JSON.stringify([epoch,r.id,r.text,r.created_at,pendingCreate]);
-  const card=memoryCards.get(key)||makeMemoryCard(r,epoch,pendingCreate),origin=card.querySelector('[data-memory-origin]'),
+  const pendingCreate=memoryPointer?.id===r.id,key=JSON.stringify([epoch,r.id,r.text,r.created_at,pendingCreate]),
+   previous=memoryCards.get(key)||filteredMemoryEdits.get(key);
+  if(q&&!memorySearchText(r.text).includes(q)){
+   // A comparison filter is not Cancel. Keep only an unsaved editor for
+   // an unchanged row still in this overview; detached controls cannot act.
+   const editor=previous?.querySelector('textarea');
+   if(editor&&editor.value!==r.text)hiddenEdits.set(key,previous);
+   continue;
+  }
+  const card=previous||makeMemoryCard(r,epoch,pendingCreate),origin=card.querySelector('[data-memory-origin]'),
    total=totals.get(r.text);
   if(total>1){
    // Rows are newest first; number from the oldest, so an incoming copy
@@ -4659,7 +4666,9 @@ function drawMemoryList(){
   }
   cards.set(key,card);
  }
- const count=q?'匹配 '+cards.size+' / '+rows.length+' 条':'';
+ filteredMemoryEdits=hiddenEdits;
+ const count=q?'匹配 '+cards.size+' / '+rows.length+' 条'+
+  (hiddenEdits.size?'；另有 '+hiddenEdits.size+' 条未保存的编辑，清除筛选可继续。':''):'';
  if($('memFilterCount').textContent!==count)$('memFilterCount').textContent=count;
  $('memFilterClear').disabled=!field.value;
  list.tabIndex=cards.size?0:-1;

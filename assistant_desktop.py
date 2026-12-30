@@ -736,6 +736,8 @@ def _read_attachment_receipt(api,thread,task,state,epoch):
             disposition={
                 "未完成字段核对":"没有字段完成全批核对，原因见原结果。",
                 "部分核对":"仅部分字段完成全批核对，具体字段见原结果。",
+                "未能合计":"未能合计：原报告没有给出整批合计或部分小计，原因见原结果。",
+                "未能排名":"未能排名：原报告没有给出数值排名，原因见原结果。",
             }.get(field_status,"已有原文核对报告；逐项完成范围以原结果为准，不从收件状态推断处理。")
             slot_report="逐份范围见原报告"
     # A service restart (even onto a copy with the same task IDs) or a
@@ -6007,11 +6009,11 @@ class AssistantWindow:
                 mark = self.compose.tk.call("::tk::TextAnchor", self.compose)
                 if str(mark) in self.compose.mark_names():
                     anchor = (mark, self.compose.index(mark))
-            # Reading an earlier part of a saved conversation's draft does
-            # not move its caret. Keep that displayed line separately so a
-            # return to the conversation does not jump to the typing point.
-            reading_at = (self.compose.index("@0,0") if self.chat_id is not None
-                          and self.compose.winfo_viewable() and self.compose.bbox("insert") is None else None)
+            # A parked draft's visible line may differ from its caret, even
+            # before it has a thread ID. park_position already excludes any
+            # unbound first-send/create lifecycle whose identity is uncertain.
+            reading_at = (self.compose.index("@0,0") if self.compose.winfo_viewable()
+                          and self.compose.bbox("insert") is None else None)
             self._draft_positions[self.chat_id] = (epoch, caret, selected, anchor, reading_at)
         self.chat_id = identifier
         self.compose.configure(state="normal")
@@ -7853,11 +7855,16 @@ class AssistantWindow:
         if scope is None:
             self.status.set("暂未核实本机服务；请刷新后创建提醒。")
             return
-        text = self.prompt_text("新建提醒", "提醒你做什么？")
+        text = self.prompt_text("新建提醒", "提醒你做什么？最多 2048 字。")
+        while text and (len(text) > 2048 or "\0" in text):
+            if scope != self._followup_receipt_scope():
+                self.status.set("本机服务已变化，未提交；请重新核对提醒。")
+                return
+            reason = (f"当前 {len(text)} 字，比 2048 字上限多 {len(text) - 2048} 字。"
+                      if len(text) > 2048 else "正文包含空字符。")
+            text = self.prompt_text("新建提醒", reason + "提醒未保存，请修改原文或取消。",
+                                    initialvalue=text)
         if not text:
-            return
-        if len(text) > 2048 or "\0" in text:
-            self.status.set("提醒正文最多 2048 个字符，且不能包含空字符。")
             return
         start = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M")
         value = self.prompt_reminder_time(start)

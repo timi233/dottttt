@@ -624,7 +624,10 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     content.dataset.phase = view.phase;
     if (elements.state.textContent !== title) elements.state.textContent = title;
     if (elements.detail.textContent !== help) elements.detail.textContent = help;
-    elements.draft.setAttribute('aria-invalid', String(Boolean(view.draftIssue)));
+    // The displayed IME candidate is not the last committed draft. Do not
+    // announce that older draft's remaining budget or validation error.
+    const visibleIssue = composing ? null : view.draftIssue;
+    elements.draft.setAttribute('aria-invalid', String(Boolean(visibleIssue)));
     // The live editor owns uncommitted IME text and its selected range.
     // Status/reference changes can repaint without an input event (notably
     // on background return). Never overwrite that buffer with the previous
@@ -664,7 +667,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     elements.form.hidden = view.recovering;
     if (changedQuestion) expandQuestion(false);
     elements.count.textContent = view.remaining + ' 字可用';
-    elements.count.hidden = !writable || !view.draft;
+    elements.count.hidden = !writable || composing || !view.draft;
     // Do not announce every edit as a live alert. Expose the same quiet
     // budget beside the editor and in its description. Count only bounded
     // rejected input in place; never retain the rejected string.
@@ -679,8 +682,8 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     const described = [elements.help.id, elements.detail.id, budgetId].filter(Boolean).join(' ');
     if (elements.draft.getAttribute('aria-describedby') !== described)
       elements.draft.setAttribute('aria-describedby', described);
-    const hint = view.draftIssue === 'length' ? '消息超过 ' + MAX_INPUT + ' 字，请缩短后再发送。'
-      : view.draftIssue ? '消息包含无效字符，请修改后再发送。'
+    const hint = visibleIssue === 'length' ? '消息超过 ' + MAX_INPUT + ' 字，请缩短后再发送。'
+      : visibleIssue ? '消息包含无效字符，请修改后再发送。'
       : held ? '只能查看和选择原文，不能在本次审核下重新发送。'
       : view.phase === 'unsent' ? '未发送 · 草稿只留在本页，离开或断开后会清除。'
       : view.phase === 'scope_pending' ? '发送前重新核对原会话，草稿只留在本页。' : defaultHelp;
@@ -713,8 +716,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
   elements.form.addEventListener('compositionstart', event => {
     if (event.target === elements.draft) {
       composing = true;
-      elements.send.disabled = true;
-      elements.selectExcess.hidden = true;
+      paint(machine.getView());
     }
   });
   elements.form.addEventListener('compositionend', event => {

@@ -147,6 +147,47 @@ def exercise(folder, scenario):
                     case.assertEqual(app.thread_rows,[])
                     case.assertEqual(posts,[])
                     return True
+                if scenario=="already-remembered":
+                    entry.button.invoke()
+                    entry.dialog.focus_force()
+                    app.root.update()
+                    entry.model_var.set("local-first")
+                    entry.port_var.set(str(port))
+                    button=entry._save_button
+                    def activate():
+                        entry.dialog.focus_force()
+                        button.focus_set()
+                        app.root.update()
+                        button.event_generate("<Key-space>")
+                        app.root.update()
+                    profile=entry.preferences
+                    with patch.object(profile,"save",wraps=profile.save) as saves:
+                        activate()
+                        case.assertEqual(saves.call_count,1)
+                        # A second physical activation without changing the
+                        # target must not rewrite this workspace preference.
+                        activate()
+                        case.assertEqual(saves.call_count,1)
+                        case.assertTrue(button.instate(["disabled"]))
+                        entry.model_var.set("local-other")
+                        case.assertTrue(button.instate(["!disabled"]))
+                        entry.model_var.set("local-first")
+                        case.assertTrue(button.instate(["disabled"]))
+                        click_dialog(entry,"关闭")
+                        entry.button.invoke()
+                        app.root.update()
+                        case.assertTrue(entry._save_button.instate(["disabled"]))
+                        case.assertTrue(entry._clear_button.instate(["!disabled"]))
+                        entry.model_var.set("local-other")
+                        button=entry._save_button
+                        case.assertTrue(button.instate(["!disabled"]))
+                        activate()
+                        case.assertEqual(saves.call_count,2)
+                        case.assertEqual(profile.load().selection.name,"local-other")
+                        click_dialog(entry,"关闭")
+                    case.assertEqual(app.compose.get("1.0","end-1c"),ASK)
+                    case.assertEqual(posts,[])
+                    return True
                 if scenario=="edited-preference":
                     entry.button.invoke()
                     entry.model_var.set("synthetic-original")
@@ -322,6 +363,8 @@ class NativeFirstDraftOnboarding(unittest.TestCase):
             child=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),
                                   "--fixture",tmp,scenario],capture_output=True,text=True,timeout=40)
             self.assertEqual(child.returncode,0,child.stdout+child.stderr[-3000:])
+    def test_saved_target_is_not_rewritten_by_unchanged_keyboard_activation(self):
+        self.run_scenario("already-remembered")
     def test_correct_invalid_target_at_the_field_without_extra_navigation_or_save(self):
         self.run_scenario("correct-target-fields")
     def test_editing_saved_target_updates_feedback_without_saving_or_sending(self):

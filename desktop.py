@@ -37,6 +37,23 @@ def incomplete_field_listing_label(result):
     if type(result) is not dict or result.get("mode") != "literal-fields" or type(result.get("text")) is not str:
         return ""
     head = result["text"].partition("\n")[0]
+    # The numeric worker also completes when it publishes only a reason
+    # for withholding the entire batch. Match its generated frame, never
+    # a phrase inside a source value, filename or an ordinary answer.
+    numeric = {
+        "未合计：整批原件不满足条件，不显示部分值或小计。": "未能合计",
+        "未比较数值：整批原件不满足条件，不显示部分值或排名。": "未能排名",
+    }.get(head)
+    if numeric:
+        files = result.get("files")
+        lines = result["text"].split("\n")
+        if (type(files) is list and 2 <= len(files) <= 8 and len(lines) >= 3
+                and all(type(f) is dict and type(f.get("filename")) is str for f in files)
+                and lines[-1] == "未调用模型。" and all(lines[1:-1])):
+            suffixes = {Path(f["filename"]).suffix.lower() for f in files}
+            if len(suffixes) >= 2 and suffixes <= {".txt", ".docx", ".xlsx"}:
+                return numeric
+        return ""
     if re.fullmatch(r"[2-8] 份附件 · 部分核对（未完成全部字段请求） · 完整字段 [1-7]/[2-8]。", head):
         return "部分核对"
     if re.match(r"(?:[2-8] 份附件 · 未完成任何字段 · |未完成字段请求 · )完整字段 0/[1-8]。", head):

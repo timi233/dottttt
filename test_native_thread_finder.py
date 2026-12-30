@@ -155,6 +155,48 @@ class NativeThreadFinder(unittest.TestCase):
         self.assertTrue(all(data is None and any(path.startswith(thread_path(ident))
                             for ident in expected) for path, data in self.paths))
 
+    def test_new_draft_restores_reading_line_after_visiting_saved_chat(self):
+        # Before sending the first message, the user scrolls up to compare
+        # their notes with an existing conversation. The first-send view is
+        # not a saved chat; visiting it again must not jump to its last line.
+        self.root.geometry("740x620")
+        self.root.update()
+        app, editor = self.app, self.app.compose
+        app.new_draft_button.invoke()
+        self.root.update()
+        self.assertIsNone(app.chat_id)
+        body = "\n".join(f"未发送的计划 · 第{i}行" for i in range(1, 91))
+        editor.insert("1.0", body)
+        editor.mark_set("insert", "end-1c")
+        editor.yview("23.0")
+        self.root.update()
+        self.assertEqual(editor.index("@0,0"), "23.0")
+        self.assertIsNone(editor.bbox("insert"))
+        caret = editor.index("insert")
+
+        row = next(i for i, item in enumerate(app.thread_rows) if item["id"] == self.a)
+        box = app.threads
+        box.see(row)
+        self.root.update()
+        _, y, _, height = box.bbox(row)
+        box.event_generate("<ButtonPress-1>", x=8, y=y + height // 2)
+        box.event_generate("<ButtonRelease-1>", x=8, y=y + height // 2)
+        self.settle(lambda: app.chat_id == self.a and not app.active)
+        self.assertEqual(editor.get("1.0", "end-1c"), "只留在 A 的草稿")
+        self.assertTrue(self.paths)
+        self.assertTrue(all(path.startswith(thread_path(self.a)) and data is None
+                            for path, data in self.paths))
+        self.paths.clear()
+
+        app.new_draft_button.invoke()
+        self.root.update()
+        self.assertIsNone(app.chat_id)
+        self.assertEqual(editor.get("1.0", "end-1c"), body)
+        self.assertEqual(editor.index("insert"), caret)
+        self.assertEqual(editor.index("@0,0"), "23.0", "新草稿的阅读位置被重置到末尾")
+        self.assertIsNone(editor.bbox("insert"))
+        self.assertEqual(self.paths, [])
+
     def test_keyboard_reads_selected_identity_in_same_name_results(self):
         w, query, rows, go = self.show()
         w.geometry("360x235")

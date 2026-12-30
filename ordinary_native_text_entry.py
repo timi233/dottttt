@@ -215,6 +215,7 @@ class NativeTextEntry:
                 # Compare the displayed snapshot only. Typing never saves or probes a target.
                 typed = self.model_var.get(), self.port_var.get()
                 saved = self._saved_target(self._pref_view)
+                self._update_save_button(saved)
                 if typed == saved:
                     note = "当前填写与已记目标一致。"
                 elif typed == ("", "") and saved is None:
@@ -268,8 +269,14 @@ class NativeTextEntry:
             self.pref_note.configure(text="未记住目标。只在你点「记住此目标」时保存；不会连接模型。")
         else:
             self.pref_note.configure(text="无法核对已记目标，不能保存或清除。你仍可手填本次目标。")
-        self._save_button.configure(state="normal" if self._pref_view is not None else "disabled")
+        self._update_save_button(saved)
         self._clear_button.configure(state="normal" if saved is not None else "disabled")
+
+    def _update_save_button(self, saved):
+        # A remembered destination is not a pending edit. Do not rewrite the
+        # preference file on a double click, a repeated key, or reopening it.
+        pending = (self.model_var.get(), self.port_var.get()) != saved
+        self._save_button.configure(state="normal" if self._pref_view is not None and pending else "disabled")
 
     def _can_change_preference(self):
         return (not self.closed and self.dialog is not None and self.offer is None
