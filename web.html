@@ -956,10 +956,29 @@ el('focusWordCheck').onclick=()=>{
  if(!el('wordCheck').hidden&&!el('wordCheckField').disabled)el('wordCheckField').focus();
 };
 el('wordCheckOrigin').onclick=event=>{
+ if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
  event.preventDefault();
- const target=el('wordCheckOrigin').getAttribute('href');
- if(!target)return;
- clearUploadSelection();location.hash=target.slice(1);location.reload();
+ const link=event.currentTarget,child=selected,origin=items.find(row=>row.batch_id===child)?.word_check_source;
+ if(busy||link.hidden||!wordCheckTaskId(origin)||link.getAttribute('href')!=='#task='+origin)return;
+ // Return within this page: a full reload erases unrelated unsent drafts and
+ // unconfirmed receipts. Only an original outside the loaded list needs a GET.
+ action(async()=>{
+  let source=items.find(row=>row.batch_id===origin);
+  if(!source){
+   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),6000);
+   try{
+    source=await api('/'+origin,undefined,200,controller.signal);
+    if(source?.batch_id!==origin||source.state!=='complete'||!Array.isArray(source.files))throw Error();
+   }catch{notice('暂时无法核对原任务，仍停留在当前结果。');return true}
+   finally{clearTimeout(timer)}
+   if(selected!==child)return true;
+   items=[source,...items];
+  }
+  const returnFocus=document.activeElement===link;
+  clearUploadSelection();selectWorkbenchTask(origin);draw();
+  if(returnFocus)el('detailHeading').focus();
+  return true;
+ });
 };
 function drawWordCheck(task,withheld){
  const canUse=withheld&&task?.word_check_available===true;

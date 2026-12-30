@@ -124,6 +124,76 @@ class ModelSetupViewport(TestCase):
                     dialog.close()
                     root.update()
 
+    def test_format_result_can_be_read_from_fixed_actions_in_short_window(self):
+        import tkinter as tk
+        from tkinter import font
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("requires an actual Tk display")
+        self.addCleanup(root.destroy)
+        prev = root.tk.call("tk", "scaling")
+        self.addCleanup(lambda: root.tk.call("tk", "scaling", prev))
+        root.tk.call("tk", "scaling", 2)
+        default_font = font.nametofont("TkDefaultFont", root=root)
+        old = default_font.cget("size")
+        self.addCleanup(lambda: default_font.configure(size=old))
+        default_font.configure(size=16)
+        root.update()
+        with TemporaryDirectory() as tmp, mock.patch("desktop_local_model_dialog.read_model_availability") as probe:
+            prefs = LocalModelPreferences(Path(tmp).resolve())
+            d = LocalModelDialog(root, prefs, ModelLaunch(None, DEFAULT_MODEL_URL, "missing"),
+                                 8765, attachment_only=True)
+            try:
+                w = d.window
+                w.geometry("520x380+0+0")
+                w.update()
+                d.toggle.invoke()
+                d.name.set("fixture-local")
+                d.port.set("8765")
+                result = next(label for label in d.layout.labels
+                              if str(label.cget("textvariable")) == str(d.detail))
+
+                def activate_check():
+                    d.check_button.focus_force()
+                    d.layout.canvas.yview_moveto(0)
+                    w.update()
+                    d.check_button.event_generate("<Key-space>")
+                    w.update()
+
+                def result_visible():
+                    x = result.winfo_rootx() + result.winfo_width() // 2
+                    for y in (result.winfo_rooty() + 1,
+                              result.winfo_rooty() + result.winfo_height() - 2):
+                        self.assertIs(w.winfo_containing(x, y), result, d.detail.get())
+
+                activate_check()
+                self.assertIn("不能与当前助理端口相同", d.detail.get())
+                result_visible()
+                self.assertTrue(d.test_button.instate(["disabled"]))
+                self.assertTrue(d.save_button.instate(["disabled"]))
+                d.port.set("11435")
+                activate_check()
+                self.assertIn("格式正确", d.detail.get())
+                result_visible()
+                self.assertTrue(d.save_button.instate(["!disabled"]))
+                self.assertEqual(prefs.load().status, "missing")
+                # Checking the correction was not a write. An explicit later
+                # save should visibly describe the required manual restart.
+                d.save_button.focus_force()
+                d.layout.canvas.yview_moveto(0)
+                w.update()
+                with mock.patch.object(d._messagebox, "askyesno", return_value=True):
+                    d.save_button.event_generate("<Key-space>")
+                    w.update()
+                self.assertEqual(prefs.load().selection.port, 11435)
+                self.assertIn("重新打开", d.detail.get())
+                result_visible()
+                probe.assert_not_called()
+            finally:
+                d.close()
+                root.update()
+
     def test_large_text_review_choice_confirmation_reopen_and_endpoint_change(self):
         import tkinter as tk
         from tkinter import font, messagebox

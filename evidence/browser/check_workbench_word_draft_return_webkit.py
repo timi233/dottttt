@@ -1,12 +1,14 @@
 """Unsent Word field refinements belong to the exact source task, in this tab only."""
+from threading import Event
 from unittest import TestCase, main
 from unittest.mock import patch
 
 from desktop import LocalAPI
 from evidence.browser.check_inline_evidence_refresh_webkit import InlineEvidenceRefresh as Harness
+from evidence.browser.check_task_link_receipt_webkit import press_return
 from evidence.browser.measure_offline_first_turn_webkit import private_display
 from test_docx_evidence import document, item
-from test_word_check_reuse import wait_complete
+from test_word_check_reuse import BLUR, ORIGINALS, REQUEST, wait_complete
 
 
 
@@ -40,6 +42,9 @@ class WordDraftReturn(TestCase):
         with self.observe() as navigation:
             self.b.navigate(base + "#task=" + a)
             self.b.expect("!el('wordCheck').hidden", "original field check did not appear")
+            self.b.act("el('new').click();el('prompt').focus();document.execCommand('insertText',false,'稍后再发的说明');"
+                       "el('prompt').setSelectionRange(2,5,'backward')")
+            choose(a)
             type_field("框材")
             choose(b)
             self.b.expect("el('wordCheckField').value===''", "field should be empty")
@@ -63,13 +68,56 @@ class WordDraftReturn(TestCase):
         self.assertEqual([(t['word_check_source'],t['instruction']) for t in children],
                          [(a,'逐份查 Word 原文字段：「框材」')])
         with self.observe() as after:
-            choose(a)
+            self.b.act("el('wordCheckOrigin').focus()")
+            press_return(self.b.view)
+            self.b.expect(f"location.hash==='#task={a}'&&!el('wordCheck').hidden&&!busy",
+                          "backlink did not return to the exact original")
+            self.b.expect("el('prompt').value==='稍后再发的说明'&&el('prompt').selectionStart===2&&"
+                          "el('prompt').selectionEnd===5&&el('prompt').selectionDirection==='backward'",
+                          "opening the original from the verified child discarded the independent draft")
             self.b.expect("el('wordCheckField').value===''", "field should be empty")
             choose(b)
             self.b.expect("el('wordCheckField').value==='衬布'", "B lost its draft")
             self.b.navigate(base + "#task=" + b)
             self.b.expect("!el('wordCheck').hidden&&el('wordCheckField').value===''", "field draft survived page exit")
         self.assertFalse([p for m,p,_ in after if m == "POST" or "/sources/" in p])
+        model.assert_not_called()
+
+    def test_reopened_child_reads_only_older_exact_original_or_stays_on_result(self):
+        model = self.enterContext(patch("server.ask_model", side_effect=AssertionError("offline")))
+        api = LocalAPI(self.srv.server_port)
+        source = api.create(BLUR, 3)["batch_id"]
+        for i, raw in enumerate(ORIGINALS, 1):
+            api.request(api.path(source) + "/files", item("同名.docx", raw, i))
+        original = wait_complete(api, source)
+        for i in range(100):
+            self.srv.workbench.new({"instruction": "较新任务 " + str(i), "expected": 1})
+        child = self.srv.workbench.word_check(source, REQUEST)["batch_id"]
+        checked = wait_complete(api, child)
+        self.assertEqual(checked["word_check_source"], source)
+        self.assertNotIn(source, [t["batch_id"] for t in api.tasks()])
+        self.b.navigate(f"http://127.0.0.1:{self.srv.server_port}/#task={child}")
+        self.b.expect(f"selected==='{child}'&&!el('wordCheckOrigin').hidden&&!busy",
+                      "verified child deep link not ready")
+        self.b.act("el('new').click();el('prompt').focus();document.execCommand('insertText',false,'不应丢失');"
+                   + f"""document.querySelector('[data-task-id="{child}"] button').click()""")
+        fail = Event()
+        fail.set()
+        with self.observe(source, drop=fail) as reads:
+            self.b.act("el('wordCheckOrigin').focus()")
+            press_return(self.b.view)
+            self.b.expect(f"selected==='{child}'&&!busy&&el('notice').innerText.includes('仍停留')&&"
+                          "el('prompt').value==='不应丢失'&&!el('result').hidden", "failed read abandoned current result")
+            self.assertEqual([p for m,p,_ in reads if p == api.path(source)], [api.path(source)])
+            fail.clear()
+            press_return(self.b.view)
+            self.b.expect(f"selected==='{source}'&&!busy&&!el('wordCheck').hidden&&"
+                          "document.activeElement===el('detailHeading')&&el('prompt').value==='不应丢失'",
+                          "older exact original not opened in this page")
+        self.assertEqual([p for m,p,_ in reads if p == api.path(source)], [api.path(source)] * 2)
+        self.assertFalse([p for m,p,_ in reads if m == "POST" or "/sources/" in p or p == "/"])
+        self.assertEqual(api.task(source), original)
+        self.assertEqual(api.task(child), checked)
         model.assert_not_called()
 
 if __name__ == "__main__":

@@ -141,6 +141,60 @@ class RecentHistoryPosition(unittest.TestCase):
                     b.expect("d.value==="+json.dumps(local_text)+"&&d.selectionStart===2&&d.selectionEnd===6",
                              "draft text and selection untouched")
 
+    def test_local_interruption_does_not_claim_a_desktop_permission_change(self):
+        with self.long_history() as (b, probe, local_text, wire, before, _control, _phone):
+            b.activate('#history-action')
+            b.expect("!hist.hidden&&hist.children.length===6", "explicit first read")
+            self.assertEqual(wire.count(READ),1)
+            # Hold only delivery of one genuine successful metadata response;
+            # allow the existing independent display lease to expire normally.
+            b.act("""window.originalFetch=window.fetch;window.fetch=async(...args)=>{
+              const r=await originalFetch(...args);
+              if(String(args[0]).endsWith('/history/bootstrap')&&r.ok)
+                await new Promise(resolve=>window.releaseReview=resolve);
+              return r;};d.focus();d.setSelectionRange(2,6,'backward')""")
+            b.expect("typeof releaseReview==='function'","one successful live metadata check in flight")
+            b.expect("hist.hidden&&!hist.textContent","unconfirmed reader is scrubbed")
+            caption=probe.read("document.querySelector('#history-status').textContent","local timeout explanation")
+            self.assertIn("未能核对",caption,"a local display timeout is not evidence that the desktop grant changed")
+            self.assertNotIn("已变更",caption)
+            b.act("window.fetch=originalFetch;releaseReview()")
+            b.spin(.3)
+            b.expect("hist.hidden&&!hist.textContent&&document.activeElement===d&&"
+                     "d.selectionDirection==='backward'&&d.selectionStart===2&&d.selectionEnd===6",
+                     "late metadata must not restore the reader or alter the active draft")
+            self.assertEqual(wire.count(READ),1)
+            b.activate('#history-action')
+            b.expect("!hist.hidden&&hist.children.length===6","same grant works only after explicit reopen")
+            self.assertEqual(wire.count(READ),2)
+            gtk=CDLL('libgtk-3.so.0')
+            bind(gtk,'gtk_widget_hide',None,c_void_p)(b.window)
+            b.expect("document.hidden&&hist.hidden&&!hist.textContent","actual app switch scrubs the reader")
+            bind(gtk,'gtk_widget_show_all',None,c_void_p)(b.window)
+            bind(gtk,'gtk_window_present',None,c_void_p)(b.window)
+            b.expect("!document.hidden&&document.hasFocus()","return to the same tab")
+            caption=probe.read("document.querySelector('#history-status').textContent","return explanation")
+            self.assertIn("切到后台",caption)
+            self.assertIn("重新",caption)
+            b.expect("hist.hidden&&!hist.textContent&&d.value==="+json.dumps(local_text)+
+                     "&&d.selectionStart===2&&d.selectionEnd===6&&d.selectionDirection==='backward'",
+                     "no redisclosure or damage to the unsent draft")
+            self.assertEqual(wire.count(READ),2)
+            # A later background on an already closed reader should neither
+            # inspect nor claim that currently visible rows were just cleared.
+            b.activate('#history-action')
+            b.expect("!hist.hidden&&hist.children.length===6","explicit reopen after real app switch")
+            self.assertEqual(wire.count(READ),3)
+            b.activate('#history-action')
+            b.expect("hist.hidden&&!hist.textContent","manual close")
+            bind(gtk,'gtk_widget_hide',None,c_void_p)(b.window)
+            b.expect("document.hidden","second background")
+            bind(gtk,'gtk_widget_show_all',None,c_void_p)(b.window)
+            bind(gtk,'gtk_window_present',None,c_void_p)(b.window)
+            b.expect("!document.hidden&&document.hasFocus()","second return")
+            self.assertNotIn("切到后台",probe.read("document.querySelector('#history-status').textContent","idle reader"))
+            self.assertEqual(wire.count(READ),3)
+
 
 if __name__=='__main__':
     unittest.main()

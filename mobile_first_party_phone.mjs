@@ -1339,6 +1339,8 @@ function mountHistoryReader() {
   const idle = '只读电脑单独授权时的文字，最多 6 条。不含模型生成的回复、附件或记忆。';
   const denied = '未取得有效阅读授权。请在电脑上单独允许这台设备查看最近对话。';
   const changed = '阅读授权已变更，原记录已清除。再次查看需要重新点开。';
+  const unconfirmed = '未能核对阅读状态，已收起记录。要再次查看，请重新点开。';
+  const background = '切到后台后，这页已清除刚才显示的记录。要继续阅读，请重新点「查看最近对话」。';
   const offlineText = '未能核对阅读授权，记录未显示。连接恢复后可重新点开。';
   let owner = null, timer = 0, expiry = 0;
   const active = op => op === owner && !op.signal.aborted && !document.hidden;
@@ -1385,7 +1387,8 @@ function mountHistoryReader() {
     const remaining = Math.min(grant.limit-performance.now(), 4500);
     if (remaining <= 0) { close(changed); return; }
     clearTimeout(expiry);
-    expiry = setTimeout(() => {if (owner === op) close(changed);}, remaining);
+    // A local display timeout is not confirmation that the desktop grant changed.
+    expiry = setTimeout(() => {if (owner === op) close(unconfirmed);}, remaining);
     timer = setTimeout(async () => {
       if (!active(op)) return;
       const fresh = await inspect(op);
@@ -1438,7 +1441,9 @@ function mountHistoryReader() {
     } catch { if (active(op)) close(offlineText); }
   }
   action.addEventListener('click', () => {if (owner) close(); else void open();});
-  document.addEventListener('visibilitychange', () => {if (document.hidden) close();});
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) close(!list.hidden ? background : idle);
+  });
   window.addEventListener('pagehide', () => close());
   window.addEventListener('offline', () => close(offlineText));
   panel.hidden = false; close();

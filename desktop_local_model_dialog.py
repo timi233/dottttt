@@ -201,7 +201,10 @@ class _SettingsLayout:
         low = self.canvas.canvasy(0)
         height = self.canvas.winfo_height()
         bottom = top + widget.winfo_height()
-        target = top if top < low else bottom - height if bottom > low + height else None
+        # A wrapped result may gain lines during this same layout pass.
+        # Read labels from their first line rather than aligning their old end.
+        target = top if widget.winfo_class() == "TLabel" or top < low else (
+            bottom - height if bottom > low + height else None)
         if target is not None:
             self.canvas.yview_moveto(max(0, target) / max(1, self.body.winfo_height()))
 
@@ -310,6 +313,8 @@ class LocalModelDialog:
             widget = ttk.Label(body, textvariable=var, wraplength=460, justify="left")
             widget.pack(fill="x", pady=5)
             self.layout.labels.append(widget)
+            if var is self.detail:
+                self._format_result = widget
         actions = self.layout.footer
         self.check_button = ttk.Button(actions, text="仅检查设置", command=self.check, width=0)
         self.test_button = ttk.Button(actions, text="测试连接", command=self.test_connection,
@@ -370,11 +375,19 @@ class LocalModelDialog:
         if self.service_check.busy:
             self._probe_job = self.window.after(60, self._poll_service_check)
 
+    def _show_format_result(self, text):
+        self.detail.set(text)
+        # The actions stay fixed while the form scrolls. Surface an explicit
+        # check/save outcome in the readable pane, not just in its StringVar.
+        # Do not move focus on field edits or asynchronous connection updates.
+        self._format_result.focus_set()
+        self.layout._queue_reveal()
+
     def check(self):
         try:
             value = self.preview.check(*self._fields())
         except ValueError as exc:
-            self.detail.set(str(exc))
+            self._show_format_result(str(exc))
             self.save_button.configure(state="disabled")
             self._render_service_check()
             return
@@ -382,10 +395,10 @@ class LocalModelDialog:
         suffix = ("格式正确。连接测试为选做，不影响保存。" if value is not None
                   else "格式正确：下次保持离线。")
         if self.preview.saved.status not in {"missing", "configured", "offline"}:
-            self.detail.set(suffix + " 原设置无法安全核对，仅预览，不会覆盖。")
+            self._show_format_result(suffix + " 原设置无法安全核对，仅预览，不会覆盖。")
             return
         review = (" 附件问答：" + _REVIEW_LABELS[value.attachment_review_mode] + "。") if value else ""
-        self.detail.set(suffix + review + " 保存后仅在下次手动启动时生效。")
+        self._show_format_result(suffix + review + " 保存后仅在下次手动启动时生效。")
         self.save_button.configure(state="normal")
 
     def apply(self):
@@ -403,7 +416,7 @@ class LocalModelDialog:
         try:
             self.preview.apply(*fields, confirmed=True)
         except ValueError as exc:
-            self.detail.set(str(exc))
+            self._show_format_result(str(exc))
             self.save_button.configure(state="disabled")
             return
         self._applied = True
@@ -416,7 +429,7 @@ class LocalModelDialog:
         self.port_field.configure(state="disabled")
         for button in self.review_choices:
             button.configure(state="disabled")
-        self.detail.set("已保存。关闭整个助理窗口并重新打开后，附件问答会使用这份设置；普通聊天保持离线。"
+        self._show_format_result("已保存。关闭整个助理窗口并重新打开后，附件问答会使用这份设置；普通聊天保持离线。"
                         if self._attachment_only else
                         "已保存。想现在切换时，请先从「本机服务」退出，再手动打开助理。")
 

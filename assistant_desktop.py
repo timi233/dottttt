@@ -1227,12 +1227,12 @@ def brief(text, limit=56):
     return " ".join(str(text or "").split())[:limit] or "（空）"
 
 
-def _distinct_list_captions(bodies):
+def _distinct_list_captions(bodies, limit=56, *, with_prefix=True):
     """For clipped lookalikes, show real words around their first distinguishing character."""
     flat = {body: " ".join(body.split()) for body in bodies}
     groups = {}
     for line in flat.values():
-        groups.setdefault(line[:56], set()).add(line)
+        groups.setdefault(line[:limit], set()).add(line)
     labels = {}
     for prefix, lines in groups.items():
         if len(lines) == 1:
@@ -1248,7 +1248,7 @@ def _distinct_list_captions(bodies):
             point = max(overlap[i:i + 2])
             start, end = max(0, point - 6), point + 23
             excerpt = ("…" if start else "") + line[start:end] + ("…" if end < len(line) else "")
-            labels[line] = f"{excerpt}    ·    {prefix[:16]}…"
+            labels[line] = f"{excerpt}    ·    {prefix[:16]}…" if with_prefix else excerpt
     return {body: labels[line] for body, line in flat.items()}
 
 
@@ -1289,6 +1289,31 @@ def _reminder_clipped_captions(rows):
                 if captions[text] != brief(text):
                     result[row_id(row)] = captions[text]
     return result
+
+
+def _followup_clipped_cues(rows):
+    """Differentiate only rows whose ordinary title and next-step previews coincide."""
+    groups = {}
+    for row in rows:
+        fields = row_text(row), str(row.get("next_step") or "")
+        groups.setdefault((brief(fields[0]), brief(fields[1], 24)), []).append((row_id(row), *fields))
+    cues = {}
+    for (short_title, short_step), group in groups.items():
+        if len(group) < 2:
+            continue
+        titles = _distinct_list_captions((title for _, title, _ in group), with_prefix=False)
+        steps = _distinct_list_captions((step for _, _, step in group), 24, with_prefix=False)
+        for ident, title, step in group:
+            # Human-readable excerpts are not identities. Selection, keyboard
+            # navigation and the full detail still use the exact existing ID.
+            parts = []
+            if titles[title] != short_title:
+                parts.append("事项：" + titles[title])
+            if steps[step] != short_step:
+                parts.append("下一步：" + steps[step])
+            if parts:
+                cues[ident] = " · ".join(parts)
+    return cues
 
 
 def _followup_review_labels(target, rows):
@@ -2258,6 +2283,21 @@ class AssistantWindow:
         # page through it, select/copy it, then continue in either direction.
         self.history = ScrolledText(conv, wrap="word", padx=12, pady=10, width=35, height=1,
                                     state="disabled", takefocus=True)
+        # Desktop Ctrl+A (Command+A on Aqua) is a conversation-local read
+        # action. Tk on X11 otherwise treats Ctrl+A as start-of-line. The two
+        # display newlines after the last row are not part of the message.
+        def select_history(_event):
+            if not self._transcript_rows or self._transcript_thread != self.chat_id:
+                return
+            end = self.history.index("end-3c")
+            self.history.tag_remove("sel", "1.0", "end")
+            self.history.tag_add("sel", "1.0", end)
+            self.history.mark_set("insert", end)
+            if self.history.tk.call("info", "commands", "::tk::TextAnchor"):
+                self.history.mark_set(self.history.tk.call("::tk::TextAnchor", self.history._w), "1.0")
+            return "break"
+        self.history.bind("<Command-a>" if root.tk.call("tk", "windowingsystem") == "aqua"
+                          else "<Control-a>", select_history)
         self.history.bind("<Tab>", self._traverse_history)
         self.history.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
         if root.tk.call("tk", "windowingsystem") == "x11":
@@ -5409,6 +5449,7 @@ class AssistantWindow:
         # Distinguish rows whose visible title is identical, including titles
         # which only differ beyond the normal abbreviated caption.
         followup_captions = Counter(brief(row_text(r)) for r in rows) if key == "followups" else {}
+        clipped_followups = _followup_clipped_cues(rows) if key == "followups" else {}
         followup_short_counts = (Counter(row_id(r)[:8] for r in rows if _TASK_ID.fullmatch(row_id(r)))
                                  if key == "followups" else {})
         if key == "reminders":
@@ -5437,7 +5478,10 @@ class AssistantWindow:
                 ident = row_id(r)
                 if _TASK_ID.fullmatch(ident):
                     cue = ident[:8] if followup_short_counts[ident[:8]] == 1 else ident
-                    prefix = f"{state} · {cue} · 下一步：{brief(r.get('next_step'), 24)}"
+                    if ident in clipped_followups:
+                        prefix = f"{clipped_followups[ident]}    ·    {state} · {cue}"
+                    else:
+                        prefix = f"{state} · {cue} · 下一步：{brief(r.get('next_step'), 24)}"
             caption = captions[row_text(r)] if key == "memory" else brief(r["title"] if key == "actions" else row_text(r))
             label = (prefix + "    " if prefix else "") + caption
             if key == "reminders" and row_id(r) in clipped_plans:

@@ -219,3 +219,44 @@ class NativeTranscriptReading(unittest.TestCase):
         self.assertNotIn("第 035 行", self.h.get("1.0", "end"))
         self.assertIn("替换后的本地原文", self.h.get("1.0", "end"))
         self.assertFalse(self.h.tag_ranges("sel"))
+
+    def test_copy_complete_conversation_without_selecting_or_editing_a_draft(self):
+        reader = self.h
+        draft = "待核对原文：东馆"
+        copy_all = "<Command-a>" if self.root.tk.call("tk", "windowingsystem") == "aqua" else "<Control-a>"
+        self.app.compose.insert("1.0", draft)
+        self.app.compose.tag_add("sel", "1.6", "1.end")
+        self.app.compose.mark_set("insert", "1.6")
+
+        def copy_loaded():
+            with patch.object(self.api, "request", side_effect=AssertionError("local reading only")) as request:
+                reader.focus_force()
+                self.root.update()
+                reader.mark_set("insert", "5.4")
+                reader.event_generate(copy_all)
+                self.root.update()
+                selected = reader.tag_ranges("sel")
+                self.assertTrue(selected, "Select All did not select the loaded conversation")
+                text = reader.get(*selected)
+                # Keep all visible headings and bodies, not Tk's final
+                # character or the two display separators after the last row.
+                self.assertEqual(text, reader.get("1.0", "end-3c"))
+                reader.event_generate("<<Copy>>")
+                self.root.update()
+                self.assertEqual(reader.clipboard_get(), text)
+                reader.event_generate("<Shift-Left>")
+                self.root.update()
+                self.assertEqual(reader.get("sel.first", "sel.last"), text[:-1])
+                request.assert_not_called()
+                return text
+
+        self.assertIn("第 099 行", copy_loaded())
+        self.assertNotIn("B 私有末行", reader.clipboard_get())
+        self.assertEqual(self.app.compose.get("sel.first", "sel.last"), "东馆")
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), draft)
+        self.app.activate(self.b)
+        self.settle(lambda: not self.app.active)
+        self.assertFalse(reader.tag_ranges("sel"))
+        second = copy_loaded()
+        self.assertIn("B 私有末行", second)
+        self.assertNotIn(draft, second)
