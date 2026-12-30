@@ -15,6 +15,57 @@ from server import Handler
 
 
 class ReminderExactPaste(TestCase):
+    def test_multiline_checklist_roundtrip_from_clipboard_to_notice(self):
+        private_display()
+        fixture.DashboardPollWebKit.setUp(self)
+        b,store=self.b,self.srv.assistant.store
+        original="会前清单：\n✓ 带上第二版\n\n不要发送第一版。"
+        b.act("window.checklist="+json.dumps(original)+";$('reminderPanel').open=true;"
+              "$('remTime').value='2099-05-04T09:15';window.plan=$('remText');"
+              "window.pasted=false;plan.addEventListener('paste',()=>pasted=true);"
+              "$('prompt').value='尚未发送的消息';plan.focus()")
+        gtk,gdk=CDLL('libgtk-3.so.0'),CDLL('libgdk-3.so.0')
+        atom=bind(gdk,'gdk_atom_intern_static_string',c_void_p,c_char_p)(b'CLIPBOARD')
+        clip=bind(gtk,'gtk_clipboard_get',c_void_p,c_void_p)(atom)
+        put=bind(gtk,'gtk_clipboard_set_text',None,c_void_p,c_char_p,c_int)
+        edit=bind(CDLL('libwebkit2gtk-4.1.so.0'),'webkit_web_view_execute_editing_command',None,c_void_p,c_char_p)
+        posts=[]
+        real=Handler.reply
+        def watch(handler,status,body,html=False):
+            if handler.server is self.srv and handler.command=='POST':
+                posts.append((handler.path,status))
+            return real(handler,status,body,html)
+        with patch.object(Handler,'reply',watch):
+            put(clip,original.encode(),-1);edit(b.view,b'Paste')
+            b.expect("pasted&&plan.value.startsWith('会前清单')","real WebKit clipboard paste missing")
+            self.assertEqual(store.reminders(),[])
+            self.assertEqual(posts,[])
+            b.act("$('remForm').querySelector('[type=submit]').click()")
+            b.expect("!reminderPointer&&!pending.has(reminderLock)&&state.reminders.length===1",
+                     "one explicit plan receipt")
+            plan,=store.reminders()
+            self.assertEqual(plan['text'],original,"valid multiline plan silently rewritten on save")
+            self.assertEqual(posts,[('/api/assistant/reminders',200)])
+            b.expect("document.querySelector('#reminders li p').textContent===checklist","saved plan lost its line breaks")
+            alert,=store.tick('2100-01-01T00:00:00+00:00')
+            self.assertEqual((alert['reminder_id'],alert['text'],alert['due_at']),
+                             (plan['id'],original,plan['due_at']))
+            b.act("window.done=false;testPoll().then(()=>done=true)")
+            b.expect("done&&$('alerts').children.length===1","fired notice missing")
+            b.expect("document.querySelector('#alerts li p').textContent===checklist","fired notice lost its line breaks")
+            b.act("$('alertPanel').open=true;window.link=[...$('alerts').querySelectorAll('button')]"
+                  ".find(b=>b.textContent==='查看提醒计划');link.focus();link.click()")
+            b.expect("document.activeElement.dataset.reminderId==="+json.dumps(plan['id'])+
+                     "&&document.activeElement.querySelector('p').textContent===checklist",
+                     "did not reach the exact unchanged checklist")
+            b.act("document.activeElement.querySelector('[data-alert-return]').click()")
+            b.expect("document.activeElement===link&&$('prompt').value==='尚未发送的消息'",
+                     "return lost notice or separate draft")
+            self.assertEqual(posts,[('/api/assistant/reminders',200)])
+            self.assertEqual(store.alerts(),[alert])
+            self.assertEqual(store.tick('2100-01-02T00:00:00+00:00'),[])
+            self.assertFalse(self.turns)
+
     def test_no_clipped_plan_or_duplicate_notice(self):
         private_display()
         with TemporaryDirectory() as folder:

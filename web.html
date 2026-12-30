@@ -219,7 +219,8 @@ function withheldMixedTrio(task){
  return ['txt','docx','xlsx'].every(format=>formats.has(format));
 }
 function taskResultLabel(task){
- if(withheldMixedTrio(task))return '未给出结论';
+ // The receipt, not the mix of file types, says whether an answer exists.
+ if(task?.state==='complete'&&task.result?.mode==='attachment-withheld')return '未给出结论';
  return (task.state==='complete'&&incompleteFieldListingLabel(task.result))||names[task.state]||task.state;
 }
 const addressedTask=()=>/^#task=([a-f0-9]{32})$/.exec(location.hash)?.[1]??null;
@@ -826,7 +827,7 @@ function drawTaskList(){
  const rows=items.map(t=>{
   // In history a finished job need not mean an answer was returned. Use the
   // saved disposition, not the filename mix or words found in the question.
-  const state=t.state==='complete'&&t.result?.mode==='attachment-withheld'?'未给出结论':taskResultLabel(t),
+  const state=taskResultLabel(t),
         title=Array.from(t.instruction),head=title.slice(0,36).join(''),
         key=state+' · '+head,suffix=t.batch_id.slice(-8);
   groups.set(key,(groups.get(key)||0)+1);suffixes.set(suffix,(suffixes.get(suffix)||0)+1);

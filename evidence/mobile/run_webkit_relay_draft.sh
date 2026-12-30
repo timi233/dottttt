@@ -84,6 +84,7 @@ case "${1:-relay-draft}" in
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;
   memory-duplicate-cards) module=evidence.browser.check_memory_duplicate_cards_webkit ;;
   memory-list-reader) module=evidence.browser.check_memory_list_reader_webkit ;;
+  memory-saved-row-focus) module=evidence.browser.check_memory_saved_row_focus_webkit ;;
   memory-browse-entry) module=evidence.browser.check_memory_browse_entry_webkit ;;
   memory-create-exact-paste) module=evidence.browser.check_memory_create_exact_paste_webkit ;;
   memory-lookup-exact-input) module=evidence.browser.check_memory_lookup_exact_input_webkit ;;

@@ -621,7 +621,8 @@ function mountAttachmentPanel() {
       unsupported: DISABLED,
       done: '电脑已收齐 ' + expected + ' 个附件。收齐不代表处理完成，电脑端可以查看任务状态。',
     };
-    ui.status.textContent = message || copy[phase] || '';
+    const caption = message || copy[phase] || '';
+    if (ui.status.textContent !== caption) ui.status.textContent = caption;
     if (phase !== 'done') clearResult();
     else paintResult();
   }
@@ -674,6 +675,9 @@ function mountAttachmentPanel() {
   function adopt(view) {
     const changed = rememberedScope !== null && rememberedScope !== view.scope;
     const pickerChanged = changed && pendingPicker !== null;
+    // A metadata refresh did not correct a locally rejected original. Keep
+    // the slot-specific instruction while the same selection remains in review.
+    const localReview = !changed && phase === 'review' ? message : '';
     if (changed) { clearFiles(); clearResult(); }
     rememberedScope = view.scope;
     access = view;
@@ -692,6 +696,7 @@ function mountAttachmentPanel() {
     } else {
       phase = files.length ? 'review' : 'idle';
       if (pickerChanged) message = PICKER_CHANGED;
+      else if (phase === 'review') message = localReview;
     }
     render();
     arm();

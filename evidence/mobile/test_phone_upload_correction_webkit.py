@@ -18,7 +18,7 @@ from evidence.mobile.test_enrolled_native_browser_webkit import Input
 from mobile_first_party_chat import SEND_ROUTE
 from mobile_first_party_host import LoopbackAttachmentBatch, open_first_party_mobile_host
 from mobile_loopback_text_provider import LoopbackMobileTextProvider
-from mobile_first_party_attachment_protocol import ATTACHMENT_UPLOAD_ROUTE
+from mobile_first_party_attachment_protocol import ATTACHMENT_BOOTSTRAP_ROUTE, ATTACHMENT_UPLOAD_ROUTE
 
 
 class UploadCorrection(unittest.TestCase):
@@ -92,7 +92,25 @@ class UploadCorrection(unittest.TestCase):
                      "q('attachment-status').scrollWidth<=q('attachment-status').clientWidth",
                      "non-destructive correction remains available and the reason wraps at 320px")
             b.activate("#attachment-correction summary")
+            # Nothing on the device has changed. Reading the three nearly
+            # identical choices takes time; let the normal nine-second
+            # metadata poll finish rather than injecting a focus/refresh event.
+            b.act("window.option=q('attachment-remove-options').children[1];option.focus();"
+                  "window.reason=q('attachment-status').firstChild;window.repainted=0;new MutationObserver(()=>++repainted).observe("
+                  "q('attachment-progress'),{attributes:true,attributeFilter:['value']})")
+            before=sum(route==ATTACHMENT_BOOTSTRAP_ROUTE for route,_ in wire)
+            end=monotonic()+12
+            while sum(route==ATTACHMENT_BOOTSTRAP_ROUTE for route,_ in wire)==before and monotonic()<end:
+                b.spin(.08)
+            self.assertGreater(sum(route==ATTACHMENT_BOOTSTRAP_ROUTE for route,_ in wire),before)
+            b.expect("repainted>0", "normal status refresh painted without another upload")
+            self.assertEqual(ui.read("q('attachment-status').innerText", "correction after refresh"),notice)
+            b.expect("document.activeElement===option&&q('attachment-correction').open&&q('attachment-status').firstChild===reason&&reads==="
+                     +str(read_count)+"&&d.value==='留给同一对话的草稿'",
+                     "same selection, no extra read, loss of focus or cleared draft")
             b.activate("#attachment-remove-options button:nth-child(2)")
+            b.expect("!q('attachment-status').innerText.includes('UTF-8')&&"
+                     "!q('attachment-status').innerText.includes('修改时间')", "old slot warning ends with that selection")
             b.size(390,844)
             b.pick(paths[3:])
             b.expect("reads==="+str(read_count)+"&&d.value==='留给同一对话的草稿'&&"

@@ -56,6 +56,10 @@ def family(x,win):
     return allw,kids
 
 
+class HeaderNotMapped(RuntimeError):
+    """The metadata traversal returned a chat header with no mapped children."""
+
+
 def layout(x):
     win=x.window(WINDOW)
     need(win,"ordinary window absent")
@@ -68,6 +72,8 @@ def layout(x):
     direct=k[conv.id]
     # History and composer stack in the right pane, between its header and send row.
     head=min(direct,key=lambda w:w.y)
+    if head.id not in k:
+        raise HeaderNotMapped("no mapped children in chat header snapshot")
     heading=sorted(k[head.id],key=lambda w:w.x)
     need(len(heading)>=2 and heading[-1].width<head.width*.5,"model action not visible in chat header")
     composer=single((w for w in direct if w.id not in k and w.width>conv.width*.75 and
@@ -126,7 +132,13 @@ def copy_text(x,field,line=False):
 def wait_copy(x,field,wanted,label,*,line=False,reject=None):
     def read():
         try:
-            value=copy_text(x,field() if callable(field) else field,line)
+            observed=field() if callable(field) else field
+        except HeaderNotMapped:
+            # No clipboard or input operation has started. Only this specific
+            # incomplete metadata snapshot gets another poll in the same 6 s.
+            return False
+        try:
+            value=copy_text(x,observed,line)
         except RuntimeError as exc:
             # An empty/repainting text control occasionally has no selection.
             # Retry observation only. All other Xlib, focus and I/O errors fail.

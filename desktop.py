@@ -1293,11 +1293,15 @@ class Desktop:
         raw, count, text_only = submitted
         instruction = raw.strip()
         if not instruction or len(instruction) > 8192:
-            self.status.set("请填写任务说明（1 至 8192 字）。")
+            self.prompt.focus_set()
+            self.status.set(f"任务说明超出 {len(instruction) - 8192} 字，请缩短后重新提交。"
+                            if instruction else "请填写任务说明（1 至 8192 字）。")
             return
         try:
             expected = 0 if text_only else count_value(count)
         except ClientError as exc:
+            self.count.focus_set()
+            self.count.selection_range(0, "end")
             self.status.set(str(exc))
             return
         origin = self._visible_task()

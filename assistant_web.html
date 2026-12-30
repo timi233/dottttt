@@ -222,7 +222,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <details id="rcReceiptDetails" hidden><summary>查看本次回执的规则编号</summary><code id="rcReceiptId" class="wrap"></code></details>
 <div class="line"><button id="rcRefresh" type="button" class="quiet">刷新规则</button><button id="rcForget" type="button" class="quiet" hidden>放下本次核对</button></div>
 <ul id="rcRules" class="recordlist" aria-label="已保存的周期提醒"></ul></details>
-<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><p id="reminderOverview" class="meta wrap" role="status">提醒状态待核对 · 本机服务须保持运行</p><button type="button" id="nextReminderJump" class="quiet" aria-controls="reminders" hidden>查看最早计划</button><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" required aria-describedby="remTextError" placeholder="例如：准备周报"><small id="remTextError" role="status" hidden></small><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required aria-describedby="zone remTimeError"><small id="remTimeError" role="status" hidden></small><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><p id="reminderCancelStorageStatus" class="meta wrap" role="status" hidden></p><ul id="reminders" class="recordlist" aria-label="提醒计划记录"></ul></details>
+<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><p id="reminderOverview" class="meta wrap" role="status">提醒状态待核对 · 本机服务须保持运行</p><button type="button" id="nextReminderJump" class="quiet" aria-controls="reminders" hidden>查看最早计划</button><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><textarea id="remText" rows="2" required aria-describedby="remTextError" placeholder="例如：准备周报，可分行列出清单"></textarea><small id="remTextError" role="status" hidden></small><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required aria-describedby="zone remTimeError"><small id="remTimeError" role="status" hidden></small><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><p id="reminderCancelStorageStatus" class="meta wrap" role="status" hidden></p><ul id="reminders" class="recordlist" aria-label="提醒计划记录"></ul></details>
 <details id="memPanel"><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p>
 <button type="button" id="memoryBrowse" class="quiet" aria-controls="memory">浏览已保存的记忆</button>
 <form id="memLookupForm" class="memory-lookup stack" aria-labelledby="memLookupTitle">
@@ -4583,6 +4583,9 @@ let memoryCards=new Map(),filteredMemoryEdits=new Map();
 // Presentation follows the exact in-flight decision, including across a filter or poll.
 // Store no memory text; the server receipt and optimistic match remain authoritative.
 const memoryMutationHints=new Map();
+// A focused row may follow only its own exact in-flight edit to the replacement
+// card. Keeping this temporary cue off the DOM avoids publishing the draft.
+const readingMemoryEdit=new WeakMap();
 function makeMemoryCard(r,epoch,pendingCreate){
  const li=tag('li',null,'record'),old=textOf(r),id=r.id;
  if(isTaskId(id)){li.dataset.memoryId=id;li.tabIndex=-1}
@@ -4673,7 +4676,8 @@ function drawMemoryList(){
  // current overview only, never from a filtered position or a second read.
  const totals=new Map(),seen=new Map();
  for(const r of rows)totals.set(r.text,(totals.get(r.text)||0)+1);
- const cards=new Map(),hiddenEdits=new Map();
+ const cards=new Map(),hiddenEdits=new Map(),reading=focus&&readingMemoryEdit.get(focus);
+ let savedReadingRow=null;
  for(const r of rows){
   const pendingCreate=memoryPointer?.id===r.id,key=JSON.stringify([epoch,r.id,r.text,r.created_at,pendingCreate]),
    previous=memoryCards.get(key)||filteredMemoryEdits.get(key);
@@ -4710,6 +4714,7 @@ function drawMemoryList(){
     for(const control of card.querySelectorAll('button'))control.disabled=!!status;
    }
   }
+  if(reading&&reading.epoch===epoch&&reading.id===r.id&&reading.text===r.text)savedReadingRow=card;
   cards.set(key,card);
  }
  filteredMemoryEdits=hiddenEdits;
@@ -4729,7 +4734,9 @@ function drawMemoryList(){
   if(cursor===li)cursor=li.nextElementSibling;else list.insertBefore(li,cursor);
  }
  if(focus){
-  if(!list.contains(focus))field.focus();
+  if(!list.contains(focus)){
+   if(savedReadingRow)savedReadingRow.focus({preventScroll:true});else field.focus();
+  }
   else if(document.activeElement!==focus)focus.focus({preventScroll:true});
  }
 }
@@ -5163,11 +5170,19 @@ $('memoryReviewForget').onclick=()=>{
 async function changeMemory(id,old,change,success,stillCurrent,epoch){
  const key=epoch+':'+id;
  if(memoryMutationHints.has(key))return;
+ const card=document.activeElement?.closest?.('#memory li[data-memory-id]'),
+  reading=typeof change.text==='string'&&card?.dataset.memoryId===id?card:null;
+ // Disable the write buttons without dropping the reader at the top of
+ // the page. A later receipt may restore only this passive row, never a
+ // sibling or a button, and only while focus is still here.
+ if(reading){
+  readingMemoryEdit.set(reading,{epoch,id,text:change.text});reading.focus({preventScroll:true});
+ }
  memoryMutationHints.set(key,change.delete?'正在核对这条记忆的删除结果…':'正在核对这条记忆的修改结果…');
  try{
   drawMemoryList();
   return await submitReviewedMemory(id,old,change,success,stillCurrent,epoch);
- }finally{memoryMutationHints.delete(key);drawMemoryList()}
+ }finally{if(reading)readingMemoryEdit.delete(reading);memoryMutationHints.delete(key);drawMemoryList()}
 }
 async function submitReviewedMemory(id,old,change,success,stillCurrent,epoch){
  if(memoryPointer?.id===id){say('请先核对或停止本次记忆保存，再编辑或删除原记录。');return}
