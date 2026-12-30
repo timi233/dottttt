@@ -7223,6 +7223,14 @@ class AssistantWindow:
                                                 text_index(last if position == first else first))
                         dialog.initial_focus = dialog.entry
                         dialog.entry.focus_set()
+                    # At the dialog bindtag, TEntry has already pasted using
+                    # the platform's selection/clipboard semantics. Show actual
+                    # line breaks before Return can be mistaken for Save.
+                    def show_pasted_lines(event):
+                        if event.widget is entry and dialog.entry is entry and "\n" in entry.get():
+                            expand()
+
+                    dialog.bind("<<Paste>>", show_pasted_lines, add="+")
                     expand_button = ttk.Button(area, text="多行编辑", command=expand)
                     expand_button.pack(anchor="e", pady=(4, 0))
                 return dialog.entry

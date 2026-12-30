@@ -18,6 +18,7 @@ case "${1:-relay-draft}" in
   pair-text-size) module=evidence.mobile.test_pair_text_size_webkit ;;
   phone-attachment-selection-error) module=evidence.mobile.test_phone_selection_error_webkit ;;
   draft-excess-selection) module=evidence.mobile.test_phone_draft_excess_selection_webkit ;;
+  phone-bidi-paragraphs) module=evidence.mobile.test_phone_bidi_paragraphs_webkit ;;
   phone-preferred-text-size) module=evidence.mobile.test_phone_preferred_text_size_webkit ;;
   recent-history-position) module=evidence.mobile.test_phone_recent_history_position_webkit ;;
   resume-selection-correction) module=evidence.browser.check_resume_selection_correction_webkit ;;
@@ -31,6 +32,7 @@ case "${1:-relay-draft}" in
   recurring-duplicate-identity) module=evidence.browser.check_recurring_duplicate_identity_webkit ;;
   recurring-keep-focus) module=evidence.browser.check_recurring_keep_focus_webkit ;;
   recurring-resume-cue) module=evidence.browser.check_recurring_resume_cue_webkit ;;
+  recurring-exact-text) module=evidence.browser.check_recurring_exact_text_webkit ;;
   recurring-readability) module=evidence.browser.check_recurring_readability_webkit ;;
   recurring-status-uncertain) module=evidence.browser.check_recurring_status_uncertain_webkit ;;
   combined-reminder-independence) module=evidence.browser.check_combined_reminder_independence_webkit ;;
@@ -51,6 +53,7 @@ case "${1:-relay-draft}" in
   thread-visible-identity) module=evidence.browser.check_thread_visible_identity_webkit ;;
   chat-compose-identity) module=evidence.browser.check_chat_compose_identity_webkit ;;
   live-conversation) module=evidence.browser.check_live_conversation_webkit ;;
+  history-arrival-jump) module=evidence.browser.check_history_arrival_jump_webkit ;;
   history-selection-epoch) module=evidence.browser.check_history_selection_epoch_webkit ;;
   workbench-create-late-edit) module=evidence.browser.check_workbench_create_late_edit_webkit ;;
   workbench-create-count) module=evidence.browser.check_workbench_create_count_webkit ;;

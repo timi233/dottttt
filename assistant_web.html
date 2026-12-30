@@ -10,12 +10,12 @@ header{background:#fbfcf8;border-bottom:1px solid var(--line)}.head{max-width:14
 main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-columns:minmax(160px,.68fr) minmax(330px,2.2fr) minmax(230px,.95fr);gap:1rem;align-items:start}aside,.chat{border:1px solid var(--line);border-radius:15px;background:var(--paper);min-width:0}.rail,.desk{padding:1rem}.line{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap}.between{justify-content:space-between}h2,h3,p{margin:0}h2{font-size:1.08rem}h3{font-size:.95rem}.sectionlabel{margin:.2rem 0 .7rem}.stack{display:grid;gap:.5rem}.threads{list-style:none;margin:.75rem 0 0;padding:0;max-height:54vh;overflow:auto}.threads li{margin:3px 0}.threads button{background:transparent;text-align:left;color:var(--ink);width:100%;font-weight:500;overflow-wrap:anywhere}.threads button[aria-current=true]{background:var(--mint);border-color:#9fc7aa}.chat{overflow:hidden}.chat-head,.composer{padding:1rem 1.15rem}.chat-head{border-bottom:1px solid var(--line)}.messages{min-height:35vh;max-height:55vh;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.85rem;scrollbar-gutter:stable}.bubble{max-width:94%;padding:.65rem .85rem;border:1px solid #dce6dd;border-radius:12px;align-self:flex-start;background:#f7f9f6}.bubble.human{align-self:flex-end;background:var(--mint);border-color:#c7dece}.bubble p,.record p,.wrap{white-space:pre-wrap;overflow-wrap:anywhere}.who{font-size:.75rem;font-weight:700;color:#496354;margin-bottom:.18rem}.empty{background:#f5f8f2;padding:1rem;border-radius:10px;color:var(--muted)}.composer{border-top:1px solid var(--line)}label,summary{font-weight:600}textarea,input{width:100%;border-radius:8px;border:1px solid #a4b9aa;padding:.48rem .62rem;background:white;color:var(--ink)}textarea{resize:vertical}form .line{margin-top:.4rem}.fieldlabel{font-size:.84rem}.field{margin-top:.35rem}.mutestatus{font-size:.8rem;color:var(--muted)}details{border-top:1px solid var(--line);padding:.65rem 0}details:first-of-type{margin-top:.55rem}summary{cursor:pointer;overflow-wrap:anywhere}details[open] summary{margin-bottom:.55rem}.recordlist{list-style:none;padding:0;margin:.55rem 0 0;display:grid;gap:.4rem;max-height:44vh;overflow:auto}.record{padding:.55rem .65rem;background:#f5f7f1;border-radius:7px;font-size:.9rem;overflow-wrap:anywhere}.record .line button{padding:.24rem .55rem;font-size:.78rem}.record .line{margin-top:.35rem}#followups li:focus-visible{outline:2px solid #336fb0;outline-offset:-2px}.count{color:var(--muted);font-size:.78rem;font-weight:500}.notice{max-width:1440px;margin:.25rem auto;padding:0 1.3rem;font-size:.87rem;color:#77401d;min-height:1.25rem}.desk .meta{margin:.3rem 0 .5rem}.desk form button,.rail form button{font-size:.83rem}.inline-nav{display:none}.foot{max-width:1460px;margin:0 auto 1rem;padding:0 1.3rem}
 @media(max-width:1050px){main{grid-template-columns:minmax(150px,1fr) minmax(0,3fr)}.desk{grid-column:1/-1}.recordlist{max-height:48vh}}@media(max-width:650px){.head{padding:.7rem .85rem}.headlinks{gap:.5rem}.headlinks a{font-size:.77rem}.brand h1{font-size:1rem}.brand .eyebrow{display:none}.mark{width:28px;height:28px}.pill{font-size:.7rem}.inline-nav{display:flex;gap:.55rem;padding:.5rem .85rem 0;flex-wrap:wrap}.inline-nav a{font-size:.85rem}main{display:flex;flex-direction:column;padding:.7rem;gap:.7rem}.chat,.rail,.desk{width:100%}.chat{order:0}.rail{order:1}.desk{order:2}.messages{min-height:31vh;max-height:50vh}.threads{max-height:30vh}.rail,.desk,.chat-head,.composer{padding:.8rem}.notice{padding:0 .85rem}}
 .memory-lookup{background:#f5f8f3;border:1px solid var(--line);border-radius:10px;padding:.65rem;margin:.55rem 0 .8rem;min-width:0}.memory-lookup .meta{margin:.25rem 0 .1rem}.memory-lookup-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.4rem}.memory-lookup-entry button{white-space:nowrap}.memory-lookup-response{font-size:.84rem;color:var(--ink);overflow-wrap:anywhere}.memory-lookup-response:empty{margin:0}.memory-lookup-value{padding:.45rem .55rem;background:var(--paper);border-left:3px solid var(--green);border-radius:4px;max-height:12rem;overflow:auto}.memory-lookup-value:focus-visible{outline:3px solid #336fb0;outline-offset:2px}
-.bubble.human[data-message-id]:focus{outline:2px solid #336fb0;outline-offset:2px}
+.bubble[tabindex="-1"]:focus{outline:2px solid #336fb0;outline-offset:2px}
 #memory:focus-visible,#alerts:focus-visible,#followups:focus-visible,#reminders:focus-visible{outline:2px solid #336fb0;outline-offset:2px}
 .action-state{display:block;font-weight:600;margin-bottom:.3rem}.action-state:focus-visible{outline:2px solid #336fb0;outline-offset:2px}
 .action-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto;padding:.65rem;background:#f2f5f2}.action-path{display:block;overflow-wrap:anywhere;user-select:all}
 .proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
-#sendForm[data-file-drop="ready"]{outline:2px dashed var(--green);outline-offset:-2px}.chat-files{margin:.5rem 0 .15rem;min-width:0}.chat-files .line{margin:0}.chat-file-list{list-style:none;display:grid;gap:.32rem;padding:0;margin:.45rem 0}.chat-file-list:empty{margin:0}.chat-file-list li{display:flex;align-items:flex-start;justify-content:space-between;gap:.4rem;padding:.15rem .45rem;border-radius:8px;background:#eef5ef;min-width:0}.chat-file-list span{min-width:0;overflow-wrap:anywhere}.chat-file-list button{flex:none;font-size:.8rem}.chat-files #chatFileStatus{margin:.28rem 0;overflow-wrap:anywhere}.chat-files #chatFileStatus:empty{margin:0}
+#sendForm[data-file-drop="ready"]{outline:2px dashed var(--green);outline-offset:-2px}.chat-files{margin:.5rem 0 .15rem;min-width:0}.chat-files .line{margin:0}.chat-file-list{list-style:none;display:grid;gap:.32rem;padding:0;margin:.45rem 0}.chat-file-list:empty{margin:0}.chat-file-list li{display:flex;align-items:flex-start;justify-content:space-between;gap:.4rem;padding:.15rem .45rem;border-radius:8px;background:#eef5ef;min-width:0}.chat-file-list span{min-width:0;overflow-wrap:anywhere}.chat-file-list .file-actions{flex:none;display:flex;max-width:48%;flex-wrap:wrap;justify-content:flex-end;gap:.18rem}.chat-file-list button{flex:none;font-size:.8rem}.chat-files #chatFileStatus{margin:.28rem 0;overflow-wrap:anywhere}.chat-files #chatFileStatus:empty{margin:0}
 #chatAddFiles{scroll-margin-block:6px}
 #chatFileRepair label,#chatFileRepair input{display:block;min-width:0;max-width:100%}#chatFileStatus{overflow-wrap:anywhere}
 .resume-box{margin:.45rem 0 .75rem;padding:.7rem;border:1px solid var(--line);background:#f5faf5;border-radius:10px;min-width:0}.resume-box .line{margin-top:.5rem}.resume-box p{margin-top:.25rem}.resume-box h4{font-size:.95rem;margin:0}.resume-files{list-style:none;padding:0;margin:.5rem 0;max-height:12rem;overflow:auto}.resume-files li{padding:.2rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.resume-box #chatResumeStatus{overflow-wrap:anywhere}
@@ -87,7 +87,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <small id="threadFilterHint">只查已载入的标题、编号前8位或完整编号，不发送关键词。↓ 移到结果，Enter 打开。</small>
 <small id="threadFilterCount" role="status" aria-live="polite" aria-atomic="true">正在读取本机会话…</small></div>
 <ul class="threads" id="threads" aria-label="会话列表"></ul></aside>
-<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/" target="_blank" rel="noopener" aria-label="新建附件任务（新标签页）">＋ 新建附件任务 ↗</a></div><div class="line"><button id="newDraft" type="button" class="quiet" hidden>＋ 新对话草稿</button></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p><p id="newDraftInfo" class="meta wrap" role="status" hidden></p><div class="line" id="historySyncBar" hidden><button type="button" class="quiet" id="checkHistory" aria-controls="messages">检查新消息</button><span id="historySyncStatus" class="meta" role="status"></span></div>
+<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/" target="_blank" rel="noopener" aria-label="新建附件任务（新标签页）">＋ 新建附件任务 ↗</a></div><div class="line"><button id="newDraft" type="button" class="quiet" hidden>＋ 新对话草稿</button></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p><p id="newDraftInfo" class="meta wrap" role="status" hidden></p><div class="line" id="historySyncBar" hidden><button type="button" class="quiet" id="checkHistory" aria-controls="messages">检查新消息</button><button type="button" class="quiet" id="jumpIncoming" aria-controls="messages" hidden>跳到新增记录开头</button><span id="historySyncStatus" class="meta" role="status"></span></div>
 <details id="phoneHandoff" class="phone-handoff" hidden><summary>怎样在手机上看这段对话？</summary><div class="guide">
 <p>先在电脑客户端核对。此网页不检查设备状态、开启连接或授予权限。</p>
 <p>在「查找会话」中定位 <strong id="phoneHandoffTitle" class="wrap" dir="auto"></strong>。完整编号：<code id="phoneHandoffId"></code>（尾号 <code id="phoneHandoffTail"></code>）。</p>
@@ -211,7 +211,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <details id="recurringPanel"><summary>周期提醒 <span id="rcOverview" class="count" role="status" aria-live="polite"></span></summary>
 <p class="meta">每天或每周，按规则时区的当地时间提醒。规则状态为上次核对记录，显示重复计划与最近触发日；实际触发以本机通知为准。服务重启后需要重新启用，不会向手机推送。</p>
 <form id="recurringForm" class="stack" autocomplete="off">
-<label class="fieldlabel" for="rcText">提醒内容</label><input id="rcText" required maxlength="160" placeholder="例如：整理本周工作记录">
+<label class="fieldlabel" for="rcText">提醒内容</label><input id="rcText" required aria-describedby="rcTextError" placeholder="例如：整理本周工作记录"><small id="rcTextError" role="status" hidden></small>
 <label class="fieldlabel" for="rcRepeat">重复</label><select id="rcRepeat"><option value="">每天</option><option value="0">每周一</option><option value="1">每周二</option><option value="2">每周三</option><option value="3">每周四</option><option value="4">每周五</option><option value="5">每周六</option><option value="6">每周日</option></select>
 <label class="fieldlabel" for="rcTime">规则时区的当地时间</label><input id="rcTime" type="time" required step="60">
 <label class="fieldlabel" for="rcZone">规则时区</label><input id="rcZone" required maxlength="64" aria-describedby="rcZoneHelp" placeholder="Asia/Shanghai 或 UTC+08:00">
@@ -469,9 +469,23 @@ function messageBubble(m){
  bubble.append(tag('div',(mine?'你':m.role==='system'?'系统':'小蛙')+(m.created_at?' · '+dt(m.created_at):''),'who'),tag('p',textOf(m)));
  return bubble;
 }
+// A bookmark in the currently rendered list only: no message text, history request,
+// persistence or read receipt. Keep the earliest arrival across multiple refreshes.
+function clearIncomingJump(){
+ const target=$('messages').querySelector('[data-incoming-start]');
+ if(target)delete target.dataset.incomingStart;
+ $('jumpIncoming').hidden=true;
+}
+$('jumpIncoming').onclick=()=>{
+ const target=$('messages').querySelector('[data-incoming-start]');
+ clearIncomingJump();
+ if(!target)return;
+ target.tabIndex=-1;target.focus({preventScroll:true});
+ target.scrollIntoView({block:'start',inline:'nearest'});
+};
 function msgList(messages,scroll=false,epoch=state.memory_create_epoch){
  const key=JSON.stringify([active,messages]);if(key===messageKey)return;messageKey=key;
- renderedHistory={thread:active,messages,epoch};
+ clearIncomingJump();renderedHistory={thread:active,messages,epoch};
  const box=$('messages'),bottom=box.scrollHeight-box.scrollTop-box.clientHeight<60;
  box.replaceChildren();if(!messages.length){
   const hint=tag('p',null,'empty');hint.setAttribute('data-empty-history','');box.append(hint);paintEmptyHistory();return
@@ -1699,7 +1713,8 @@ function renderChatFiles(){
  const selectionNote=existing&&rejected?.thread===active&&reviewScopeCurrent(rejected.epoch,rejected.generation)?rejected.note:'';
  $('chatFileStatus').textContent=draft?.note||selectionNote||(!existing?'先新建或选择会话，再添加文件。':chatFileHelp(files));
  if(files.length)$('sendStatus').textContent=sending?'正在提交附件任务…':relationPlan?'请先采用或取消核对计划。':'附件需要点击按钮确认发送。';
- const key=JSON.stringify([active,locked,sending,threadBusy,files.map(f=>[f.name,f.size,f.lastModified])]);
+ const canMove=allow&&files.length>1&&!separateEditor&&!relationPlan&&!draft.readFailure;
+ const key=JSON.stringify([active,locked,sending,threadBusy,canMove,files.map(f=>[f.name,f.size,f.lastModified])]);
  if(key===renderedFiles)return;renderedFiles=key;
  const listing=$('chatFiles');
  const wasFocused=listing.contains(document.activeElement);
@@ -1727,7 +1742,25 @@ function renderChatFiles(){
     if(event?.detail===0)add.scrollIntoView({block:'nearest',inline:'nearest'});
    });
    remove.setAttribute('aria-label','移除附件 '+(i+1)+'：'+file.name);
-   remove.setAttribute('aria-describedby',meta.id);li.append(remove);
+   remove.setAttribute('aria-describedby',meta.id);
+   const actions=tag('div',null,'file-actions');actions.append(remove);li.append(actions);
+   if(canMove)for(const [step,key,label] of [[-1,'up','上移'],[1,'down','下移']]){
+    const j=i+step;
+    if(j<0||j>=files.length)continue;
+    const move=btn(label,event=>{
+     if(!listing.contains(move)||chatFileDraft()!==draft||draft.files[i]!==file||
+        !state.ready||!state.inline_attachments_enabled||sending||threadBusy||fileWork||
+        draft.attempt||draft.readFailure||relationPlan||separateEditor)return;
+     [files[i],files[j]]=[files[j],files[i]];
+     draft.note='已将原第 '+(i+1)+' 份移至第 '+(j+1)+' 份；尚未发送。';
+     renderedFiles='';renderChatFiles(); // Names, byte sizes and dates may all be identical.
+     const row=listing.children[j];
+     const next=row?.querySelector('[data-step="'+key+'"]')||row?.querySelector('[data-step]');
+     if(next){next.focus({preventScroll:true});if(event?.detail===0)next.scrollIntoView({block:'nearest',inline:'nearest'})}
+    });
+    move.dataset.step=key;move.setAttribute('aria-label',label+'附件 '+(i+1)+'：'+file.name);
+    move.setAttribute('aria-describedby',meta.id);actions.append(move);
+   }
   }
   listing.append(li);
  }
@@ -2389,6 +2422,7 @@ function savedActive(){try{return localStorage.getItem('dottttt.assistant.active
 let failedHistory=null;
 let historySelectionGeneration=0,retiredHistoryThread=null;
 function paintRetiredHistorySelection(){
+ clearIncomingJump();
  $('historySyncStatus').textContent=messageKey?
   '本机服务已变化，当前显示的是之前读取的记录。请从会话列表重新选择后再核对新消息。':
   '本机服务已变化，未显示原服务的历史记录。请从会话列表重新选择。';
@@ -2452,7 +2486,7 @@ $('newDraft').onclick=()=>{
 };
 async function select(id,focus=false,source=null){
  if(sending||threadBusy)return;
- retiredHistoryThread=null;
+ clearIncomingJump();retiredHistoryThread=null;
  moveChatComposer(id);active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);resetTracked();resetLinkedTasks();draw();
  const rev=++historyVersion,readEpoch=state.memory_create_epoch,readGeneration=historySelectionGeneration;failedHistory=null;
  const current=()=>rev===historyVersion&&active===id&&state.memory_create_epoch===readEpoch&&
@@ -5920,7 +5954,18 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
   if(!held||busy||!confirm('只放下核对，不撤销或重复原操作。先核对规则列表，再决定是否另建。'))return;
   if(save(null)){retireRecurringOverview(false);creationDraft=null;snapshot=null;paint();void read()}
  };
- $('recurringForm').onsubmit=e=>{e.preventDefault();void operate('create')};
+ // Keep the complete pasted instruction. Browsers count maxlength in UTF-16
+ // units and may silently enable its clipped prefix. The service counts
+ // Unicode code points; stop scanning when the 161st is seen.
+ const tooLong=text=>{let count=0;for(const _ of text.trim())if(++count>160)return true;return false};
+ $('rcText').addEventListener('input',()=>{
+  if($('rcText').hasAttribute('aria-invalid')&&!tooLong($('rcText').value))formFieldError('rcText');
+ });
+ $('recurringForm').onsubmit=e=>{
+  e.preventDefault();
+  if(tooLong($('rcText').value)){formFieldError('rcText','尚未启用：提醒内容最多 160 字，原文已保留，请缩短后再保存。');return}
+  formFieldError('rcText');void operate('create');
+ };
 })();
 
 bindRelationPlanControls();bindChatFileDrop();window.addEventListener('pagehide',()=>retireActiveRelationFollowup());
@@ -5976,9 +6021,13 @@ async function syncOpenHistory(thread,rev,manual){
   const reading=selection&&!selection.isCollapsed&&box.contains(selection.anchorNode);
   if(!prior.length)box.replaceChildren();
   const added=rows.slice(prior.length),tail=document.createDocumentFragment();
-  for(const m of added)tail.append(messageBubble(m));box.append(tail);
+  for(const m of added)tail.append(messageBubble(m));
+  const firstAdded=tail.firstElementChild;box.append(tail);
   messageKey=JSON.stringify([thread,rows]);renderedHistory={thread,messages:rows,epoch};
-  if(bottom&&!reading)box.scrollTop=box.scrollHeight;
+  if(bottom&&!reading){clearIncomingJump();box.scrollTop=box.scrollHeight}
+  else if(!box.querySelector('[data-incoming-start]')){
+   firstAdded.dataset.incomingStart='';$('jumpIncoming').hidden=false;
+  }
   $('historySyncStatus').textContent='已同步 '+added.length+' 条新消息。';
  }catch{if(historySync===check&&eligible())note('暂时无法读取新消息，保留原记录。')}
  finally{clearTimeout(deadline);if(historySync===check)historySync=null}

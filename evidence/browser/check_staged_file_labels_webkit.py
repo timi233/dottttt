@@ -20,6 +20,41 @@ class StagedFileLabels(TestCase):
     observe = Harness.observe
     pick = MixedFieldComposer.pick
 
+    def test_reorder_exact_draft_then_submit_the_displayed_slot_order_once(self):
+        model = self.enterContext(patch("server.ask_model", side_effect=AssertionError("offline only")))
+        a, b = [self.api.request(BASE+"/threads", {"title":"验收文件"})["id"] for _ in range(2)]
+        items = [src("同名.txt", ("批次："+v).encode()) for v in ("甲","乙","丙")]
+        self.poll(); self.choose(a)
+        with self.observe() as traffic:
+            self.b.act("window.reads=0;for(const k of ['text','arrayBuffer','stream','slice']){"
+                       "const f=Blob.prototype[k];if(f)Blob.prototype[k]=function(...a){window.reads++;return f.apply(this,a)}};"
+                       "$('prompt').value='这三份附件的「批次」是什么？';$('prompt').dispatchEvent(new Event('input'));"
+                       "$('prompt').setSelectionRange(6,8);window.moveBtn=(i,key)=>$('chatFiles').children[i].querySelector('[data-step=\"'+key+'\"]')")
+            self.pick(items)
+            self.b.act("window.orig=chatFileDraft().files.slice()")
+            self.b.expect("!!moveBtn(2,'up')", "cannot move a staged original without reselecting files")
+            self.b.act("window.oldMove=moveBtn(2,'up');oldMove.focus()")
+            keypress(self.b,0xff0d)
+            self.b.expect("chatFileDraft().files[1]===orig[2]&&document.activeElement===moveBtn(1,'up')",
+                          "third original not moved one place with keyboard focus")
+            self.b.act("oldMove.click();moveBtn(0,'down').click()")
+            self.b.expect("chatFileDraft().files.every((f,i)=>f===[orig[2],orig[0],orig[1]][i])&&reads===0"
+                          "&&$('prompt').selectionStart===6&&$('prompt').selectionEnd===8","wrong documents moved or read")
+            self.choose(b); self.choose(a)
+            self.b.expect("chatFileDraft().files.every((f,i)=>f===[orig[2],orig[0],orig[1]][i])"
+                          "&&$('prompt').value==='这三份附件的「批次」是什么？'&&reads===0",
+                          "returning to the draft lost its new slot order")
+            self.assertFalse(any(m=="POST" for m,_,_ in traffic))
+            self.b.act("$('send').click()")
+            self.b.expect("!sending&&document.querySelector('#linkedTaskList .inline-task-result')","no saved batch")
+            links = self.api.request(BASE+"/threads/"+a+"/task-links")["tasks"]
+            self.assertEqual(len(links), 1)
+            task=links[0]["task_id"]
+            Harness.assert_single_batch(self,a,b,task,[items[2],items[0],items[1]])
+            self.assertEqual([(p,s) for m,p,s in traffic if m=="POST"],
+                             [(BASE+"/threads/"+a+"/attachment-batches",201)]+[("/api/tasks/"+task+"/files",200)]*3)
+        model.assert_not_called()
+
     def test_distinguish_and_remove_the_larger_same_name_original_before_sending(self):
         model = self.enterContext(patch("server.ask_model", side_effect=AssertionError("offline only")))
         a = self.api.request(BASE+"/threads", {"title": "核对三份文件"})["id"]

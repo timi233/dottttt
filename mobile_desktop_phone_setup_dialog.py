@@ -478,7 +478,14 @@ class DesktopPhoneSetupDialog:
     def _show_result(self):
         self._result_scroll = None
         if not (self.preview.closed or self.preview.stale):
-            self._scroll.yview_moveto(1)
+            # A large verdict may be taller than the viewport. Reveal its
+            # heading first, not only its closing lines. Tk clamps to the
+            # bottom when the full verdict fits. Do not take keyboard focus.
+            scroll = self._scroll
+            bounds = scroll.bbox("all")
+            if bounds and bounds[3] > bounds[1]:
+                y = scroll.canvasy(0) + self._heading_label.winfo_rooty() - scroll.winfo_rooty()
+                scroll.yview_moveto((y - bounds[1]) / (bounds[3] - bounds[1]))
 
     def refresh_scope(self):
         self.preview.poll()

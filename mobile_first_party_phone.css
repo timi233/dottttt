@@ -4,6 +4,9 @@ body{margin:0}
    the editable draft. Reflow the brand and badge rather than clipping them. */
 .fp-phone .mc-shell{font-size:1rem}
 .fp-phone .mc-bar,.fp-phone .mc-name{flex-wrap:wrap}
+/* Messages are original text, not interface labels. Resolve each authored
+   paragraph independently, as in the read-only history and follow-up views. */
+.fp-phone .mc-message :is([data-el="question"],[data-el="reply"]){unicode-bidi:plaintext}
 .fp-phone{max-width:61rem;margin-inline:auto;padding:calc(10px + env(safe-area-inset-top,0px)) max(8px,env(safe-area-inset-right,0px)) calc(18px + env(safe-area-inset-bottom,0px)) max(8px,env(safe-area-inset-left,0px))}
 .fp-connection,.fp-connection *{box-sizing:border-box}
 .fp-connection{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;min-width:0;margin-bottom:8px;padding:8px 12px;border:1px solid #d8e6d9;border-radius:18px;background:#fffdfa}
