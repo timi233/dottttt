@@ -23,7 +23,7 @@ _EN = re.compile(
 # selection. Require a count and one quoted field; do not drop qualifiers.
 _ORDER_QUERIES = (
     re.compile(rf"(?:请)?(?:把|将)这(?P<count>[两二三四五六七八2-8])份附件按"
-               rf"(?P<field>{_NAT_QUOTED.pattern})从(?P<edge>低到高|高到低)排序[。.]?"),
+               rf"(?P<field>{_NAT_QUOTED.pattern})(?P<edge>从低到高|从高到低|升序|降序)排序[。.]?"),
     re.compile(rf"(?:please )?sort these (?P<count>two|three|four|five|six|seven|eight|[2-8]) "
                rf'attachments by (?P<field>{_NAT_QUOTED.pattern}) from '
                r"(?P<edge>lowest to highest|highest to lowest)[.]?", re.I | re.ASCII),
@@ -135,7 +135,7 @@ class NumericComparison(EvidencePacket):
             if matched := pattern.fullmatch(text):
                 return cls(_natural_label(matched["field"], frozenset()),
                            _source_count(matched["count"]),
-                           matched["edge"].casefold() in ("高到低", "highest to lowest"))
+                           matched["edge"].casefold() in ("从高到低", "降序", "highest to lowest"))
         for head, end in ((_ZH, _MATCH_ZH_END), (_EN, _EN_END)):
             matched = head.match(text)
             if not matched:

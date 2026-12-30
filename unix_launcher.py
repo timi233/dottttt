@@ -591,13 +591,20 @@ def _mount_local_data_help(root):
         scroll.pack(side="right", fill="y")
         reader.pack(side="left", fill="both", expand=True)
         reader.insert("1.0", _local_data_help_text(sys.platform))
+        # Stock Shift+Arrow extends from the insertion mark, even in a
+        # disabled Text. Keep it with the visible recovery instructions.
+        reader.mark_set("insert", "1.0")
         reader.configure(state="disabled")
 
         def reader_key(event):
             if event.keysym in ("Prior", "Next"):
                 reader.yview_scroll(-1 if event.keysym == "Prior" else 1, "pages")
+                reader.mark_set("insert", "@0,0")
+                reader.tag_remove("sel", "1.0", "end")
             elif event.keysym in ("Home", "End"):
                 reader.yview_moveto(0 if event.keysym == "Home" else 1)
+                reader.mark_set("insert", "1.0" if event.keysym == "Home" else "end-1c")
+                reader.tag_remove("sel", "1.0", "end")
             else:
                 dismiss.focus_set()
             return "break"

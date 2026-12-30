@@ -219,7 +219,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <button id="rcCreate" class="quiet" disabled>保存并启用周期提醒</button></form>
 <p id="rcStatus" class="meta" role="status" aria-live="polite"></p><div class="line"><button id="rcRefresh" type="button" class="quiet">刷新规则</button><button id="rcForget" type="button" class="quiet" hidden>放下本次核对</button></div>
 <ul id="rcRules" class="recordlist" aria-label="已保存的周期提醒"></ul></details>
-<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><p id="reminderOverview" class="meta wrap" role="status">提醒状态待核对 · 本机服务须保持运行</p><button type="button" id="nextReminderJump" class="quiet" aria-controls="reminders" hidden>查看最早计划</button><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required aria-describedby="remTextError" placeholder="例如：准备周报"><small id="remTextError" role="status" hidden></small><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required aria-describedby="zone remTimeError"><small id="remTimeError" role="status" hidden></small><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><p id="reminderCancelStorageStatus" class="meta wrap" role="status" hidden></p><ul id="reminders" class="recordlist"></ul></details>
+<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><p id="reminderOverview" class="meta wrap" role="status">提醒状态待核对 · 本机服务须保持运行</p><button type="button" id="nextReminderJump" class="quiet" aria-controls="reminders" hidden>查看最早计划</button><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" required aria-describedby="remTextError" placeholder="例如：准备周报"><small id="remTextError" role="status" hidden></small><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required aria-describedby="zone remTimeError"><small id="remTimeError" role="status" hidden></small><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><p id="reminderCancelStorageStatus" class="meta wrap" role="status" hidden></p><ul id="reminders" class="recordlist"></ul></details>
 <details id="memPanel"><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p>
 <button type="button" id="memoryBrowse" class="quiet" aria-controls="memory">浏览已保存的记忆</button>
 <form id="memLookupForm" class="memory-lookup stack" aria-labelledby="memLookupTitle">
@@ -237,7 +237,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="stack"><label for="memFilter" class="fieldlabel">筛选记忆正文</label>
 <div class="memory-lookup-entry"><input id="memFilter" type="search" autocomplete="off" spellcheck="false" aria-controls="memory" aria-describedby="memFilterHint" placeholder="输入关键词，无需标签">
 <button id="memFilterClear" type="button" class="quiet" disabled>清除筛选</button></div>
-<small id="memFilterHint">可用空格连接跨行的词。只筛选本页已载入的记忆，不查聊天，也不发送关键词。</small>
+<small id="memFilterHint">可用空格连接跨行的词；英数和常用符号不分全半角。只筛选本页已载入的记忆，不查聊天，也不发送关键词。</small>
 <small id="memFilterCount" role="status" aria-live="polite"></small></div><ul id="memory" class="recordlist" aria-label="已保存的本机记忆" tabindex="-1"></ul></details>
 <details id="actionPanel"><summary>本机文件写入 <span id="actionCount" class="count"></span></summary><p class="meta">只会在本工作区的交付目录新建 UTF-8 Markdown 文件。先生成预览，批准后才写入；不会发送、打开或覆盖文件。</p><form id="actionForm" class="stack"><label for="actionTitle">标题</label><input id="actionTitle" maxlength="120" required><label for="actionText">Markdown 正文</label><textarea id="actionText" aria-describedby="actionPasteStatus" maxlength="8192" rows="3" required></textarea><p id="actionPasteStatus" role="status" class="mutestatus"></p><button class="quiet" type="submit">生成写入预览</button></form><section id="actionReviewPending" class="proposal-help" hidden><p id="actionReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="actionReviewId"></code></p><div class="line"><button type="button" id="actionReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="actionReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="actions" class="recordlist"></ul></details>
 <details id="draftPanel"><summary>草稿审批 <span id="draftCount" class="count"></span></summary><p class="meta">先看正文，再批准或拒绝。这里记录本机决策，批准不等于对外发送。</p><form id="draftForm" class="stack"><label for="draftText" class="fieldlabel">草稿内容</label><textarea id="draftText" aria-describedby="draftPasteStatus" maxlength="4000" required rows="2" placeholder="写下需要审核的草稿"></textarea><p id="draftPasteStatus" role="status" class="mutestatus"></p><button type="submit" class="quiet">加入审批</button></form><section id="draftReviewPending" class="proposal-help" hidden><p id="draftReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="draftReviewId"></code></p><div class="line"><button type="button" id="draftReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="draftReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="drafts" class="recordlist"></ul></details>
@@ -1342,7 +1342,10 @@ function moveChatComposer(thread,bindNew=false,keepPreedit=false){
  const parkingNew=active===null&&unboundDraft&&!bindNew;
  const consumingNew=active===null&&unboundDraft&&bindNew;
  if(parkingNew){
-  unboundDraft.raw=$('prompt').value;
+  const field=$('prompt');
+  unboundDraft.raw=field.value;
+  unboundDraft.range=field.value?{start:field.selectionStart,end:field.selectionEnd,
+   direction:field.selectionDirection,epoch:state.memory_create_epoch}:null;
   unboundDraft.choiceRequired=state.autoCreateUnconfirmed===true;
   unboundDraft.atomicAbandoned=state.firstOfflineAbandoned===true;
  }
@@ -1369,7 +1372,13 @@ function moveChatComposer(thread,bindNew=false,keepPreedit=false){
  const withheld=firstOfflinePending&&firstOfflinePending.raw===text;
  const unassigned=active===null&&!withheld&&!parkingNew?text:'';
  if(thread===null&&unboundDraft){
-  $('prompt').value=unboundDraft.raw;
+  prompt.value=unboundDraft.raw;
+  // A readback may have retired the original text while this draft was parked.
+  // Restore an edit target only for nonempty text in this same page/service.
+  const range=unboundDraft.range;
+  if(prompt.value&&range&&range.epoch===state.memory_create_epoch&&isTaskId(range.epoch))
+   prompt.setSelectionRange(range.start,range.end,range.direction);
+  delete unboundDraft.range;
   if(unboundDraft.choiceRequired)state.autoCreateUnconfirmed=true;
   if(unboundDraft.atomicAbandoned)state.firstOfflineAbandoned=true;
  }else if(!keepPreedit){
@@ -2918,9 +2927,15 @@ function uniqueLocalReminderUTC(time){
  if(unique===null||+unique!==+first||first.getTimezoneOffset()!==firstOffset||!matches(first))return null;
  return unique.toISOString().replace(/Z$/,'000+00:00');
 }
+// Count Unicode code points like the service, not UTF-16 units. Keep oversized
+// pastes editable rather than saving a different, silently clipped reminder.
+function manualReminderText(text){
+ return typeof text==='string'&&text.length>0&&text===text.trim()&&!text.includes('\0')&&
+  (text.length<=1000||(text.length<=2000&&Array.from(text).length<=1000));
+}
 function reminderPayload(){
  const text=$('remText').value.trim(),time=$('remTime').value;
- if(!text||!time||text.length>1000||text.includes('\0'))return null;
+ if(!manualReminderText(text)||!time)return null;
  const due=uniqueLocalReminderUTC(time);
  return due===null?null:{text,due_at:due};
 }
@@ -2933,8 +2948,7 @@ function reminderTime(value){
 }
 function reminderRowValid(row){
  return !!row&&Object.keys(row).sort().join(',')==='cancelled_at,created_at,due_at,id,state,text'&&
-  isTaskId(row.id)&&typeof row.text==='string'&&row.text.length>0&&row.text===row.text.trim()&&
-  row.text.length<=1000&&!row.text.includes('\0')&&reminderTime(row.created_at)&&reminderTime(row.due_at)&&
+  isTaskId(row.id)&&manualReminderText(row.text)&&reminderTime(row.created_at)&&reminderTime(row.due_at)&&
   (row.state==='cancelled'?reminderTime(row.cancelled_at):
    ['scheduled','fired'].includes(row.state)&&row.cancelled_at===null);
 }
@@ -4551,7 +4565,10 @@ function makeMemoryCard(r,epoch,pendingCreate){
 // The single-line filter can express a phrase spanning lines in a saved
 // note. Fold whitespace in the lookup projection only, never in the card,
 // duplicate identity, edit text, or optimistic concurrency check.
-const memorySearchText=value=>value.toLowerCase().replace(/\s+/gu,' ').trim();
+// Match ordinary full-width ASCII input and canonically equivalent accents.
+// Do not broadly apply compatibility folding: e.g. literal Ⅳ is not IV.
+const memorySearchText=value=>value.replace(/[！-～]/gu,c=>String.fromCharCode(c.charCodeAt(0)-0xfee0))
+ .normalize('NFC').toLowerCase().replace(/\s+/gu,' ').trim();
 function drawMemoryList(){
  const field=$('memFilter'),q=memorySearchText(field.value),list=$('memory'),rows=state.memory,
   focus=list.contains(document.activeElement)?document.activeElement:null,epoch=state.memory_create_epoch;
@@ -5648,7 +5665,7 @@ $('remForm').onsubmit=e=>{e.preventDefault();
  const payload=reminderPayload();
  if(!payload||Date.parse(payload.due_at)<=Date.now()){
   const text=$('remText').value.trim();
-  if(!text||text.length>1000||text.includes('\0'))formFieldError('remText','请填写有效的提醒内容（最多 1000 字），不能只有空格。');
+  if(!manualReminderText(text))formFieldError('remText','提醒内容需为 1 至 1000 字。原文已保留，请修改后再设定。');
   else formFieldError('remTime',payload?'请选择未来的本地时间。':'请选择明确的本地时间；夏令时重复或不存在的时刻请换一个时间。');
   return
  }

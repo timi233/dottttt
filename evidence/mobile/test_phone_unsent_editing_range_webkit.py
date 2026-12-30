@@ -1,4 +1,4 @@
-"""A known-unsent keyboard send returns to the same editing range, not the end."""
+"""A known-unsent send preserves the edit without forcing pointer focus."""
 from contextlib import ExitStack
 from ctypes import CDLL, c_int, c_uint, c_void_p
 import json
@@ -19,6 +19,12 @@ class UnsentEditingRange(unittest.TestCase):
     setUp = fixture.PhoneUX.setUp
 
     def test_interrupted_preflight_restores_selected_edit_in_place(self):
+        self.exercise(((320,568,"shortcut"),(390,844,"shortcut")))
+
+    def test_visible_send_button_preserves_interrupted_edit(self):
+        self.exercise(((320,568,"pointer"),(390,844,"keyboard-button")))
+
+    def exercise(self, cases):
         with ExitStack() as stack:
             port, calls = stack.enter_context(_synthetic_provider(lambda _: 200))
             host = stack.enter_context(open_first_party_mobile_host(
@@ -57,7 +63,7 @@ class UnsentEditingRange(unittest.TestCase):
             settings = bind(wk,"webkit_web_view_get_settings",c_void_p,c_void_p)(b.view)
             bind(wk,"webkit_settings_set_default_font_size",None,c_void_p,c_uint)(settings,32)
             b.expect("getComputedStyle(q('draft')).fontSize==='32px'", "genuine 200% font preference")
-            for width,height in ((320,568),(390,844)):
+            for width,height,method in cases:
                 b.size(width,height)
                 b.act(r"""(()=>{window.msg=Array.from({length:28},(_,i)=>'第'+i+'行｜下次再确认🪷').join('\n');
                     const d=q('draft');d.focus();d.value=msg;d.dispatchEvent(new Event('input',{bubbles:true}));
@@ -72,9 +78,30 @@ class UnsentEditingRange(unittest.TestCase):
                          f"{width}px: nonterminal connectivity change did not alter the draft")
                 before=len(wire)
                 drop.set()
-                b.enter(ctrl=True)
-                b.expect("q('state').textContent==='草稿未发送'&&q('draft')!==oldEditor&&document.activeElement===q('draft')&&"
+                if method == "pointer":
+                    pointer.phone("[data-el=send]")
+                elif method == "keyboard-button":
+                    tab = pointer.keysym(pointer.d, 0xff09)
+                    self.assertTrue(pointer.key(pointer.d,tab,1,0) and pointer.key(pointer.d,tab,0,0))
+                    pointer.sync(pointer.d,0)
+                    b.expect("document.activeElement===q('send')","Tab to the actual Send button")
+                    # WebKit may scroll the textarea to reveal its selection
+                    # on blur. Compare with the real position at activation,
+                    # rather than a position from before the user's Tab.
+                    b.expect("oldEditor.selectionStart===start&&oldEditor.selectionEnd===end&&"
+                             "oldEditor.selectionDirection==='backward'&&oldEditor.scrollTop>0",
+                             "nonempty backward selection still present before sending")
+                    b.act("window.scrollBefore=oldEditor.scrollTop")
+                    b.enter()
+                else:
+                    b.enter(ctrl=True)
+                b.expect("q('state').textContent==='草稿未发送'&&q('draft')!==oldEditor&&"
                          "q('draft').value===msg&&oldEditor.value===''", "known unsent; original control scrubbed")
+                if method != "pointer":
+                    b.expect("document.activeElement===q('draft')","keyboard action returns to editable body")
+                else:
+                    b.expect("document.activeElement!==q('draft')","pointer failure does not open the keyboard")
+
                 actual=pointer.read("[q('draft').selectionStart,q('draft').selectionEnd,q('draft').selectionDirection,Math.round(q('draft').scrollTop)]",
                                     "range and reading position after interrupted preflight")
                 expected=pointer.read("[start,end,'backward',Math.round(scrollBefore)]", "original range and reading position")

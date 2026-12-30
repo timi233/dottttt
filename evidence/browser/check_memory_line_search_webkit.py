@@ -64,5 +64,41 @@ class SavedNoteLineSearch(unittest.TestCase):
         self.assertEqual(self.api.request('/api/assistant')['memory'], expected)
 
 
+    def test_width_and_canonical_equivalents_find_the_exact_saved_original(self):
+        from assistant_desktop import BASE
+        # Authored on different keyboards. Roman numeral IV and ASCII IV are
+        # not mere width variants; only the exact glyph should match here.
+        a, b = [self.api.request(BASE + "/threads", {"title": title})["id"]
+                for title in ("出差计划", "本周复盘")]
+        original = '出差记录：Ａ３－Ｂ  Cafe\u0301 门口\n批号 Ⅳ'
+        sibling = '出差记录：Ａ３－Ｂ  Cafe\u0301 门口\n批号 IV'
+        r, other = [self.api.request(fx.ROUTE, {"text": body}) for body in (original, sibling)]
+        self.poll()
+        for tid in (a, b):
+            self.b.act("document.querySelector('#threads [data-thread-id=\""+tid+"\"]').click()")
+            self.b.expect("active==='"+tid+"'&&!$('send').disabled", "thread switch did not finish")
+        self.open()
+        self.b.act("$('prompt').value='未发送的聊天';$('memText').value='未保存的新记忆'")
+        wire = []
+        handle = AssistantAPI.handle
+        def observe(service, method, path, payload=None):
+            if service is self.srv.assistant:
+                wire.append((method, path))
+            return handle(service, method, path, payload)
+        with patch.object(AssistantAPI, 'handle', observe):
+            self.find('a3-b café 门口 批号 Ⅳ')
+            self.rows([r['id']])
+            self.b.expect("$('memory').firstElementChild.querySelector('p').textContent===" +
+                          json.dumps(original), "retrieval changed the source spelling or numeral")
+            self.find('Ａ３－ｂ Ｃａｆé 门口 批号 ｉｖ')
+            self.rows([other['id']])
+            self.find('a3-b cafe 门口')
+            self.rows([])
+            self.b.expect("$('prompt').value==='未发送的聊天'&&$('memText').value==='未保存的新记忆'",
+                          "read-only matching changed another draft")
+            self.assertEqual(wire, [])
+        self.assertEqual(self.api.request(BASE)['memory'], [other, r])
+
+
 if __name__ == '__main__':
     unittest.main()

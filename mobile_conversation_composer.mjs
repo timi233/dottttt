@@ -462,6 +462,18 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
   let draftActive = false;
   let composing = false;
   let keyboardFocus = null;
+  // Only editing coordinates, never a second draft. This lives no longer
+  // than the initial send and is discarded on hide, disconnect or receipt.
+  let pendingEdit = null;
+  function editingPosition(editor) {
+    return {start: editor.selectionStart, end: editor.selectionEnd, direction: editor.selectionDirection,
+      top: editor.scrollTop, left: editor.scrollLeft};
+  }
+  function restorePosition(editor, position) {
+    editor.setSelectionRange(position.start, position.end, position.direction);
+    editor.scrollTop = position.top;
+    editor.scrollLeft = position.left;
+  }
   function clearKeyboardFocus() {
     if (keyboardFocus === null) return;
     keyboardFocus = null;
@@ -484,12 +496,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     const emptyContinuation = from === elements.again && doc.activeElement === doc.body;
     if ((!emptyContinuation && doc.activeElement !== from) || !doc.hasFocus() || doc.hidden) return action();
     clearKeyboardFocus();
-    // A keyboard send may fail its preflight before ever submitting. The old
-    // editor must still be scrubbed. Save only its viewport/selection offsets,
-    // never the text, and use them only on this same, live keyboard action.
-    const range = from === elements.draft && action === machine.send
-      ? {start: from.selectionStart, end: from.selectionEnd, direction: from.selectionDirection,
-          top: from.scrollTop, left: from.scrollLeft} : null;
+    const position = action === machine.send ? editingPosition(elements.draft) : null;
     const ticket = {from};
     keyboardFocus = ticket;
     doc.addEventListener('focusin', movedFocus);
@@ -512,11 +519,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
       if (phase === 'unsent') {
         const editor = elements.draft;
         editor.focus();
-        if (range) {
-          editor.setSelectionRange(range.start, range.end, range.direction);
-          editor.scrollTop = range.top;
-          editor.scrollLeft = range.left;
-        }
+        if (position) restorePosition(editor, position);
       }
       else if (CAN_CHECK.has(phase)) elements.check.focus();
       else if (RELAY_RECOVER.has(phase)) elements.revise.focus();
@@ -602,6 +605,11 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     const writable = WRITABLE.has(view.phase);
     const held = view.phase === 'relay_draft_held';
     const active = writable || held;
+    const priorPhase = content.dataset.phase;
+    const restore = view.phase === 'unsent' && priorPhase === 'sending' && !doc.hidden ? pendingEdit : null;
+    if (view.phase === 'sending' && WRITABLE.has(priorPhase) && !doc.hidden && !keyboardFocus)
+      pendingEdit = editingPosition(elements.draft);
+    else if (view.phase !== 'sending') pendingEdit = null;
     if (draftActive !== active) replaceDraft(active);
     elements.draft.readOnly = held;
     const label = held ? '本次消息的原文（仅供查看）' : defaultLabel;
@@ -622,6 +630,9 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     // on background return). Never overwrite that buffer with the previous
     // committed draft. A disconnect still replaces and blanks the editor.
     if (!composing && !view.draftIssue && elements.draft.value !== view.draft) elements.draft.value = view.draft;
+    // Known-unsent only: keep a pointer user's edit in place without
+    // focusing the control or reopening their keyboard.
+    if (restore) restorePosition(elements.draft, restore);
     // Keep the receipt next to the message, even when the separate
     // connection panel is offscreen on small phones.
     const questionTitle = view.phase === 'waiting' || view.phase === 'read_interrupted'
@@ -773,6 +784,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     // A late response belongs to the old key action, not to the view the
     // reader chose after switching apps. Do not reclaim its focus or scroll.
     clearKeyboardFocus();
+    pendingEdit = null;
     machine.clearPreviousReply();
   };
   // A passive window listener is in place before WebKit starts handling a

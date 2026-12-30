@@ -89,6 +89,7 @@ case "${1:-relay-draft}" in
   followup-create-epoch) module=evidence.browser.check_followup_create_epoch_webkit ;;
   followup-count-recovery) module=evidence.browser.check_followup_count_recovery_webkit ;;
   followup-clip-correction) module=evidence.browser.check_followup_clip_correction_webkit ;;
+  reminder-exact-paste) module=evidence.browser.check_reminder_exact_paste_webkit ;;
   followup-form-error) module=evidence.browser.check_followup_form_error_webkit ;;
   followup-linked-reminder) module=evidence.browser.check_followup_linked_reminder_webkit ;;
   followup-plan-roundtrip) module=evidence.browser.check_followup_plan_roundtrip_webkit ;;
@@ -149,6 +150,7 @@ case "${1:-relay-draft}" in
   supplied-text-reader) module=test_macos_archive_supplied_text_view_candidate ;;
   direct-chat-receipt) module=evidence.browser.check_direct_chat_receipt_webkit ;;
   pending-offline-receipt) module=evidence.browser.check_pending_offline_receipt_webkit ;;
+  new-draft-range) module=evidence.browser.check_new_draft_range_webkit ;;
   first-unbound-draft) module=evidence.browser.check_new_unbound_draft_webkit ;;
   relation-compare-scope) module=evidence.browser.check_relation_compare_scope_webkit ;;
   relation-followup-exact-entity) module=evidence.browser.check_relation_followup_exact_entity_webkit; fixture_python="$(type -P python3)" ;;
