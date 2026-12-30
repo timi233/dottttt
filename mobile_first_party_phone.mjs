@@ -1253,12 +1253,18 @@ function mountHistoryReader() {
   let owner = null, timer = 0, expiry = 0;
   const active = op => op === owner && !op.signal.aborted && !document.hidden;
   function close(message = idle) {
+    // When a visible reader closes on its own, the focused scroll surface
+    // disappears. Keep the reading point on the reason, never on a control
+    // that could re-open it. Leave an active editor or background tab alone.
+    const reading = message !== idle && !list.hidden && document.activeElement === list
+      && !document.hidden && document.hasFocus();
     const pending = owner; owner = null;
     pending?.abort(); clearTimeout(timer); clearTimeout(expiry);
     list.replaceChildren(); list.hidden = true;
     action.textContent = '查看最近对话';
     action.setAttribute('aria-expanded', 'false');
     status.textContent = message;
+    if (reading) status.focus();
   }
   const same = (a, b) => a.thread === b.thread && a.scope === b.scope && a.until === b.until;
   async function inspect(op) {

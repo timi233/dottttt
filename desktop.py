@@ -797,6 +797,9 @@ class Desktop:
                 or self._painted_output[0] != self.selected):
             return
         index = f"{self._result_line}.0"
+        # A jump starts a fresh selection at the result. Otherwise Tk extends
+        # the next Shift+Arrow from the old selection in the task description.
+        self.output.tag_remove("sel", "1.0", "end")
         self.output.mark_set("insert", index)
         self.output.yview(index)
         self.output.focus_set()

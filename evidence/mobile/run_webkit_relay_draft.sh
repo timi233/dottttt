@@ -17,6 +17,7 @@ case "${1:-relay-draft}" in
   recent-history-position) module=evidence.mobile.test_phone_recent_history_position_webkit ;;
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
   workbench-source-reading-intent) module=evidence.browser.check_workbench_source_reading_intent_webkit ;;
+  workbench-source-locator-handoff) module=evidence.browser.check_workbench_source_locator_handoff_webkit ;;
   workbench-word-withheld-focus) module=evidence.browser.check_workbench_word_withheld_focus_webkit ;;
   workbench-unanswered-history) module=evidence.browser.check_workbench_unanswered_history_webkit ;;
   workbench-mixed-withheld) module=evidence.browser.check_workbench_mixed_withheld_webkit ;;
@@ -159,6 +160,7 @@ case "${1:-relay-draft}" in
   chat-resume-word-refusal) module=evidence.browser.check_resume_word_refusal_webkit ;;
   chat-resume-other-client) module=evidence.browser.check_chat_resume_other_client_webkit ;;
   workbench-launch-drafts) module=evidence.browser.check_workbench_launch_drafts_webkit ;;
+  chat-paste-boundary) module=evidence.browser.check_chat_paste_boundary_webkit ;;
   chat-ime-receipt) module=evidence.browser.check_chat_ime_receipt_webkit ;;
   first-offline-ime) module=evidence.browser.check_first_offline_ime_webkit ;;
   draft-decision-epoch) module=evidence.browser.check_draft_decision_epoch_webkit ;;

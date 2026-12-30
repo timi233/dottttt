@@ -35,6 +35,76 @@ class WorkbenchResultReading(unittest.TestCase):
             finally:
                 display.destroy()
 
+    def test_jump_discards_old_selection_before_copying_result_heading(self):
+        # A user copying part of the task description should be able to jump to
+        # the answer and start a fresh keyboard selection at the visible heading.
+        with TemporaryDirectory() as folder:
+            db = Path(folder) / "reader.sqlite"
+            driver = native.OrdinaryMemoryNative()
+            request = LocalAPI.request
+            state, wire = {}, []
+
+            def record(client, path, data=None, **options):
+                if client is state.get("reader_client"):
+                    wire.append((path, data is not None))
+                return request(client, path, data, **options)
+
+            def drive(app):
+                if not app.snapshot:
+                    return False
+                if not state:
+                    ctl = LocalAPI(app.api.port)
+                    instruction = "整理这些资料。\n" + "\n".join(f"第{i}条合成说明" for i in range(25))
+                    task = ctl.create(instruction, 1)["batch_id"]
+                    sample = Path(folder) / "交接.txt"
+                    sample.write_text("合成归档记录", encoding="utf-8")
+                    ctl.upload(task, sample)
+                    self.assertEqual(wait_complete(ctl, task)["state"], "complete")
+                    state["task"] = task
+                    driver.click(app.root, "多文件工作台 ↗")
+                    app.files_window.geometry("700x500")
+                    return False
+                view = app.files_view
+                if view.busy or view.selected != state["task"]:
+                    return False
+                win, reader = view.win, view.output
+                state["reader_client"] = view.api
+                view.prompt.insert("1.0", "下一批未发送的草稿")
+                reader.focus_force()
+                win.update()
+                reader.event_generate("<Control-Home>")
+                reader.event_generate("<Shift-Right>")
+                win.update()
+                self.assertEqual(reader.get(*reader.tag_ranges("sel")), "状")
+                self.assertIsNone(reader.bbox(f"{view._result_line}.0"))
+                view.jump_result_btn.invoke()
+                win.update()
+                self.assertIs(win.focus_get(), reader)
+                heading = f"{view._result_line}.0"
+                self.assertEqual(reader.index("insert"), heading)
+                self.assertIsNotNone(reader.bbox(heading))
+                reader.event_generate("<Shift-Right>")
+                win.update()
+                selected = reader.tag_ranges("sel")
+                self.assertEqual(tuple(map(str, selected)), (heading, reader.index(heading + "+1c")),
+                                 "jump extended the selection from the old task description")
+                reader.event_generate("<<Copy>>")
+                win.update()
+                self.assertEqual(win.clipboard_get(), "处")
+                self.assertEqual(view.selected, state["task"])
+                self.assertEqual(view.prompt.get("1.0", "end-1c"), "下一批未发送的草稿")
+                self.assertEqual(wire, [], "reading and copying must not fetch or mutate the task")
+                return True
+
+            try:
+                with patch.object(LocalAPI, "request", record), patch("server.ask_model",
+                        side_effect=AssertionError("offline fixture must not infer")) as model:
+                    driver.run_app(db, drive)
+                    model.assert_not_called()
+            finally:
+                state.clear()
+                gc.collect()
+
     def _read_results(self, compact):
         with TemporaryDirectory() as folder:
             db = Path(folder).resolve() / "synthetic.sqlite"

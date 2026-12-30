@@ -7704,10 +7704,24 @@ class AssistantWindow:
 
             def buttonbox(dialog):
                 bar = ttk.Frame(dialog, padding=(8, 4))
-                ttk.Button(bar, text="保存提醒", command=dialog.ok, default="active").pack(side="left", padx=4)
-                ttk.Button(bar, text="取消", command=dialog.cancel).pack(side="right", padx=4)
+                save = ttk.Button(bar, text="保存提醒", command=dialog.ok, default="active")
+                cancel = ttk.Button(bar, text="取消", command=dialog.cancel)
+                save.pack(side="left", padx=4)
+                cancel.pack(side="right", padx=4)
                 bar.pack()
-                dialog.bind("<Return>", dialog.ok)
+
+                # Return on a focused Cancel must not fall through to the
+                # dialog's default action and create an unwanted reminder.
+                def activate(event):
+                    if event.widget is dialog.entry:
+                        dialog.ok()
+                    else:
+                        event.widget.invoke()
+                    return "break"
+
+                for widget in (dialog.entry, save, cancel):
+                    widget.bind("<Return>", activate)
+                    widget.bind("<KP_Enter>", activate)
                 dialog.bind("<Escape>", dialog.cancel)
 
             def validate(dialog):

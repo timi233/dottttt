@@ -142,7 +142,8 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <label class="fieldlabel" for="firstCreateRecoveryText">未发送原稿（只读）</label><textarea id="firstCreateRecoveryText" rows="3" readonly autocomplete="off" spellcheck="false" dir="auto"></textarea>
 <div class="line"><button type="button" id="firstCreateRecoverySelect" class="quiet">选中原稿以复制</button><button type="button" id="firstCreateRecoveryDiscard" class="quiet">清除本页原稿</button></div>
 </details></section>
-<form id="sendForm" class="composer"><label for="prompt" class="fieldlabel">发消息</label><textarea id="prompt" maxlength="8000" rows="3" placeholder="说说要做什么，或继续追问上一个回答。"></textarea>
+<form id="sendForm" class="composer"><label for="prompt" class="fieldlabel">发消息</label><textarea id="prompt" aria-describedby="promptPasteStatus" maxlength="8000" rows="3" placeholder="说说要做什么，或继续追问上一个回答。"></textarea>
+<p id="promptPasteStatus" class="mutestatus" role="status"></p>
 <section id="chatFileComposer" class="chat-files" aria-label="本会话的待发附件" hidden>
 <input id="chatFilePicker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log,.xlsx,.docx" hidden>
 <div class="line"><button id="chatAddFiles" type="button" class="quiet" aria-describedby="chatFileStatus">添加附件</button>
@@ -324,6 +325,28 @@ const initialReadUnavailable='暂时无法读取本机记录；连接恢复后�
 // The first overview may arrive after someone starts composing under “开始新的对话”.
 // Even an IME preedit with no committed textarea value owns that destination.
 let promptComposing=false;
+// Reject a whole paste rather than allowing native maxlength to silently clip
+// its final instruction. Inspect only the paste event; never read or store the
+// system clipboard separately. A fitting paste retains native undo and caret.
+function clearPromptPasteStatus(){
+ const hint=$('promptPasteStatus');if(hint.textContent)hint.textContent='';
+}
+$('prompt').addEventListener('paste',e=>{
+ const field=e.currentTarget;
+ if(field.readOnly||field.disabled||!e.clipboardData||!e.cancelable)return;
+ const raw=e.clipboardData.getData('text/plain');
+ if(!raw)return;
+ const remaining=field.maxLength-field.value.length+(field.selectionEnd-field.selectionStart);
+ // Textarea line endings are LF; maxlength and selection offsets count UTF-16 units.
+ if(raw.length<=remaining||
+    (raw.length<=2*remaining&&raw.replace(/\r\n?/g,'\n').length<=remaining)){
+  clearPromptPasteStatus();return;
+ }
+ e.preventDefault();
+ $('promptPasteStatus').textContent='未粘贴：合并后超出消息长度上限。草稿未改动，请缩短要粘贴的内容，或重新选择要替换的文字。';
+});
+$('prompt').addEventListener('input',clearPromptPasteStatus);
+
 $('prompt').addEventListener('compositionstart',()=>{promptComposing=true;paintNewDraft()});
 $('prompt').addEventListener('compositionend',()=>{promptComposing=false;paintNewDraft()});
 const idOf=x=>String(x.id??x.thread_id??''), textOf=x=>String(x.text??x.content??x.body??x.message??''), threadTitle=t=>String(t.title||'未命名会话');
@@ -1297,7 +1320,7 @@ async function loadLinkedTasks(thread,recentTerminal=null){
 }
 function moveChatComposer(thread,bindNew=false,keepPreedit=false){
  if(thread===active)return;
- retireRelationPlan();retireChatFileDrop();retireActiveRelationFollowup();
+ clearPromptPasteStatus();retireRelationPlan();retireChatFileDrop();retireActiveRelationFollowup();
  const parkingNew=active===null&&unboundDraft&&!bindNew;
  const consumingNew=active===null&&unboundDraft&&bindNew;
  if(parkingNew){

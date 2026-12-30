@@ -1,7 +1,7 @@
 """Open recent text at its newest row, without moving an active draft.
 Real WebKitGTK/loopback HTTP and SQLite, synthetic fixtures only. Not iOS.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from ctypes import CDLL, c_uint, c_void_p
 import json
 import unittest
@@ -23,7 +23,8 @@ from test_mobile_local_provider_composed import _synthetic_provider
 class RecentHistoryPosition(unittest.TestCase):
     setUp = fixture.PhoneUX.setUp
 
-    def test_open_at_newest_then_keep_older_reading_position(self):
+    @contextmanager
+    def long_history(self):
         for n in range(3):
             text = f"第{n+1}次合成会话：" + "\n".join(f"{i}，本段约定的位置在门口。" for i in range(15))
             receipt = AssistantAPI(self.app).handle("POST", ROOT+"/threads/"+self.shared+"/turns",
@@ -71,6 +72,13 @@ class RecentHistoryPosition(unittest.TestCase):
                   ";d.dispatchEvent(new Event('input',{bubbles:true}));d.setSelectionRange(2,6);")
             b.expect("getComputedStyle(d).fontSize==='32px'","actual 200% font")
             self.assertEqual(wire.count(READ),0)
+            yield b, probe, local_text, wire, before, control, phone
+            self.assertEqual(wire.count(SEND_ROUTE),0)
+            self.assertEqual(model(),())
+            self.assertEqual(self.app.history(self.shared),before)
+
+    def test_open_at_newest_then_keep_older_reading_position(self):
+        with self.long_history() as (b, probe, local_text, wire, before, _control, _phone):
             for index,(width,height) in enumerate(((320,568),(390,844))):
                 with self.subTest(width=width):
                     b.size(width,height); b.activate('#history-action')
@@ -96,9 +104,42 @@ class RecentHistoryPosition(unittest.TestCase):
                     finally:
                         b.activate('#history-action')
                     b.expect("hist.hidden&&!hist.textContent","explicit close clears existing disclosure")
-            self.assertEqual(wire.count(SEND_ROUTE),0)
-            self.assertEqual(model(),())
-            self.assertEqual(self.app.history(self.shared),before)
+
+    def test_keyboard_reader_lands_on_reason_but_active_editor_keeps_focus(self):
+        with self.long_history() as (b, probe, local_text, wire, _before, control, phone):
+            for index,(width,height,editing) in enumerate(((320,568,False),(390,844,False),(390,844,True))):
+                with self.subTest(width=width, editing=editing):
+                    if index:
+                        self.assertTrue(control.grant(phone,confirmed=True,_shown=control.snapshot(phone)))
+                    b.size(width,height)
+                    b.activate('#history-action')
+                    b.expect("!hist.hidden&&hist.children.length===6", "explicitly opened the existing six rows")
+                    self.assertEqual(wire.count(READ),index+1)
+                    if editing:
+                        b.act("d.focus();d.setSelectionRange(2,6)")
+                    else:
+                        b.tab()
+                        b.expect("document.activeElement===hist&&hist.scrollHeight>hist.clientHeight*4",
+                                 "keyboard is reading the genuinely long history")
+                    before_close=len(wire)
+                    self.assertTrue(control.revoke(phone,confirmed=True,_shown=control.snapshot(phone)))
+                    b.expect("hist.hidden&&!hist.textContent&&action.getAttribute('aria-expanded')==='false'",
+                             "old history closed")
+                    active=probe.read("[document.activeElement.tagName,document.activeElement.id,document.activeElement===d]",
+                                      "active element after the reader disappeared")
+                    if editing:
+                        self.assertTrue(active[2],active)
+                    else:
+                        self.assertEqual(active[:2],["P","history-status"],
+                                         f"{width}px: focus after the active reading surface closed was {active}")
+                        b.expect("document.activeElement.textContent.includes('未取得有效阅读授权')&&"
+                                 "document.activeElement.getBoundingClientRect().bottom>0&&"
+                                 "document.activeElement.getBoundingClientRect().top<innerHeight",
+                                 "visible explanation, not an implicitly actionable control")
+                    self.assertEqual(wire[before_close:],[BOOT], "only the existing metadata check closed the reader")
+                    self.assertEqual(wire.count(READ),index+1)
+                    b.expect("d.value==="+json.dumps(local_text)+"&&d.selectionStart===2&&d.selectionEnd===6",
+                             "draft text and selection untouched")
 
 
 if __name__=='__main__':

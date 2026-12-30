@@ -381,6 +381,8 @@ function showSourceFind(text,current,paragraphs){
   index=position;
   const [start,number]=hits[index],end=start+term.length,mark=document.createElement('mark');
   mark.dataset.originalFind='';mark.textContent=text.slice(start,end);
+  // Only a successful match replaces the numbered location and its status.
+  el('sourceLineStatus').textContent='';
   body.replaceChildren(text.slice(0,start),mark,text.slice(end));
   const target=mark.getClientRects()[0];
   if(target)body.scrollTop+=target.top-body.getBoundingClientRect().top-body.clientHeight/3;
