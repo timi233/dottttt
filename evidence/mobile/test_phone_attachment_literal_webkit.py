@@ -1,5 +1,6 @@
 """Real WebKit reading ordinary, explicitly released synthetic attachment fields."""
 from contextlib import ExitStack
+from ctypes import CDLL, c_uint, c_void_p
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from evidence.mobile import test_matching_originals_webkit as fixture
+from evidence.mobile.run_webkit_relay_draft import bind
+from evidence.mobile.test_enrolled_native_browser_webkit import Input
 from mobile_first_party_attachment_protocol import ATTACHMENT_RESULT_READ_ROUTE, ATTACHMENT_UPLOAD_ROUTE
 from mobile_first_party_chat import SEND_ROUTE
 from mobile_first_party_host import LoopbackAttachmentBatch, open_first_party_mobile_host
@@ -23,6 +26,13 @@ class ExactReader(unittest.TestCase):
         fields = ("Part ID", "Part  ID")
         values = ("Box 7 " + "R" * 65, "Box  7 " + "R" * 65)
         names = ("Parts A.txt", "Parts  A.txt")
+        self.read_literals(fields, values, names)
+
+    def test_numeric_suffix_and_dash_read_in_the_original_field_direction(self):
+        self.read_literals(("منفذ 17-", "Gate 29-"), ("رصيف 28-", "Stand 36-"),
+                           ("east.txt", "west.txt"), direction=True)
+
+    def read_literals(self, fields, values, names, *, direction=False):
         task = self.work.new({"instruction": "查原文字段：" + "、".join(fields), "expected": 2})["batch_id"]
         self.work.link_chat_task(self.shared, {"task_id": task})
         with ExitStack() as stack:
@@ -57,9 +67,15 @@ class ExactReader(unittest.TestCase):
             b.expect("document.querySelector('#connection-title')?.textContent==='未获得续聊权限'", "paired")
             phone, = host.pairing.snapshot().phones
             self.assertTrue(host.allow_status_for_thread(phone, confirmed=True))
+            if direction:
+                self.assertEqual(host.owner_controls.allow(phone, self.shared, confirmed=True).state, "allowed")
             self.assertTrue(host.attachment_controls.grant(phone, confirmed=True))
             b.activate("#connection-action")
             b.expect("document.querySelector('#attachment-choose').getClientRects().length", "upload available")
+            if direction:
+                b.expect("document.querySelector('[data-el=draft]:not(:disabled)')", "editable chat")
+                b.act("window.d=document.querySelector('[data-el=draft]');d.value='对照表格，不要发送';"
+                      "d.dispatchEvent(new Event('input',{bubbles:true}));d.setSelectionRange(1,4,'backward')")
             b.pick(paths)
             b.act("window.all=s=>Array.from(document.querySelectorAll(s));"
                   "window.eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);"
@@ -69,8 +85,12 @@ class ExactReader(unittest.TestCase):
             while self.counts(task) != (2, 1, 1, 1) and monotonic() < end:
                 b.spin(.05)
             self.assertEqual(self.counts(task), (2, 1, 1, 1))
+            b.expect("document.querySelector('#attachment-status').textContent.includes('电脑已收齐 2 个附件')", 'complete upload receipt')
             self.assertTrue(host.attachment_controls.grant_result(phone, confirmed=True))
-            b.activate("#connection-action")
+            if direction:
+                b.act("dispatchEvent(new Event('focus'))")
+            else:
+                b.activate("#connection-action")
             b.expect("document.querySelector('#attachment-open-result').getClientRects().length", "separate consent")
             b.activate("#attachment-open-result")
             b.expect("all('#attachment-result-fields li').length===2", "returned both fields")
@@ -91,6 +111,38 @@ class ExactReader(unittest.TestCase):
                      json.dumps(fields) + ")&&eq(read('p','innerText')," + json.dumps(values) + ")&&"
                      "eq(parts('p').map(selectText)," + json.dumps(values) + ")",
                      "visible original filenames, field labels, and selectable values must not collapse distinct IDs")
+            if direction:
+                ui = Input(stack, b)
+                wk = CDLL("libwebkit2gtk-4.1.so.0")
+                settings = bind(wk, "webkit_web_view_get_settings", c_void_p, c_void_p)(b.view)
+                set_size = bind(wk, "webkit_settings_set_default_font_size", None, c_void_p, c_uint)
+                for width, size in ((320, 16), (320, 32), (390, 32)):
+                    b.size(width, 568)
+                    set_size(settings, size)
+                    b.expect(f"innerWidth==={width} && getComputedStyle(document.documentElement).fontSize==='{size}px'",
+                             "actual requested viewport and type size")
+                    # The final dash follows two still-LTR digits on the LEFT
+                    # for the Arabic field and on the RIGHT for the English field.
+                    for tag in ("strong", "p"):
+                        geometry = ui.read("parts(" + json.dumps(tag) + """).map(el=>{
+                          const n=el.firstChild, x=off=>{const r=document.createRange();
+                            r.setStart(n,n.length-off);r.setEnd(n,n.length-off+1);
+                            const b=r.getBoundingClientRect();return [b.x+b.width/2,b.y]};
+                          return [x(3),x(2),x(1)]})""", "displayed digit and punctuation positions")
+                        for i, ((first, y1), (second, y2), (dash, y3)) in enumerate(geometry):
+                            # Font fallback can shift glyph tops by a fractional
+                            # pixel on one typographic line, never a whole row.
+                            self.assertLessEqual(max(y1, y2, y3) - min(y1, y2, y3), 1)
+                            self.assertLess(first, second)
+                            if i == 0:
+                                self.assertLess(dash, first, f"Arabic {tag} read as LTR: {geometry}")
+                            else:
+                                self.assertGreater(dash, second, f"Latin {tag} read as RTL: {geometry}")
+                    b.expect("eq(parts('strong').map(selectText)," + json.dumps(fields) + ")&&"
+                             "eq(parts('p').map(selectText)," + json.dumps(values) + ")&&"
+                             "d.value==='对照表格，不要发送'&&d.selectionStart===1&&d.selectionEnd===4&&"
+                             "d.selectionDirection==='backward'&&document.documentElement.scrollWidth<=innerWidth",
+                             "literal text, exact draft selection and page width are unchanged")
             with lock:
                 self.assertEqual(tuple(seen.count(r) for r in (ATTACHMENT_UPLOAD_ROUTE, ATTACHMENT_RESULT_READ_ROUTE,
                                                                   SEND_ROUTE)), (2, 1, 0))

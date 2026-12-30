@@ -742,6 +742,46 @@ class NativeLaunchDialog(TestCase):
             self.assertEqual(db.read_bytes(), before)
             self.assertEqual(list(db.parent.iterdir()), [db])
 
+    @skipUnless(sys.platform == "linux", "private Linux Tk launch-error dialog")
+    def test_compact_recovery_copies_command_without_surrounding_advice(self):
+        command = "/opt/dottttt/Dottttt recover-chat --help"
+
+        def compact(root):
+            root.winfo_screenwidth = lambda: 360
+            root.winfo_screenheight = lambda: 320
+            root.clipboard_clear()
+            root.clipboard_append("原剪贴板")
+
+        def inspect(root, widgets):
+            by_name = {w.winfo_name(): w for w in widgets}
+            details = by_name["launch_details"]
+            self.assertIn("不会自动恢复", details.get("1.0", "end-1c"))
+            self.assertEqual(root.clipboard_get(), "原剪贴板")
+            # Read the instructions, then copy just the command without a
+            # mouse. An absent command stop leaves focus on the dismiss button.
+            details.focus_force()
+            root.update()
+            details.event_generate("<Tab>")
+            root.update()
+            focus = root.focus_get()
+            focus.event_generate("<Control-a>")
+            focus.event_generate("<Control-c>")
+            root.update()
+            self.assertEqual(root.clipboard_get(), command)
+            field = by_name["recovery_help_command"]
+            self.assertIs(focus, field)
+            self.assertEqual(str(field.cget("state")), "readonly")
+            self.assertEqual(field.get(), command)
+            self.assertTrue(field.winfo_viewable())
+            self.assertGreaterEqual(field.winfo_height(), field.winfo_reqheight())
+            self.assertLessEqual(field.winfo_rooty() + field.winfo_height(), root.winfo_screenheight())
+            self.assertGreater(details.winfo_height(), 20)
+            self.assertTrue(by_name["cancel"].winfo_viewable())
+            field.event_generate("<Escape>")
+
+        self.assertTrue(self.drive(lambda: dialogs.show_startup_error("storage", linux_recovery_help=True),
+                                   inspect, setup=compact))
+
     def test_storage_advice_has_no_reinstall_or_implicit_recovery_and_only_linux_help(self):
         for platform, enabled, command in (("linux",True,True),("linux",False,False),("darwin",True,False)):
             with self.subTest(platform=platform, enabled=enabled), patch.object(dialogs.sys,"platform",platform):

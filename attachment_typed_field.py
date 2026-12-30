@@ -152,6 +152,7 @@ class MixedFieldInventory:
     common_only: bool = False
     exclusive_only: bool = False
     required_labels: tuple[str, ...] = ()
+    within_file_duplicates: bool = False
 
     @classmethod
     def parse(cls, instruction):
@@ -186,7 +187,13 @@ class MixedFieldInventory:
                 r"(?:please )?list only the field names found in exactly one of these "
                 r"(two|three|four|five|six|seven|eight|[2-8]) attachments and their locations[.]?",
                 text, re.I | re.ASCII)
-        match = common or exclusive or re.fullmatch(rf"(?:请)?这{count}份附件(?:中|里)(?:都)?有哪些原文字段名[。？?]?", text)
+        repeated = re.fullmatch(rf"(?:请问[，,]?)?这{count}份附件中[，,]?每份有哪些重复出现的字段名[？?](?:请)?标出位置[。.]?", text)
+        if repeated is None:
+            repeated = re.fullmatch(
+                r"which field names repeat within each of these "
+                r"(two|three|four|five|six|seven|eight|[2-8]) attachments\? cite their locations[.]?",
+                text, re.I | re.ASCII)
+        match = common or exclusive or repeated or re.fullmatch(rf"(?:请)?这{count}份附件(?:中|里)(?:都)?有哪些原文字段名[。？?]?", text)
         if match is None:
             match = re.fullmatch(rf"(?:请)?逐份列出这{count}份附件中(?:的)?(?:全部)?原文字段名(?:及出现位置)?[。？?]?", text)
         if match is None:
@@ -194,7 +201,8 @@ class MixedFieldInventory:
         number = _source_count(match[1])
         if not 2 <= number <= 8:
             raise ValueError("字段名清单须明确指定 2–8 份本机附件。")
-        return cls(number, common is not None, exclusive is not None)
+        return cls(number, common_only=common is not None, exclusive_only=exclusive is not None,
+                   within_file_duplicates=repeated is not None)
 
 
 class _Layout(ValueError):
@@ -471,10 +479,11 @@ def check_mixed_field_inventory(request, originals, *, sealed_manifest):
     """Complete field-label coverage, not a value read, recommendation or grant."""
     if (type(request) is not MixedFieldInventory or type(request.source_count) is not int
             or type(request.common_only) is not bool or type(request.exclusive_only) is not bool
+            or type(request.within_file_duplicates) is not bool
             or type(request.required_labels) is not tuple or len(request.required_labels) > 8
             or any(type(k) is not str or not _KEY.fullmatch(k) or k != k.strip() for k in request.required_labels)
             or len(set(request.required_labels)) != len(request.required_labels)
-            or sum((request.common_only, request.exclusive_only, bool(request.required_labels))) > 1
+            or sum((request.common_only, request.exclusive_only, request.within_file_duplicates, bool(request.required_labels))) > 1
             or not 2 <= request.source_count <= 8):
         return FieldCheck("unavailable", "")
     try:
@@ -507,6 +516,21 @@ def check_mixed_field_inventory(request, originals, *, sealed_manifest):
                     return FieldCheck("unsupported", "")  # never truncate a list presented as complete
         except _Layout:
             return FieldCheck("unsupported", "")  # no partial labels from another source
+    if request.within_file_duplicates:
+        # Each physical source has its own namespace: a key present just once
+        # in every form is not a duplicate in any of those forms. Preserve every
+        # label coordinate but do not project values or infer conflicting data.
+        blocks = [f"逐份重复字段名核对 · {len(sources)} 份附件。",
+                  "只列出同一份附件内出现至少两次的字段名和位置，不比较字段值。未调用模型。"]
+        for src in sources:
+            records = []
+            for label, hits in groups.items():
+                coords = [where for slot, where in hits if slot == src.slot]
+                if len(coords) > 1:
+                    records.append(f"「{label}」 · {len(coords)} 处：" + "；".join(coords))
+            blocks.append("\n".join([_label(src), *(records or ["未发现重复字段名。"])]))
+        text = "\n\n".join(blocks)
+        return FieldCheck("field-inventory", text) if len(text.encode("utf-8")) <= 24000 else FieldCheck("unsupported", "")
     if request.required_labels:
         blocks = [f"必需字段缺项核对 · {len(sources)} 份附件 · {len(request.required_labels)} 个指定字段。",
                   "只核对字段名是否出现，不判断字段值是否填写或正确。未调用模型。"]

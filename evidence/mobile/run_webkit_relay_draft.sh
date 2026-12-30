@@ -58,6 +58,7 @@ case "${1:-relay-draft}" in
   first-run-composer) module=evidence.browser.check_first_run_composer_webkit ;;
   thread-visible-identity) module=evidence.browser.check_thread_visible_identity_webkit ;;
   separate-text-exact-paste) module=evidence.browser.check_separate_text_exact_paste_webkit ;;
+  staged-instruction-range) module=evidence.browser.check_staged_instruction_range_webkit ;;
   chat-compose-identity) module=evidence.browser.check_chat_compose_identity_webkit ;;
   live-conversation) module=evidence.browser.check_live_conversation_webkit ;;
   history-arrival-jump) module=evidence.browser.check_history_arrival_jump_webkit ;;

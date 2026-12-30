@@ -120,20 +120,25 @@ def _show(title, message, footnote="", *, location=None, steps=None, help_only=F
             anchor="w", pady=(5, 8))
         ttk.Label(body, text=message, wraplength=content_width, justify="left").pack(anchor="w")
 
+        def help_command_field(parent):
+            # A readonly single line keeps a copied terminal command free of
+            # surrounding advice and the implicit newline of a Text widget.
+            field = ttk.Entry(parent, name="recovery_help_command", font="TkFixedFont")
+            field.insert(0, steps)
+            field.configure(state="readonly", takefocus=True)
+
+            def select_command(event):
+                event.widget.selection_range(0, "end")
+                return "break"
+
+            # Some X11 Tk themes bind Ctrl+A to start-of-line.
+            field.bind("<Control-a>", select_command)
+            return field
+
         if first_run or steps is not None:
             ttk.Label(body, text="保存位置" if first_run else steps_heading).pack(anchor="w", pady=(12, 3))
             if help_only:
-                # A single-line control copies just the command, with no
-                # implicit Text-widget newline that could submit a terminal paste.
-                command = ttk.Entry(body, name="recovery_help_command", font="TkFixedFont")
-                command.insert(0, steps)
-                command.configure(state="readonly", takefocus=True)
-                def select_command(event):
-                    event.widget.selection_range(0, "end")
-                    return "break"
-                # Some X11 Tk themes bind Ctrl+A to start-of-line.
-                command.bind("<Control-a>", select_command)
-                command.pack(fill="x")
+                help_command_field(body).pack(fill="x")
             else:
                 path_row = ttk.Frame(body)
                 path_row.pack(fill="x")
@@ -258,8 +263,18 @@ def _show(title, message, footnote="", *, location=None, steps=None, help_only=F
                 reader.insert("end", location, "path")
                 reader.insert("end", "\n\n" + footnote)
             elif steps is not None:
-                reader.insert("end", "\n\n" + steps_heading + "\n")
-                reader.insert("end", steps, "path")
+                reader.insert("end", "\n\n" + steps_heading)
+                # Keep the command keyboard-reachable as its own field in
+                # the compact layout too. If even that row cannot fit, retain
+                # the entire command in the scrollable reader, never clip it.
+                field = help_command_field(body) if help_only else None
+                if field is not None and field.winfo_reqheight() + 4 <= room - action_height(stacked):
+                    field.pack(side="bottom", fill="x", pady=(4, 0), before=pane)
+                else:
+                    if field is not None:
+                        field.destroy()
+                    reader.insert("end", "\n")
+                    reader.insert("end", steps, "path")
             reader.configure(state="disabled")
             _bind_read_only_keys(reader, on_escape)
             height = available

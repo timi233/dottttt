@@ -2004,6 +2004,9 @@ class _NativeRecurringRules:
                 "启用" if r["active"] else "停用", f'{day} {r["minute"]}', r["text"]))
         if chosen in rows:
             self.list.selection_set(chosen)
+            # Rebuilding a Treeview also clears its internal keyboard cursor.
+            # Restore the row, not widget focus: typing elsewhere stays put.
+            self.list.focus(chosen)
             self.list.see(chosen)
         self.notice.configure(text=note)
         self.sync()
@@ -2030,8 +2033,10 @@ class _NativeRecurringRules:
             return
         payload = dict(op=op, epoch=self.epoch, id=row["id"], revision=row["revision"])
         if op == "delete":
-            if not askyesno("删除这条周期提醒？", row["text"] + "\n删除规则不会删除已经收到的提醒。",
-                            parent=self.window, default="no"):
+            day = self.days[0 if row["weekday"] is None else row["weekday"] + 1]
+            review = (f"{row['text']}\n计划：{day} {row['minute']}（{row['zone']}）"
+                      f"\n规则 ID：{row['id']}\n删除规则不会删除已经收到的提醒。")
+            if not askyesno("删除这条周期提醒？", review, parent=self.window, default="no"):
                 return
             # A modal runs a nested Tk loop. Bind the approval to the captured row and owner.
             if self.busy or self.pending or self.epoch != payload["epoch"] or self.selected() != row:
@@ -5350,7 +5355,12 @@ class AssistantWindow:
         previous = getattr(box, "_focus_id", None)
         searching = False
         if key == "memory":
-            query = self._memory_query.get().strip().casefold()
+            # Fold only the local search key, never the displayed or edited
+            # note. Compatibility-equivalent notes can still have distinct IDs.
+            def memory_search_key(text):
+                return unicodedata.normalize("NFKC", text).casefold()
+
+            query = memory_search_key(self._memory_query.get().strip())
             searching = bool(query)
             total = len(rows)
             # Number identical full bodies oldest-first within the already loaded
@@ -5364,7 +5374,7 @@ class AssistantWindow:
                 if totals[body] > 1:
                     seen[body] += 1
                     box._memory_copy_labels[row_id(row)] = f"同文记忆 {seen[body]} / {totals[body]}"
-            self._memory_rows = rows = [r for r in rows if query in row_text(r).casefold()] if searching else rows
+            self._memory_rows = rows = [r for r in rows if query in memory_search_key(row_text(r))] if searching else rows
             self._memory_count.configure(text=f"找到 {len(rows)} / {total} 条" if searching else "")
         anchored = key in ("alerts", "reminders", "memory", "followups")
         top_row, selected_visible = None, False

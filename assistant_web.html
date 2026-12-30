@@ -1405,7 +1405,9 @@ function moveChatComposer(thread,bindNew=false,keepPreedit=false){
  rejectedChatSelection=null;filePickerThread=null;$('chatFilePicker').value='';
  const prompt=$('prompt'),previous=chatFileDraft(),text=prompt.value;
  if(previous&&!previous.attempt)previous.text=text;
- else if(!previous&&active){
+ if(!previous?.attempt&&active){
+  // Both ordinary drafts and editable staged-file instructions can have a
+  // selected replacement (e.g. the field in a suggested question).
   // Parking a multiline edit must preserve what the next typed character
   // will replace. Keep offsets in this tab only, beside the exact draft.
   if(text)parkedComposer.set(active,{text,start:prompt.selectionStart,end:prompt.selectionEnd,
@@ -1430,7 +1432,7 @@ function moveChatComposer(thread,bindNew=false,keepPreedit=false){
   if(unboundDraft.atomicAbandoned)state.firstOfflineAbandoned=true;
  }else if(!keepPreedit){
   prompt.value=next?.attempt?.manifest.instruction??next?.text??parked?.text??unassigned;
-  if(!next&&parked&&parked.epoch===state.memory_create_epoch&&isTaskId(parked.epoch)&&
+  if(!next?.attempt&&parked&&parked.text===prompt.value&&parked.epoch===state.memory_create_epoch&&isTaskId(parked.epoch)&&
      Number.isInteger(parked.start)&&Number.isInteger(parked.end))
    prompt.setSelectionRange(parked.start,parked.end,parked.direction);
  }

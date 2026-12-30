@@ -81,6 +81,9 @@ body{margin:0}
 /* These are original literals, not prose: collapsing spaces can make two
    different filenames, labels or identifiers look and copy identically. */
 .fp-attachment-files li,.fp-result-fields strong,.fp-result-fields p{white-space:pre-wrap}
+/* Preserve the original reading direction of each literal, independently of
+   the surrounding Chinese interface and LTR source location. */
+.fp-result-fields :is(strong,p){unicode-bidi:plaintext}
 .fp-result-fields small{color:#3f6050;font-size:.76rem}
 
 /* This reader is separate from the composer and file preview; long excerpts
