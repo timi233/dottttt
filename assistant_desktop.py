@@ -5621,9 +5621,9 @@ class AssistantWindow:
             detail.configure(state="normal")
             detail.delete("1.0", "end")
             detail.insert("end", value)
-            if key == "reminders":
-                # A new plan opens at its date, for pointer and keyboard alike.
-                # Unchanged refreshes leave the reading selection intact.
+            if key == "reminders" or notice_changed:
+                # Open a new plan or a different notification at its beginning,
+                # not at Tk's post-insert end mark. Same-notice polls stay put.
                 detail.mark_set("insert", "1.0")
                 detail.yview_moveto(0)
             detail.configure(state="disabled")

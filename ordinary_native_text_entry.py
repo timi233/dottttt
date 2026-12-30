@@ -208,6 +208,22 @@ class NativeTextEntry:
             self._show_preference()
         self.hint = a.ttk.Label(self._frame, text="", wraplength=380, justify="left")
         self.hint.pack(anchor="w", pady=(4, 0))
+        if self.preferences is not None:
+            def show_edit_state(*_):
+                if self.dialog is not w or self.offer is not None or self._pref_view is None:
+                    return
+                # Compare the displayed snapshot only. Typing never saves or probes a target.
+                typed = self.model_var.get(), self.port_var.get()
+                saved = self._saved_target(self._pref_view)
+                if typed == saved:
+                    note = "当前填写与已记目标一致。"
+                elif typed == ("", "") and saved is None:
+                    note = ""
+                else:
+                    note = "当前填写尚未记住；要在下次预填，请点「记住此目标」。"
+                self.hint.configure(text=note)
+            for variable in (self.model_var, self.port_var):
+                variable.trace_add("write", show_edit_state)
         if self._managing:
             a.ttk.Button(self._frame, text="关闭", command=self.cancel).pack(anchor="e", pady=(7, 0))
         else:

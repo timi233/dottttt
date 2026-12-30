@@ -106,6 +106,35 @@ def exercise(folder, scenario):
                     case.assertEqual([r["id"] for r in app.thread_rows],[ids["known"]])
                     case.assertIsNone(app.chat_id)
                     case.assertEqual(app.compose.get("1.0","end-1c"),ASK)
+                if scenario=="edited-preference":
+                    entry.button.invoke()
+                    entry.model_var.set("synthetic-original")
+                    entry.port_var.set(str(port))
+                    click_dialog(entry,"记住此目标")
+                    case.assertIn("已记住",entry.hint.cget("text"))
+                    # Edit the actual native Entry; a cached saved target is not a save of this edit.
+                    field=entry._model_edit
+                    field.delete(0,"end")
+                    field.insert(0,"synthetic-unsaved")
+                    app.root.update_idletasks()
+                    case.assertIn("尚未记住",entry.hint.cget("text"))
+                    case.assertIn("synthetic-original",entry.pref_note.cget("text"))
+                    case.assertEqual(entry.preferences.load().selection.name,"synthetic-original")
+                    field.delete(0,"end")
+                    field.insert(0,"synthetic-original")
+                    case.assertIn("与已记目标一致",entry.hint.cget("text"))
+                    entry.port_var.set("0")
+                    case.assertIn("尚未记住",entry.hint.cget("text"))
+                    click_dialog(entry,"记住此目标")
+                    case.assertIn("有效本机端口",entry.hint.cget("text"))
+                    click_dialog(entry,"关闭")
+                    entry.button.invoke()
+                    case.assertEqual((entry.model_var.get(),entry.port_var.get()),("synthetic-original",str(port)))
+                    click_dialog(entry,"关闭")
+                    case.assertEqual(app.compose.get("1.0","end-1c"),ASK)
+                    case.assertEqual(app.thread_rows,[])
+                    case.assertEqual(posts,[])
+                    return True
                 if scenario=="normal":
                     case.assertEqual(entry.button.cget("text"),"本机模型目标…")
                     case.assertTrue(entry.button.instate(["!disabled"]))
@@ -252,6 +281,8 @@ class NativeFirstDraftOnboarding(unittest.TestCase):
             child=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),
                                   "--fixture",tmp,scenario],capture_output=True,text=True,timeout=40)
             self.assertEqual(child.returncode,0,child.stdout+child.stderr[-3000:])
+    def test_editing_saved_target_updates_feedback_without_saving_or_sending(self):
+        self.run_scenario("edited-preference")
     def test_first_draft_can_configure_target_and_reaches_exact_new_thread_without_send(self):
         self.run_scenario("normal")
     def test_unbound_draft_with_known_list_moves_only_to_explicit_new_chat(self):

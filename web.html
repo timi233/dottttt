@@ -222,8 +222,15 @@ function taskResultLabel(task){
  if(withheldMixedTrio(task))return '未给出结论';
  return (task.state==='complete'&&incompleteFieldListingLabel(task.result))||names[task.state]||task.state;
 }
-const linkedTask=/^#task=([a-f0-9]{32})$/.exec(location.hash)?.[1]??null;
-let selected=linkedTask,busy=false,items=[],epoch=0,createReceiptUnknown=false;
+const addressedTask=()=>/^#task=([a-f0-9]{32})$/.exec(location.hash)?.[1]??null;
+let selected=addressedTask(),busy=false,items=[],epoch=0,createReceiptUnknown=false;
+// Only explicit navigation or a verified action receipt updates this tab's
+// reopen address. No cross-tab preference, file read, request or new history entry.
+function selectWorkbenchTask(id){
+ selected=id;
+ const hash=typeof id==='string'&&/^[a-f0-9]{32}$/.test(id)?'#task='+id:'';
+ if(location.hash!==hash)history.replaceState(history.state,'',location.pathname+location.search+hash);
+}
 let passiveRefreshPending=false,wordCheckDraftTask=null,queuedUploadRead=null;
 const wordCheckPending=new Map();  // This page only; never use persistent browser storage.
 let sourceSet='',previewGeneration=0,previewController=null,sourceReturn=null,sourceTableSensitive=false;
@@ -857,7 +864,7 @@ function drawTaskList(){
     // its detail. Do not discard a fresh, never-submitted pick in that case.
     // A different task or an attempted batch retains the existing reset.
     if(selected!==id||uploadAttempts.size||el('add').hidden)clearUploadSelection();
-    selected=id;notice('');draw();
+    selectWorkbenchTask(id);notice('');draw();
     // Below 700px the records sit after the detail, often many screens below it.
     // Only explicit record activation navigates; background draws never move focus.
     if(matchMedia('(max-width:700px)').matches&&!el('detail').hidden){
@@ -1084,6 +1091,7 @@ async function refresh(readSignal){
  try{
   const data=await api('',undefined,undefined,readSignal);if(epoch!==request)return;
   if(!Array.isArray(data?.tasks))throw Error('无法核对任务列表。');
+  const linkedTask=addressedTask();
   if(linkedTask&&selected===linkedTask&&!data.tasks.some(t=>t.batch_id===linkedTask)){
    // A result link still works when the original task falls outside the latest 100.
    try{const target=await api('/'+linkedTask,undefined,undefined,readSignal);if(epoch!==request)return;if(selected===linkedTask)data.tasks.unshift(target)}
@@ -1194,7 +1202,7 @@ async function action(fn){
   busy=false;draw();
  }
 }
-el('new').onclick=()=>{selected=null;clearUploadSelection();notice('');draw();el('prompt').focus()};
+el('new').onclick=()=>{selectWorkbenchTask(null);clearUploadSelection();notice('');draw();el('prompt').focus()};
 el('reviewTaskRecords').onclick=()=>{
  if(!createReceiptUnknown||busy)return;
  // A deliberate receipt review must show every loaded record, not the old filter.
@@ -1247,10 +1255,10 @@ el('create').onclick=()=>action(async()=>{
     el('count').validity.badInput||(!el('textMode').hidden&&el('textOnly').checked)!==noFiles){
   // Keep a newer/unfinished edit visible and focused; it was never sent.
   // The link opens the validated original without taking this tab away.
-  selected=null;savedLink.href='#task='+t.batch_id;savedLink.hidden=false;
+  selectWorkbenchTask(null);savedLink.href='#task='+t.batch_id;savedLink.hidden=false;
   el('continuedDraftStatus').textContent='原任务已创建。你刚编辑的内容仍是草稿，未提交。';
  }else{
-  selected=t.batch_id;el('prompt').value='';el('count').value='';clearUploadSelection();
+  selectWorkbenchTask(t.batch_id);el('prompt').value='';el('count').value='';clearUploadSelection();
  }
  return true;
 });
@@ -1270,7 +1278,7 @@ function wordCheckMatches(source,files,receipt){
 }
 function showWordCheck(source,receipt){
  wordCheckPending.delete(source.batch_id);
- items=[receipt,...items.filter(item=>item.batch_id!==receipt.batch_id)];selected=receipt.batch_id;
+ items=[receipt,...items.filter(item=>item.batch_id!==receipt.batch_id)];selectWorkbenchTask(receipt.batch_id);
  notice('已打开对这批原件的核对任务。原任务未改动。');
  requestAnimationFrame(()=>{if(selected===receipt.batch_id&&!el('wordCheckOrigin').hidden)el('wordCheckOrigin').focus()});
 }

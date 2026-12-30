@@ -21,7 +21,8 @@ async function json(url){
  // Inline receipt metadata uses the same actual page digest predicate,
  // declared outside this isolated linked-task renderer slice.
  const digestHelper=whole.match(/^const validDigest=[^\n]+;$/m);
- assert(renderer>=0&&end>renderer&&digestHelper);
+ const buttonHelper=whole.match(/^function btn\([^\n]+$/m);
+ assert(renderer>=0&&end>renderer&&digestHelper&&buttonHelper);
  // The projection-only fixture has no focused node. Model the actual
  // parent/child relationships and DOM insertBefore moves used by the served
  // renderer; removing a card must also remove its output links from the tree.
@@ -50,6 +51,7 @@ async function json(url){
  const nodes=x=>[x,...x.children.flatMap(nodes)];
  const list=tag('ul'),tray={};
  const outputs=()=>nodes(list).filter(x=>x.type==='a'&&typeof x.download==='string').map(x=>x.href);
+ const returns=()=>nodes(list).filter(x=>x.type==='button'&&Object.hasOwn(x.dataset,'inlineWordReturn'));
  const expected=[1,2].map(i=>'/api/assistant/threads/'+thread+'/tasks/'+task+'/word-results/'+i+'.docx');
  let timer=null,first=true,hideTerminalMarker=false;
  const reads=[],details=[];
@@ -73,26 +75,26 @@ async function json(url){
   setTimeout(fn,delay){if(delay===8000)return setTimeout(fn,delay);assert.equal(delay,850);assert.equal(timer,null);timer=fn;return fn},
   clearTimeout(id){if(id===timer)timer=null;else clearTimeout(id)},
  };
- vm.createContext(host);vm.runInContext(digestHelper[0]+'\n'+whole.slice(start<0?renderer:start,end),host);
+ vm.createContext(host);vm.runInContext(digestHelper[0]+'\n'+buttonHelper[0]+'\n'+whole.slice(start<0?renderer:start,end),host);
  await host.loadLinkedTasks(thread);
  // Detail from the later read is genuinely complete; the earlier link read
  // has no authority to offer file downloads until its projection catches up.
  assert(host.linkedTaskRows.some(row=>row.state==='complete'));
- assert.deepEqual(outputs(),[]);
+ assert.deepEqual(outputs(),[]);assert.equal(returns().length,0);
  assert.equal(typeof timer,'function','terminal detail must not end polling while link projection is stale');
  const next=timer;next();
  for(let i=0;i<100&&!outputs().length;i++)await new Promise(r=>setTimeout(r,5));
- assert.deepEqual(outputs(),expected);
+ assert.deepEqual(outputs(),expected);assert.equal(returns().length,1);
  assert.deepEqual(reads,[path(thread),path(thread)]);
  assert.equal(details.length,1,'the terminal detail can be reused');
  assert.equal(timer,null,'matching terminal projection stops polling');
  // Even a terminal task without a pair marker cannot be assumed to be a pair.
  hideTerminalMarker=true;await host.loadLinkedTasks(thread);
- assert.deepEqual(outputs(),[]);assert.equal(timer,null);
+ assert.deepEqual(outputs(),[]);assert.equal(returns().length,0);assert.equal(timer,null);
  // A stale callback after switching conversations must not fetch or re-render.
  host.resetLinkedTasks();host.active=other;const count=reads.length;next();
  await host.loadLinkedTasks(other);
  assert.equal(reads.length,count+1);assert.equal(reads.at(-1),path(other));
- assert.deepEqual(outputs(),[]);assert.equal(timer,null);
+ assert.deepEqual(outputs(),[]);assert.equal(returns().length,0);assert.equal(timer,null);
  console.log('terminal projection race checked');
 })().catch(error=>{console.error(error.message);process.exitCode=1});

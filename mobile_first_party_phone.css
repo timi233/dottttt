@@ -53,6 +53,13 @@ body{margin:0}
 .fp-attachment-actions button:focus-visible,.fp-attachment-status:focus-visible,.fp-attachment-files:focus-visible{outline:3px solid #2a7956;outline-offset:2px}
 @media(max-width:360px){.fp-attachments{padding:12px}.fp-attachment-actions button{flex-grow:1}}
 
+/* Optional single-file correction: keep the ordinary review and upload order. */
+.fp-attachment-correction{margin-top:8px;color:#315343;font-size:.85rem}
+.fp-attachment-correction summary{cursor:pointer;min-height:44px;padding:8px 0;text-decoration:underline;text-underline-offset:.18em}
+.fp-attachment-correction div{display:grid;gap:5px}
+.fp-attachment-correction button{min-width:0;min-height:44px;padding:6px 10px;border:1px solid #c7dfd0;border-radius:10px;background:#eff5ee;color:inherit;font:inherit;text-align:start;white-space:pre-wrap;overflow-wrap:anywhere}
+.fp-attachment-correction :focus-visible{outline:3px solid #2a7956;outline-offset:2px}
+
 /* One bounded original-field result for the current paired conversation. */
 .fp-attachment-result{margin-top:13px;padding:12px;border:1px solid #cbdfd1;border-radius:12px;background:#f2f7f0}
 .fp-result-heading{display:flex;justify-content:space-between;align-items:center;gap:8px}

@@ -236,7 +236,7 @@ function mountAttachmentPanel() {
   const DISABLED = '此浏览器无法锁定本次上传，请换一个支持的浏览器。';
   const PICKER_CHANGED = '附件授权已变更。上次打开的选择未加入，请重新选择。';
   const ui = {};
-  for (const name of ['panel', 'count', 'progress', 'status', 'files', 'picker', 'choose', 'cancel', 'upload', 'retry']) {
+  for (const name of ['panel', 'count', 'progress', 'status', 'files', 'picker', 'choose', 'cancel', 'upload', 'retry', 'correction', 'remove-options']) {
     ui[name] = document.getElementById('attachment-' + name);
   }
 
@@ -477,7 +477,38 @@ function mountAttachmentPanel() {
 
   resultUI['open-result'].addEventListener('click', () => { if (!openingResult) void syncResult(true); });
 
+  function closeCorrection() {
+    ui.correction.open = false;
+    if (ui['remove-options'].hasChildNodes()) ui['remove-options'].replaceChildren();
+  }
+
+  ui.correction.addEventListener('toggle', () => {
+    const options = ui['remove-options'];
+    options.replaceChildren();
+    if (!ui.correction.open || ui.correction.hidden || !liveAccess() || started || phase !== 'review') return;
+    // Only the explicit, current choice may clear a staged in-page reference.
+    // An ordinal and byte count distinguish equal names without reading bytes.
+    const scope = access.scope;
+    options.replaceChildren(...files.map((item, index) => {
+      const choice = document.createElement('button');
+      choice.type = 'button';
+      choice.textContent = '第 ' + (index + 1) + ' 份 · ' + item.file.name + '（' + item.file.size + ' 字节）';
+      choice.addEventListener('click', () => {
+        if (!choice.isConnected || !ui.correction.open || ui.correction.hidden || !liveAccess()
+            || access.scope !== scope || phase !== 'review' || started || transfer || files[index] !== item) return;
+        pendingPicker = null;
+        files.splice(index, 1);
+        message = '已移除第 ' + (index + 1) + ' 份，保留 ' + files.length + ' 份；可继续选择。';
+        render();
+        ui.choose.focus();
+      });
+      return choice;
+    }));
+  });
+
   function clearFileRows() {
+    ui.correction.hidden = true;
+    closeCorrection();
     paintedFiles = [];
     if (ui.files.hasChildNodes()) ui.files.replaceChildren();
   }
@@ -526,6 +557,7 @@ function mountAttachmentPanel() {
     ui.retry.hidden = phase !== 'stalled';
     ui.retry.textContent = started ? '重试未确认的附件' : '重新检查附件权限';
     ui.upload.textContent = '上传 ' + expected + ' 个附件';
+    ui.correction.hidden = !editing || files.length < 2;
     ui.files.hidden = !editing || files.length === 0;
     if (!ui.files.hidden) {
       // A same-scope metadata refresh cannot invalidate reading or selecting
@@ -533,6 +565,7 @@ function mountAttachmentPanel() {
       // ordered selection references, never on matching names or bytes.
       if (paintedFiles.length !== files.length || ui.files.childElementCount !== files.length
           || files.some((item, i) => item !== paintedFiles[i])) {
+        closeCorrection();
         ui.files.replaceChildren(...files.map(({file}) => {
           const row = document.createElement('li');
           row.textContent = file.name;

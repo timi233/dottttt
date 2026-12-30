@@ -230,8 +230,8 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="stack" role="status" aria-live="polite" aria-atomic="true"><p id="memLookupStatus" class="memory-lookup-response"></p>
 <p id="memLookupValue" class="memory-lookup-value wrap" tabindex="0" hidden></p></div>
 </form>
-<form id="memForm" class="stack" autocomplete="off"><label for="memText" class="fieldlabel">要记住的内容</label>
-<input id="memText" maxlength="1000" required aria-describedby="memTagHint" placeholder="例如：周报用中文写">
+<form id="memForm" class="stack" autocomplete="off"><label for="memText" class="fieldlabel">要记住的内容（Enter 换行）</label>
+<textarea id="memText" rows="2" maxlength="1000" required aria-describedby="memTagHint" placeholder="例如：周报用中文写"></textarea>
 <p id="memTagHint" class="meta wrap">想以后按标签查？可以保存或编辑成 <code>记忆[来信称呼]：小张</code>，查询时只填「来信称呼」。普通记忆不用加标签。</p>
 <button type="submit" class="quiet">保存记忆</button></form><section id="memoryReviewPending" class="proposal-help" hidden><p id="memoryReviewStatus" role="status"></p><p class="meta">原记忆编号：<code id="memoryReviewId"></code></p><div class="line"><button type="button" id="memoryReviewCheck" class="quiet">仅核对原记忆</button><button type="button" id="memoryReviewForget" class="quiet">停止本次核对</button></div></section>
 <div class="stack"><label for="memFilter" class="fieldlabel">筛选记忆正文</label>
@@ -1153,7 +1153,7 @@ function addInlineReceivedManifest(row,item,receipt,proof){
 function drawLinkedTasks(){
  const list=$('linkedTaskList'),focused=list.contains(document.activeElement)?document.activeElement:null;
  const focusedHref=focused?.tagName==='A'&&/^\/#task=[a-f0-9]{32}$/.test(focused.getAttribute('href')||'')?focused.getAttribute('href'):null;
- const focusedEvidence=(focused?.matches('.inline-task-result,[data-inline-word-delivery],[data-inline-xlsx-open],[data-inline-word-open],[data-inline-relation-open],[data-inline-relation-compare-open],[data-inline-relation-followup-open],.inline-xlsx-value,.inline-xlsx-close')||focused?.closest('.inline-relation-followup,[data-inline-receipt]'))?focused.closest('[data-inline-batch]')?.dataset.inlineBatch:null;
+ const focusedEvidence=(focused?.matches('.inline-task-result,[data-inline-word-delivery],[data-inline-word-return],[data-inline-xlsx-open],[data-inline-word-open],[data-inline-relation-open],[data-inline-relation-compare-open],[data-inline-relation-followup-open],.inline-xlsx-value,.inline-xlsx-close')||focused?.closest('.inline-relation-followup,[data-inline-receipt]'))?focused.closest('[data-inline-batch]')?.dataset.inlineBatch:null;
  // Preserve a reader's actual DOM node only for a fully revalidated,
  // exactly unchanged completed inline result in the same conversation/epoch.
  // A new or changing sibling must not reset its scroll position or selection.
@@ -1225,7 +1225,10 @@ function drawLinkedTasks(){
       file.href='/api/assistant/threads/'+active+'/tasks/'+task_id+'/word-results/'+(index+1)+'.docx';
       file.download='document-'+(index+1)+'.docx';outputs.append(file);
      }
-     row.append(outputs);
+     // Go straight back to the existing draft, not through other batches'
+     // downloads. This is navigation only; it must never compose or send.
+     const back=btn('回到消息输入框',()=>{if(row.parentElement===list)$('prompt').focus()});
+     back.dataset.inlineWordReturn='';back.setAttribute('aria-controls','prompt');outputs.append(back);row.append(outputs);
     }
    }else if(taskState==='failed'){
     link.textContent='核对原任务（新标签页）';row.append(link);

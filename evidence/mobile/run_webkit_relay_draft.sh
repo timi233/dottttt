@@ -10,6 +10,7 @@ case "${1:-relay-draft}" in
   enrolled-invite-detach) module=evidence.mobile.test_enrolled_invite_detach ;;
   phone-unsent-editing-range) module=evidence.mobile.test_phone_unsent_editing_range_webkit ;;
   phone-pending-reading) module=evidence.mobile.test_phone_pending_reading_webkit ;;
+  phone-correct-selected-slot) module=evidence.mobile.test_phone_correct_slot_webkit ;;
   phone-return-read-focus) module=evidence.mobile.test_phone_return_read_focus_webkit ;;
   phone-long-reply-jump) module=evidence.mobile.test_phone_long_reply_jump_webkit ;;
   phone-reference-reading) module=evidence.mobile.test_phone_reference_reading_webkit ;;
@@ -52,6 +53,7 @@ case "${1:-relay-draft}" in
   workbench-create-count) module=evidence.browser.check_workbench_create_count_webkit ;;
   workbench-create-receipt) module=evidence.browser.check_workbench_create_receipt_webkit ;;
   workbench-export-receipt) module=evidence.browser.check_workbench_export_receipt_webkit ;;
+  workbench-batch-reopen) module=evidence.browser.check_workbench_batch_reopen_webkit ;;
   workbench-received-file-selection) module=evidence.browser.check_workbench_received_file_selection_webkit ;;
   result-keyboard) module=evidence.browser.check_workbench_result_keyboard_webkit ;;
   result-switch) module=evidence.browser.check_workbench_result_switch_webkit ;;
@@ -76,6 +78,7 @@ case "${1:-relay-draft}" in
   memory-edit-identity) module=evidence.browser.check_memory_edit_identity_webkit ;;
   memory-live-correction) module=evidence.browser.check_memory_live_correction_webkit ;;
   memory-multiline) module=evidence.browser.check_memory_multiline_webkit ;;
+  memory-create-lines) module=evidence.browser.check_memory_create_lines_webkit ;;
   memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
   followup-completion-plan) module=evidence.browser.check_followup_completion_plan_webkit ;;
@@ -121,6 +124,7 @@ case "${1:-relay-draft}" in
   preflight-deadline) module=evidence.browser.check_preflight_deadline_webkit ;;
   rejected-preview-race) module=evidence.browser.check_rejected_preflight_race_webkit ;;
   word-delivery-focus) module=evidence.browser.check_word_delivery_focus_webkit ;;
+  word-delivery-return) module=evidence.browser.check_word_delivery_return_webkit ;;
   word-queue-receipt) module=evidence.browser.check_word_queue_receipt_webkit ;;
   word-table-source) module=evidence.browser.check_word_table_source_webkit ;;
   upload-resume) module=evidence.browser.check_upload_resume_webkit ;;

@@ -1,0 +1,110 @@
+"""Paired phone: remove one mistaken selection without discarding its siblings or draft.
+
+Temporary TLS/SQLite and native WebKit chooser; no handset, outside service or model.
+Run: bash evidence/mobile/run_webkit_relay_draft.sh phone-correct-selected-slot
+"""
+from contextlib import ExitStack
+from ctypes import CDLL, c_uint, c_void_p
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from evidence.mobile import test_matching_originals_webkit as fixture
+from evidence.mobile.run_webkit_relay_draft import bind
+from evidence.mobile.test_enrolled_native_browser_webkit import Input
+from mobile_first_party_chat import SEND_ROUTE
+from mobile_first_party_host import LoopbackAttachmentBatch, open_first_party_mobile_host
+from mobile_loopback_text_provider import LoopbackMobileTextProvider
+from mobile_first_party_attachment_protocol import ATTACHMENT_UPLOAD_ROUTE
+
+
+class CorrectSlot(unittest.TestCase):
+    setUp = fixture.PhoneUX.setUp
+    counts = fixture.PhoneUX.counts
+
+    def test_replace_one_same_name_slot_before_transmission(self):
+        task=self.work.new({"instruction":"查原文字段：编号、负责人、日期","expected":3})["batch_id"]
+        self.work.link_chat_task(self.shared,{"task_id":task})
+        with ExitStack() as stack:
+            root=Path(stack.enter_context(TemporaryDirectory()))
+            paths = []
+            for index, (name, data) in enumerate((("来源清单.txt", b"first"), ("来源清单.txt", b"second"),
+                                                   ("说明.log", b"third"), ("替换.txt", b"fourth"))):
+                folder = root / str(index)
+                folder.mkdir()
+                source = folder / name
+                source.write_bytes(data)
+                paths.append(source)
+            port,calls=stack.enter_context(fixture._synthetic_provider(lambda _:200))
+            host=stack.enter_context(open_first_party_mobile_host(enabled=True,assistant=self.app,workbench=self.work,
+                thread_id=self.shared,local_model=LoopbackMobileTextProvider("synthetic",port,enabled=True),
+                cert_file=self.cert,key_file=self.key,verify_private_directory=lambda _:True,
+                loopback_attachment_batch=LoopbackAttachmentBatch(task,3),confirm_loopback_attachments=True))
+            orig,wire=host._server._emit,[]
+            def emit(conn,route,reply,body):
+                wire.append((route,reply.status))
+                return orig(conn,route,reply,body)
+            stack.enter_context(patch.object(host._server,"_emit",emit))
+            b=fixture.TouchWindow(stack,self.cert)
+            b.size(320,568)
+            b.navigate(host.origin+"/mobile/pair/")
+            b.expect("document.querySelector('#invite:not(:disabled)')","pair entry")
+            invite=host.pairing.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invite').value="+json.dumps(invite.secret)+";document.querySelector('#claim-action').click()")
+            b.expect("!document.querySelector('#compare-step').hidden","compare")
+            comp=host.pairing.snapshot().comparison
+            self.assertTrue(host.pairing.approve(comp,comp.code))
+            b.activate("#redeem-action")
+            b.expect("document.querySelector('#connection-title')?.textContent==='未获得续聊权限'","no implicit send")
+            phone,=host.pairing.snapshot().phones
+            self.assertTrue(host.allow_status_for_thread(phone,confirmed=True))
+            self.assertEqual(host.owner_controls.allow(phone,self.shared,confirmed=True).state,"allowed")
+            self.assertTrue(host.attachment_controls.grant(phone,confirmed=True))
+            b.activate("#connection-action")
+            b.expect("document.querySelector('#attachment-choose:not(:disabled)')?.getClientRects().length","actual chooser")
+            wk=CDLL("libwebkit2gtk-4.1.so.0")
+            settings=bind(wk,"webkit_web_view_get_settings",c_void_p,c_void_p)(b.view)
+            bind(wk,"webkit_settings_set_default_font_size",None,c_void_p,c_uint)(settings,32)
+            b.expect("getComputedStyle(document.documentElement).fontSize==='32px'","actual 200% font")
+            ui=Input(stack,b)
+            b.act("window.q=id=>document.getElementById(id);window.reads=0;const read=File.prototype.arrayBuffer;"
+                  "File.prototype.arrayBuffer=function(...args){++reads;return read.apply(this,args)}")
+            b.expect("document.querySelector('[data-el=draft]:not(:disabled)')","paired chat editor available")
+            b.act("window.d=document.querySelector('[data-el=draft]');d.value='留给同一对话的草稿';"
+                  "d.dispatchEvent(new Event('input',{bubbles:true}))")
+            b.pick(paths[:3])
+            b.expect("!q('attachment-upload').hidden&&q('attachment-files').children.length===3", "three originals selected")
+            b.expect("q('attachment-correction')?.getClientRects().length", "a user can correct just one of three files without starting over")
+            b.activate("#attachment-correction summary")
+            choices = ui.read("[...q('attachment-remove-options').children].map(n=>n.innerText)", "visible distinct choices")
+            self.assertEqual(choices,["第 1 份 · 来源清单.txt（5 字节）", "第 2 份 · 来源清单.txt（6 字节）", "第 3 份 · 说明.log（5 字节）"])
+            b.expect("q('attachment-remove-options').scrollWidth<=q('attachment-remove-options').clientWidth&&"
+                     "[...q('attachment-remove-options').children].every(n=>n.getBoundingClientRect().height>=44)",
+                     "choices wrap at 320px and 200% text")
+            b.act("window.previousChoice=q('attachment-remove-options').children[0]")
+            b.activate("#attachment-remove-options button:nth-child(2)")
+            b.expect("q('attachment-files').children.length===2&&!q('attachment-choose').hidden&&q('attachment-upload').hidden&&"
+                     "document.activeElement===q('attachment-choose')&&reads===0&&d.value==='留给同一对话的草稿'", "only the selected slot removed")
+            b.size(390,568)
+            b.pick(paths[3:])
+            b.act("previousChoice.click()")
+            b.expect("q('attachment-files').children.length===3&&reads===0","an old detached action cannot remove another selection")
+            b.activate("#attachment-correction summary")
+            choices = ui.read("[...q('attachment-remove-options').children].map(n=>n.innerText)", "retained original and appended correction")
+            self.assertEqual(choices,["第 1 份 · 来源清单.txt（5 字节）", "第 2 份 · 说明.log（5 字节）", "第 3 份 · 替换.txt（6 字节）"])
+            b.activate("#attachment-correction summary")
+            b.expect("!q('attachment-upload').hidden&&!q('attachment-correction').open&&reads===0&&"
+                     "d.value==='留给同一对话的草稿'","folding choices does not stage, send, or clear drafts")
+            b.activate("#attachment-cancel")
+            b.expect("q('attachment-files').hidden&&q('attachment-correction').hidden&&"
+                     "!q('attachment-remove-options').children.length&&d.value==='留给同一对话的草稿'","explicit all-cancel still clears only files")
+            self.assertFalse(any(route in (ATTACHMENT_UPLOAD_ROUTE,SEND_ROUTE) for route,_ in wire))
+            self.assertEqual(self.counts(task),(0,0,1,0))
+            self.assertEqual(calls(),())
+            self.assertEqual(self.app.history(self.shared),[])
+
+
+if __name__=="__main__":
+    unittest.main()
