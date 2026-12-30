@@ -74,6 +74,28 @@ class OutcomeReader(unittest.TestCase):
                      "!el('attachment-result-status').textContent.includes('原值可核对')&&"
                      "count(" + json.dumps(ATTACHMENT_RESULT_READ_ROUTE) + ")===0", "no result before opening")
             b.expect("!el('attachment-result-guide').getClientRects().length", "desktop handoff is not shown before opening")
+            if large_reader:
+                ui = Input(stack, b)
+                set_size = bind(wk, "webkit_settings_set_default_font_size", None, c_void_p, c_uint)
+                b.act("el('attachment-open-result').focus()")
+                for width, size in ((320, 32), (390, 32), (320, 16)):
+                    b.size(width, 568)
+                    set_size(settings, size)
+                    b.expect(f"innerWidth==={width} && getComputedStyle(document.documentElement).fontSize==='{size}px'",
+                             "preferred reader size applied before disclosure")
+                    geometry = ui.read("""(()=>{
+                        const title=el('attachment-result-title'),action=el('attachment-open-result'),
+                              row=title.closest('.fp-result-heading'),range=document.createRange();
+                        range.selectNodeContents(title); const r=row.getBoundingClientRect(),
+                              rects=[...range.getClientRects()],a=action.getBoundingClientRect();
+                        return [new Set(rects.map(b=>Math.round(b.top))).size,
+                            rects.every(b=>b.left>=r.left-1 && b.right<=r.right+1),
+                            a.left>=r.left-1 && a.right<=r.right+1 && a.width>=44 && a.height>=44,
+                            document.activeElement.id, count(""" + json.dumps(ATTACHMENT_RESULT_READ_ROUTE) + """)];
+                    })()""", "attachment heading and explicit read button at preferred text size")
+                    self.assertEqual(geometry,[1,True,True,'attachment-open-result',0],
+                        f"{width}px/{size}px: title fits across its card; the read action must not squeeze it into fragments")
+                set_size(settings, 24)
             b.activate("#attachment-open-result")
             b.expect("JSON.stringify([...el('attachment-result-fields').children].map(e=>e.querySelector('p').innerText))==="
                      + json.dumps(json.dumps(displays, ensure_ascii=False, separators=(",", ":"))),
@@ -85,7 +107,6 @@ class OutcomeReader(unittest.TestCase):
                      "document.documentElement.scrollWidth<=innerWidth",
                      "readable top-line result must distinguish proven fields from collection, preserving focus and width")
             if large_reader:
-                ui = Input(stack, b)
                 bind(wk, "webkit_settings_set_default_font_size", None, c_void_p, c_uint)(settings, 32)
                 for width, height in ((320, 568), (390, 844)):
                     with self.subTest(width=width):

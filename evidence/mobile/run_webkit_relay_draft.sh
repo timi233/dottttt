@@ -49,6 +49,7 @@ case "${1:-relay-draft}" in
   thread-list-clock-cost) module=evidence.browser.check_thread_list_clock_cost_webkit ;;
   first-run-composer) module=evidence.browser.check_first_run_composer_webkit ;;
   thread-visible-identity) module=evidence.browser.check_thread_visible_identity_webkit ;;
+  chat-compose-identity) module=evidence.browser.check_chat_compose_identity_webkit ;;
   live-conversation) module=evidence.browser.check_live_conversation_webkit ;;
   history-selection-epoch) module=evidence.browser.check_history_selection_epoch_webkit ;;
   workbench-create-late-edit) module=evidence.browser.check_workbench_create_late_edit_webkit ;;
@@ -73,6 +74,7 @@ case "${1:-relay-draft}" in
   memory-duplicate-cards) module=evidence.browser.check_memory_duplicate_cards_webkit ;;
   memory-list-reader) module=evidence.browser.check_memory_list_reader_webkit ;;
   memory-browse-entry) module=evidence.browser.check_memory_browse_entry_webkit ;;
+  memory-create-exact-paste) module=evidence.browser.check_memory_create_exact_paste_webkit ;;
   memory-line-search) module=evidence.browser.check_memory_line_search_webkit ;;
   alert-list-reader) module=evidence.browser.check_alert_list_reader_webkit ;;
   alert-record-return) module=evidence.browser.check_alert_record_return_webkit ;;
@@ -104,6 +106,7 @@ case "${1:-relay-draft}" in
   reminder-local-time) module=evidence.browser.check_reminder_local_time_webkit ;;
   reminder-twin-labels) module=evidence.browser.check_reminder_twin_labels_webkit ;;
   reminder-row-times) module=evidence.browser.check_reminder_row_times_webkit ;;
+  reminder-plan-reader) module=evidence.browser.check_reminder_plan_reader_webkit ;;
   reminder-keyboard-focus) module=evidence.browser.check_reminder_keyboard_focus_webkit ;;
   reminder-form-error) module=evidence.browser.check_reminder_form_error_webkit ;;
   next-reminder-jump) module=evidence.browser.check_next_reminder_jump_webkit ;;

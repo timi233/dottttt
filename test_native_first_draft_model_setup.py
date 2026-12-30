@@ -106,6 +106,47 @@ def exercise(folder, scenario):
                     case.assertEqual([r["id"] for r in app.thread_rows],[ids["known"]])
                     case.assertIsNone(app.chat_id)
                     case.assertEqual(app.compose.get("1.0","end-1c"),ASK)
+                if scenario=="correct-target-fields":
+                    entry.button.invoke()
+                    app.root.update()
+                    field=entry._model_edit
+                    port_field,=[w for w in field.master.winfo_children()
+                                if w.winfo_class()=="TEntry" and w is not field]
+                    # Submit from the real keyboard focus on the save button.
+                    # Unmodified next keystrokes must correct only the bad field.
+                    def submit():
+                        entry.dialog.focus_force()
+                        entry._save_button.focus_set()
+                        app.root.update()
+                        entry._save_button.event_generate("<Key-space>")
+                        app.root.update()
+                    entry.model_var.set("incorrect alias")
+                    entry.port_var.set(str(port))
+                    submit()
+                    case.assertIs(app.root.focus_get(),field)
+                    case.assertTrue(field.selection_present())
+                    case.assertIn("模型名",entry.hint.cget("text"))
+                    field.event_generate("<Key-x>")
+                    app.root.update()
+                    case.assertEqual(entry.model_var.get(),"x")
+                    case.assertEqual(entry.port_var.get(),str(port))
+                    entry.port_var.set("65536")
+                    submit()
+                    case.assertIs(app.root.focus_get(),port_field)
+                    case.assertTrue(port_field.selection_present())
+                    case.assertIn("有效本机端口",entry.hint.cget("text"))
+                    port_field.event_generate("<Key-4>")
+                    app.root.update()
+                    case.assertEqual(entry.port_var.get(),"4")
+                    case.assertEqual(entry.model_var.get(),"x")
+                    case.assertEqual(entry.preferences.load().status,"missing")
+                    entry.dialog.event_generate("<Escape>")
+                    app.root.update()
+                    case.assertIsNone(entry.dialog)
+                    case.assertEqual(app.compose.get("1.0","end-1c"),ASK)
+                    case.assertEqual(app.thread_rows,[])
+                    case.assertEqual(posts,[])
+                    return True
                 if scenario=="edited-preference":
                     entry.button.invoke()
                     entry.model_var.set("synthetic-original")
@@ -281,6 +322,8 @@ class NativeFirstDraftOnboarding(unittest.TestCase):
             child=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),
                                   "--fixture",tmp,scenario],capture_output=True,text=True,timeout=40)
             self.assertEqual(child.returncode,0,child.stdout+child.stderr[-3000:])
+    def test_correct_invalid_target_at_the_field_without_extra_navigation_or_save(self):
+        self.run_scenario("correct-target-fields")
     def test_editing_saved_target_updates_feedback_without_saving_or_sending(self):
         self.run_scenario("edited-preference")
     def test_first_draft_can_configure_target_and_reaches_exact_new_thread_without_send(self):

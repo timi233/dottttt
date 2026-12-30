@@ -193,10 +193,10 @@ class NativeTextEntry:
         edits = []
         for row, (label, var) in enumerate((("模型名（非密钥）", self.model_var), ("127.0.0.1 端口", self.port_var))):
             a.ttk.Label(form, text=label).grid(row=row, column=0, sticky="w", padx=(0, 6), pady=2)
-            edit = a.ttk.Entry(form, textvariable=var, width=24)
+            edit = a.ttk.Entry(form, textvariable=var, width=24, exportselection=False)
             edit.grid(row=row, column=1, sticky="ew")
             edits.append(edit)
-        self._model_edit = edits[0]
+        self._model_edit, self._port_edit = edits
         if self.preferences is not None:
             self.pref_note = self._label("")
             actions = a.ttk.Frame(self._frame)
@@ -286,7 +286,19 @@ class NativeTextEntry:
             return
         target = self._canonical(self.model_var.get(), self.port_var.get())
         if target is None:
-            self.hint.configure(text="请填写模型名和有效本机端口，不要填密钥、网址或文件路径。")
+            # The original target is still rejected. Reuse the same pure
+            # validator with a known valid display port only to locate the
+            # first field to correct; never save/probe this diagnostic pair.
+            if self._canonical(self.model_var.get(), "1", display=True) is None:
+                field = self._model_edit
+                message = "请更正模型名，不要填密钥、网址或文件路径。"
+            else:
+                field = self._port_edit
+                message = "请填写有效本机端口（1 到 65535），不能与当前助理端口相同。"
+            self.hint.configure(text=message)
+            field.focus_set()
+            field.selection_range(0, "end")
+            field.icursor("end")
             return
         try:
             new = self.preferences.save(*target, checked=self._pref_view, confirmed=True)

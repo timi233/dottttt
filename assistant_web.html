@@ -11,7 +11,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 @media(max-width:1050px){main{grid-template-columns:minmax(150px,1fr) minmax(0,3fr)}.desk{grid-column:1/-1}.recordlist{max-height:48vh}}@media(max-width:650px){.head{padding:.7rem .85rem}.headlinks{gap:.5rem}.headlinks a{font-size:.77rem}.brand h1{font-size:1rem}.brand .eyebrow{display:none}.mark{width:28px;height:28px}.pill{font-size:.7rem}.inline-nav{display:flex;gap:.55rem;padding:.5rem .85rem 0;flex-wrap:wrap}.inline-nav a{font-size:.85rem}main{display:flex;flex-direction:column;padding:.7rem;gap:.7rem}.chat,.rail,.desk{width:100%}.chat{order:0}.rail{order:1}.desk{order:2}.messages{min-height:31vh;max-height:50vh}.threads{max-height:30vh}.rail,.desk,.chat-head,.composer{padding:.8rem}.notice{padding:0 .85rem}}
 .memory-lookup{background:#f5f8f3;border:1px solid var(--line);border-radius:10px;padding:.65rem;margin:.55rem 0 .8rem;min-width:0}.memory-lookup .meta{margin:.25rem 0 .1rem}.memory-lookup-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.4rem}.memory-lookup-entry button{white-space:nowrap}.memory-lookup-response{font-size:.84rem;color:var(--ink);overflow-wrap:anywhere}.memory-lookup-response:empty{margin:0}.memory-lookup-value{padding:.45rem .55rem;background:var(--paper);border-left:3px solid var(--green);border-radius:4px;max-height:12rem;overflow:auto}.memory-lookup-value:focus-visible{outline:3px solid #336fb0;outline-offset:2px}
 .bubble.human[data-message-id]:focus{outline:2px solid #336fb0;outline-offset:2px}
-#memory:focus-visible,#alerts:focus-visible,#followups:focus-visible{outline:2px solid #336fb0;outline-offset:2px}
+#memory:focus-visible,#alerts:focus-visible,#followups:focus-visible,#reminders:focus-visible{outline:2px solid #336fb0;outline-offset:2px}
 .action-state{display:block;font-weight:600;margin-bottom:.3rem}.action-state:focus-visible{outline:2px solid #336fb0;outline-offset:2px}
 .action-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto;padding:.65rem;background:#f2f5f2}.action-path{display:block;overflow-wrap:anywhere;user-select:all}
 .proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
@@ -142,7 +142,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <label class="fieldlabel" for="firstCreateRecoveryText">未发送原稿（只读）</label><textarea id="firstCreateRecoveryText" rows="3" readonly autocomplete="off" spellcheck="false" dir="auto"></textarea>
 <div class="line"><button type="button" id="firstCreateRecoverySelect" class="quiet">选中原稿以复制</button><button type="button" id="firstCreateRecoveryDiscard" class="quiet">清除本页原稿</button></div>
 </details></section>
-<form id="sendForm" class="composer"><label for="prompt" class="fieldlabel">发消息</label><textarea id="prompt" aria-describedby="promptPasteStatus" maxlength="8000" rows="3" placeholder="说说要做什么，或继续追问上一个回答。"></textarea>
+<form id="sendForm" class="composer"><label for="prompt" class="fieldlabel">发消息</label> <small id="chatComposeIdentity" class="meta wrap" hidden></small><textarea id="prompt" aria-describedby="promptPasteStatus chatComposeIdentity" maxlength="8000" rows="3" placeholder="说说要做什么，或继续追问上一个回答。"></textarea>
 <p id="promptPasteStatus" class="mutestatus" role="status"></p>
 <section id="chatFileComposer" class="chat-files" aria-label="本会话的待发附件" hidden>
 <input id="chatFilePicker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log,.xlsx,.docx" hidden>
@@ -219,7 +219,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <button id="rcCreate" class="quiet" disabled>保存并启用周期提醒</button></form>
 <p id="rcStatus" class="meta" role="status" aria-live="polite"></p><div class="line"><button id="rcRefresh" type="button" class="quiet">刷新规则</button><button id="rcForget" type="button" class="quiet" hidden>放下本次核对</button></div>
 <ul id="rcRules" class="recordlist" aria-label="已保存的周期提醒"></ul></details>
-<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><p id="reminderOverview" class="meta wrap" role="status">提醒状态待核对 · 本机服务须保持运行</p><button type="button" id="nextReminderJump" class="quiet" aria-controls="reminders" hidden>查看最早计划</button><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" required aria-describedby="remTextError" placeholder="例如：准备周报"><small id="remTextError" role="status" hidden></small><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required aria-describedby="zone remTimeError"><small id="remTimeError" role="status" hidden></small><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><p id="reminderCancelStorageStatus" class="meta wrap" role="status" hidden></p><ul id="reminders" class="recordlist"></ul></details>
+<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><p id="reminderOverview" class="meta wrap" role="status">提醒状态待核对 · 本机服务须保持运行</p><button type="button" id="nextReminderJump" class="quiet" aria-controls="reminders" hidden>查看最早计划</button><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" required aria-describedby="remTextError" placeholder="例如：准备周报"><small id="remTextError" role="status" hidden></small><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required aria-describedby="zone remTimeError"><small id="remTimeError" role="status" hidden></small><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><p id="reminderCancelStorageStatus" class="meta wrap" role="status" hidden></p><ul id="reminders" class="recordlist" aria-label="提醒计划记录"></ul></details>
 <details id="memPanel"><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p>
 <button type="button" id="memoryBrowse" class="quiet" aria-controls="memory">浏览已保存的记忆</button>
 <form id="memLookupForm" class="memory-lookup stack" aria-labelledby="memLookupTitle">
@@ -231,7 +231,8 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <p id="memLookupValue" class="memory-lookup-value wrap" tabindex="0" hidden></p></div>
 </form>
 <form id="memForm" class="stack" autocomplete="off"><label for="memText" class="fieldlabel">要记住的内容（Enter 换行）</label>
-<textarea id="memText" rows="2" maxlength="1000" required aria-describedby="memTagHint" placeholder="例如：周报用中文写"></textarea>
+<textarea id="memText" rows="2" required aria-describedby="memTagHint memTextStatus" placeholder="例如：周报用中文写"></textarea>
+<small id="memTextStatus" role="status" class="mutestatus" hidden></small>
 <p id="memTagHint" class="meta wrap">想以后按标签查？可以保存或编辑成 <code>记忆[来信称呼]：小张</code>，查询时只填「来信称呼」。普通记忆不用加标签。</p>
 <button type="submit" class="quiet">保存记忆</button></form><section id="memoryReviewPending" class="proposal-help" hidden><p id="memoryReviewStatus" role="status"></p><p class="meta">原记忆编号：<code id="memoryReviewId"></code></p><div class="line"><button type="button" id="memoryReviewCheck" class="quiet">仅核对原记忆</button><button type="button" id="memoryReviewForget" class="quiet">停止本次核对</button></div></section>
 <div class="stack"><label for="memFilter" class="fieldlabel">筛选记忆正文</label>
@@ -2555,7 +2556,16 @@ function drawThreads(){
  }
  syncPhoneHandoff();
  $('historySyncBar').hidden=!active;
- $('chatTitle').textContent=state.threads.find(x=>idOf(x)===active)?.title||(active?'当前会话':'开始新的对话');
+ const target=state.threads.find(x=>idOf(x)===active);
+ $('chatTitle').textContent=target?.title||(active?'当前会话':'开始新的对话');
+ // The catalogue may be filtered or off-screen while writing. Reuse its exact
+ // collision rule without fetching history or treating a caption as identity.
+ const targetKey=target&&threadDisplayKey(threadTitle(target));
+ const identity=state.ready&&target&&isTaskId(active)&&titles.get(targetKey)>1?
+  '同名会话 · 编号 '+(prefixes.get(targetKey+'\0'+active.slice(0,8))>1?active:active.slice(0,8)):'';
+ const cue=$('chatComposeIdentity');
+ if(cue.textContent!==identity)cue.textContent=identity;
+ cue.hidden=!identity;
 }
 // A local wayfinder, not a phone control. It only names the selected row
 // from the loaded catalogue. Do not open a host, discover devices, fetch
@@ -3773,6 +3783,8 @@ function drawReminders(rows){
   else add(matches.length===1?r:placeholder(check),check,matches.length!==1,true);
  }
  for(const [id,check] of reminderCancelChecks)if(!seenChecks.has(id))add(check.row||placeholder(check),check,true,!check.row);
+ // Read and scroll past long plans before focusing any action, even after all plans retire.
+ list.tabIndex=cards.size?0:-1;
  if(!cards.size)cards.set('',reminderCards.get('')||tag('li','暂无提醒计划。','meta'));
  const next=[...cards.values()],previous=reminderCards;reminderCards=cards;
  if(next.length===list.childElementCount&&next.every((node,i)=>node===list.children[i]))return;
@@ -5610,11 +5622,28 @@ $('memLookupLabel').oninput=()=>clearMemoryLookup();
 $('memLookupForm').onsubmit=e=>{e.preventDefault();void findMemory()};
 $('memPanel').ontoggle=()=>{if(!$('memPanel').open)clearMemoryLookup()};
 window.addEventListener('pagehide',()=>clearMemoryLookup());
+// Native maxlength can discard a pasted exception and leave a valid but
+// different note. Keep the whole draft and the existing creation limit.
+function memoryCreateDraftProblem(text){
+ if(!text||text.includes('\0'))return '未保存：请输入非空记忆正文，不可包含空字符。';
+ if(text.length>1000)return '未保存：输入框完整保留了这条记忆。限 1000 格（部分表情和生僻字占两格），当前 '+text.length+' 格，请缩短后再保存。';
+ return '';
+}
+function paintMemoryCreateProblem(field,problem){
+ const hint=$('memTextStatus');
+ if(problem)field.setAttribute('aria-invalid','true');else field.removeAttribute('aria-invalid');
+ hint.hidden=!problem;if(hint.textContent!==problem)hint.textContent=problem;
+}
+$('memText').addEventListener('input',e=>{
+ const field=e.currentTarget;
+ if(field.hasAttribute('aria-invalid'))paintMemoryCreateProblem(field,memoryCreateDraftProblem(field.value.trim()));
+});
 $('memForm').onsubmit=e=>{
  e.preventDefault();
  if(memoryPointer){say('先只读核对原记忆编号；没有重新保存。');return}
- const text=$('memText').value.trim();
- if(!text||text.length>1000||text.includes('\0')){say('请输入不超过 1000 字的有效记忆正文。');return}
+ const field=$('memText'),text=field.value.trim(),problem=memoryCreateDraftProblem(text);
+ paintMemoryCreateProblem(field,problem);
+ if(problem){field.focus();return}
  void memoryCreateOperation(e.currentTarget,text,false);
 };
 // Native maxlength can silently drop the final condition of a document on

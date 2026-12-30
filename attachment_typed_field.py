@@ -149,13 +149,21 @@ class MixedFieldValues:
 class MixedFieldInventory:
     """Explicit label-only discovery in newly selected local originals."""
     source_count: int
+    common_only: bool = False
 
     @classmethod
     def parse(cls, instruction):
         from literal_fields import _source_count
         count = r"([一两二三四五六七八九十0-9]{1,4})"
         text = instruction.strip()
-        match = re.fullmatch(rf"(?:请)?这{count}份附件(?:中|里)(?:都)?有哪些原文字段名[。？?]?", text)
+        # An intersection is not the existing union. Require an explicit
+        # all-originals scope and consume the whole label-only request.
+        common = re.fullmatch(rf"(?:请)?只列出这{count}份附件的共同字段名及出现位置[。.]?", text)
+        if common is None:
+            common = re.fullmatch(r"(?:please )?list only the field names shared by all "
+                                  r"(two|three|four|five|six|seven|eight|[2-8]) attachments"
+                                  r" and their locations[.]?", text, re.I | re.ASCII)
+        match = common or re.fullmatch(rf"(?:请)?这{count}份附件(?:中|里)(?:都)?有哪些原文字段名[。？?]?", text)
         if match is None:
             match = re.fullmatch(rf"(?:请)?逐份列出这{count}份附件中(?:的)?(?:全部)?原文字段名(?:及出现位置)?[。？?]?", text)
         if match is None:
@@ -163,7 +171,7 @@ class MixedFieldInventory:
         number = _source_count(match[1])
         if not 2 <= number <= 8:
             raise ValueError("字段名清单须明确指定 2–8 份本机附件。")
-        return cls(number)
+        return cls(number, common is not None)
 
 
 class _Layout(ValueError):
@@ -439,6 +447,7 @@ def _scan_field(field, sources, *, allow_typed=False, locate_ambiguity=False, lo
 def check_mixed_field_inventory(request, originals, *, sealed_manifest):
     """Complete field-label coverage, not a value read, recommendation or grant."""
     if (type(request) is not MixedFieldInventory or type(request.source_count) is not int
+            or type(request.common_only) is not bool
             or not 2 <= request.source_count <= 8):
         return FieldCheck("unavailable", "")
     try:
@@ -472,8 +481,17 @@ def check_mixed_field_inventory(request, originals, *, sealed_manifest):
         except _Layout:
             return FieldCheck("unsupported", "")  # no partial labels from another source
     common = sum(len({slot for slot, _ in hits}) == len(sources) for hits in groups.values())
+    if request.common_only:
+        # Verify the entire bounded batch before filtering display. A repeated
+        # label within one file counts once toward cross-file coverage.
+        groups = {k: hits for k, hits in groups.items()
+                  if len({slot for slot, _ in hits}) == len(sources)}
+        heading = (f"共同原文字段名清单 · {len(sources)} 份附件 · 共同字段 {common} 个 · "
+                   f"共 {sum(len(hits) for hits in groups.values())} 处。")
+    else:
+        heading = f"原文字段名清单 · {len(sources)} 份附件 · 共同字段 {common} 个，部分原件字段 {len(groups)-common} 个 · 共 {total} 处。"
     report = [
-        f"原文字段名清单 · {len(sources)} 份附件 · 共同字段 {common} 个，部分原件字段 {len(groups)-common} 个 · 共 {total} 处。",
+        heading,
         "仅列字段名及出现位置；不显示字段值，不判断字段有值、内容一致或含义。平铺文本字段名忽略分隔边界空格，按登记槽位核对。未调用模型。",
     ]
     if len({src.sha256 for src in sources}) != len(sources):
