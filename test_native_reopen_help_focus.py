@@ -34,8 +34,19 @@ class ReopenHelpFocus(unittest.TestCase):
                 root.update()
                 reader.event_generate("<Next>")
                 root.update()
-                position = reader.yview()
-                self.assertGreater(position[0], 0)
+                def reading_position():
+                    # Tk lazily computes off-screen wrapped line heights. Finish
+                    # that measurement before sampling the scrollbar denominator.
+                    # Count does not move the view. Keep exact fractions *and*
+                    # the character/pixel position of both visible boundaries.
+                    reader.tk.call(reader, "count", "-update", "-ypixels", "1.0", "end")
+                    top = reader.index("@0,0")
+                    bottom = reader.index(f"@0,{reader.winfo_height()-1}")
+                    return (reader.yview(), top, reader.dlineinfo(top),
+                            bottom, reader.dlineinfo(bottom))
+
+                position = reading_position()
+                self.assertGreater(position[0][0], 0)
 
                 # With the non-modal sheet left open, work in the main editor
                 # then press F1 again to continue reading the same section.
@@ -51,7 +62,7 @@ class ReopenHelpFocus(unittest.TestCase):
                 root.update()
                 self.assertEqual(app.compose.get("1.0", "end-1c"), draft)
                 self.assertIs(root.focus_get(), reader)
-                self.assertEqual(reader.yview(), position)
+                self.assertEqual(reading_position(), position)
                 root.focus_get().event_generate("<Escape>")
                 root.update()
                 self.assertFalse(win.winfo_exists())

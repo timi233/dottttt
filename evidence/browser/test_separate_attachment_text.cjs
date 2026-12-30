@@ -59,6 +59,8 @@ const releaseGate=()=>{
    replaceChildren(){},append(){}}));
   return nodes.get(id);
  };
+ // msgList below records rows rather than mounting bubbles. Its DOM has no incoming bookmark.
+ $('messages').querySelector=selector=>{assert.equal(selector,'[data-incoming-start]');return null};
  for(const id of ['chatSeparatePane','chatSeparateOpen','chatSeparateSend','chatSeparateClose','chatSeparateText'])
   assert(html.includes('id="'+id+'"'));
  const state=await endpoint(base),notes=[],go=releaseGate();
@@ -71,7 +73,8 @@ const releaseGate=()=>{
   CHAT_FILES_MAX:8,CHAT_FILE_BYTES:256*1024,crypto:{randomUUID:()=>webcrypto.randomUUID(),subtle:webcrypto.subtle},btoa,
   paintTracked(){},paintProposals(){},draw:()=>host.renderChatFiles(),loadLinkedTasks(){},loadTracked(){},loadProposals(){},
   confirm:()=>true,localActive(){},resetTracked(){},resetLinkedTasks(){},messageKey:'',renderKey:'',failedHistory:null,renderedHistory:null,
-  tag:()=>({append(){},setAttribute(){}}),msgList(rows){
+  // Each rendered element owns a dataset, including the per-file move buttons.
+  tag:()=>({dataset:Object.create(null),append(){},setAttribute(){}}),msgList(rows){
    history=rows;
    host.renderedHistory={messages:rows,thread:host.active};
    host.messageKey='painted';
