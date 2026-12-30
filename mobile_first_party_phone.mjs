@@ -236,7 +236,7 @@ function mountAttachmentPanel() {
   const DISABLED = '此浏览器无法锁定本次上传，请换一个支持的浏览器。';
   const PICKER_CHANGED = '附件授权已变更。上次打开的选择未加入，请重新选择。';
   const ui = {};
-  for (const name of ['panel', 'count', 'progress', 'status', 'files', 'picker', 'choose', 'cancel', 'upload', 'retry', 'correction', 'remove-options']) {
+  for (const name of ['panel', 'count', 'progress', 'status', 'files', 'picker', 'choose', 'cancel', 'upload', 'retry', 'correction', 'remove-options', 'move-options']) {
     ui[name] = document.getElementById('attachment-' + name);
   }
 
@@ -492,23 +492,45 @@ function mountAttachmentPanel() {
 
   function closeCorrection() {
     ui.correction.open = false;
-    if (ui['remove-options'].hasChildNodes()) ui['remove-options'].replaceChildren();
+    for (const options of [ui['remove-options'], ui['move-options']])
+      if (options.hasChildNodes()) options.replaceChildren();
   }
 
   ui.correction.addEventListener('toggle', () => {
-    const options = ui['remove-options'];
+    const options = ui['remove-options'], moves = ui['move-options'];
     options.replaceChildren();
+    moves.replaceChildren();
     if (!ui.correction.open || ui.correction.hidden || !liveAccess() || started || phase !== 'review') return;
     // Only the explicit, current choice may clear a staged in-page reference.
     // An ordinal and byte count distinguish equal names without reading bytes.
     const scope = access.scope;
+    const label = (item, at) => '第 ' + (at + 1) + ' 份 · ' + item.file.name + '（' + item.file.size + ' 字节）';
+    const stillCurrent = (choice, item, at) => choice.isConnected && ui.correction.open
+      && !ui.correction.hidden && liveAccess() && access.scope === scope && phase === 'review'
+      && !started && !transfer && files[at] === item;
+    // Reorder the original entries (including their upload event IDs), never
+    // recreate them from matching filenames or read bytes in the review UI.
+    moves.replaceChildren(...files.slice(1).map((item, before) => {
+      const at = before + 1, neighbor = files[before];
+      const choice = document.createElement('button');
+      choice.type = 'button';
+      choice.textContent = '上移' + label(item, at);
+      choice.addEventListener('click', () => {
+        if (!stillCurrent(choice, item, at) || files[before] !== neighbor) return;
+        pendingPicker = null;
+        [files[before], files[at]] = [item, neighbor];
+        message = '第 ' + (at + 1) + ' 份已移至第 ' + (before + 1) + ' 份，尚未上传。';
+        render();
+        ui.correction.querySelector('summary').focus();
+      });
+      return choice;
+    }));
     options.replaceChildren(...files.map((item, index) => {
       const choice = document.createElement('button');
       choice.type = 'button';
-      choice.textContent = '第 ' + (index + 1) + ' 份 · ' + item.file.name + '（' + item.file.size + ' 字节）';
+      choice.textContent = label(item, index);
       choice.addEventListener('click', () => {
-        if (!choice.isConnected || !ui.correction.open || ui.correction.hidden || !liveAccess()
-            || access.scope !== scope || phase !== 'review' || started || transfer || files[index] !== item) return;
+        if (!stillCurrent(choice, item, index)) return;
         pendingPicker = null;
         files.splice(index, 1);
         message = '已移除第 ' + (index + 1) + ' 份，保留 ' + files.length + ' 份；可继续选择。';

@@ -579,6 +579,7 @@ def _workbench_text_traversal(widget):
 class Desktop:
     word_available = False
     _table_view = None
+    _table_reading = None
 
     def __init__(self, root, api):
         import tkinter as tk
@@ -776,6 +777,8 @@ class Desktop:
 
     def paint_output(self, task):
         self._result_line = None
+        if self._table_view is None:
+            self._table_reading = None
         if task:
             body, self._result_line = _details_with_result_line(
                 task, word_available=self.word_available, xlsx_available=self.xlsx_available)
@@ -864,9 +867,20 @@ class Desktop:
         citation = self._table_citation(index)
         if citation:
             if self._table_view is not None:
+                reading = self._table_reading
                 self._table_view = None
                 self.status.set("已返回任务结果。")
                 self.paint()
+                # Restore only an explicit return to the identical report;
+                # refresh, task/file changes and stale replies never restore it.
+                if reading is not None and self._painted_output == reading[0]:
+                    _, caret, selected, anchor, top = reading
+                    self.output.mark_set("insert", caret)
+                    if selected:
+                        self.output.tag_add("sel", *selected)
+                        if anchor:
+                            self.output.mark_set(*anchor)
+                    self.output.yview(top)
                 return
 
             def read_table():
@@ -884,6 +898,19 @@ class Desktop:
                     self.refresh(source_problem=True)
                     return
                 else:
+                    # Capture the latest position, not the one before the
+                    # asynchronous read: the user may have kept reading.
+                    out = self.output
+                    selected = tuple(map(str, out.tag_ranges("sel")))
+                    anchor = None
+                    if selected and out.tk.call("info", "commands", "::tk::TextAnchor"):
+                        # ScrolledText stringifies to its outer frame; Tk text
+                        # bindings index anchors by the inner Text widget.
+                        mark = out.tk.call("::tk::TextAnchor", out._w)
+                        if str(mark) in out.mark_names():
+                            anchor = (mark, out.index(mark))
+                    self._table_reading = (self._painted_output, out.index("insert"), selected,
+                                           anchor, out.index("@0,0"))
                     self._table_view = text
                     self.status.set("已核对这一行原文。")
                 self.paint()

@@ -406,6 +406,9 @@ class NativeTextEntry:
         from tkinter.scrolledtext import ScrolledText
         preview = ScrolledText(self._frame, wrap="word", height=6, width=48, takefocus=True)
         preview.insert("1.0", text)
+        # The reader opens on the first line. Keep keyboard selection there
+        # too, rather than jumping to the implicit newline after the payload.
+        preview.mark_set("insert", "1.0")
         preview.configure(state="disabled")
         preview.pack(fill="both", expand=True)
         self._buttons("仅发送这一条", self._confirm)

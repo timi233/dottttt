@@ -52,7 +52,8 @@ class MemoryMutationEpoch(TestCase):
                    "window.confirm=()=>{window.questions++;return true};"
                    "$('memText').value="+json.dumps(DRAFT)+";$('memText').dispatchEvent(new Event('input',{bubbles:true}))")
         selector='#memory li[data-memory-id="'+row["id"]+'"]'
-        self.b.expect("document.querySelector("+json.dumps(selector)+")?.querySelectorAll('button').length===2",
+        self.b.expect("Array.from(document.querySelector("+json.dumps(selector)+")?.querySelectorAll('button')||[],"
+                      "b=>b.textContent).join('|')==='编辑记忆|删除记忆|多行编辑'",
                       "exact reviewed memory card not rendered")
         return row,old,new,other_service,replacement,selector
 

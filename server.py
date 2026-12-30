@@ -254,6 +254,8 @@ def _mixed_field_selector(lookup):
     # Keep prior single-field receipts byte-compatible. The exact ordered
     # multi-field key tuple is part of the new receipt, not parsed answer prose.
     if type(lookup) is MixedFieldInventory:
+        if lookup.exclusive_only:
+            return ("field-inventory-exclusive/1", lookup.source_count)
         return ("field-inventory-common/1" if lookup.common_only else "field-inventory/1", lookup.source_count)
     return lookup.keys if type(lookup) in (CountedComparison, MixedFieldValues) else lookup.field
 

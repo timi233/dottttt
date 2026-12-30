@@ -134,6 +134,38 @@ class NativeTextUI(unittest.TestCase):
         self.assertEqual(self.owner.writes, [])
         return e.offer
 
+    def test_long_preflight_reads_from_visible_first_character_without_sending(self):
+        from tkinter.scrolledtext import ScrolledText
+        body = "甲：请核对这份草稿。\n" + "\n".join(f"第 {n} 段：单次文字预览。" for n in range(1, 65)) + "\n末尾保留  "
+        self.app.compose.delete("1.0", "end")
+        self.app.compose.insert("1.0", body)
+        self.wait(lambda: self.entry.button.instate(["!disabled"]))
+        self.entry.button.invoke()
+        self.entry.model_var.set("review-only")
+        self.entry.port_var.set("23451")
+        self.click("核对本条发送…")
+        self.assertEqual(self.entry.offer.text, body)
+        reader, = (w for w in self.entry._frame.winfo_children()
+                   for w in w.winfo_children() if isinstance(w, ScrolledText))
+        reader.focus_force()  # Isolated X11 has no desktop window manager.
+        self.root.update()
+        self.assertTrue(reader.index("@0,0").startswith("1."))
+        self.assertIsNone(reader.dlineinfo("end-1c"))
+        self.assertEqual(reader.get("1.0", "end-1c"), body)
+        reader.event_generate("<Shift-Right>")
+        self.root.update()
+        self.assertEqual(tuple(map(str, reader.tag_ranges("sel"))), ("1.0", "1.1"))
+        self.assertIsNotNone(reader.dlineinfo("1.0"))
+        reader.event_generate("<<Copy>>")
+        self.root.update()
+        self.assertEqual(self.root.clipboard_get(), "甲")
+        reader.event_generate("<Escape>")
+        self.root.update()
+        self.assertIsNone(self.entry.dialog)
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), body)
+        self.assertEqual(self.owner.approved, [])
+        self.intact()
+
     def test_cancel_both_pages_empty_no_saved_message_no_send(self):
         for stage in ("before", "after"):
             if stage == "after":

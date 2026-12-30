@@ -3143,13 +3143,18 @@ function loadFollowupPointer(){
  return loadReviewPointer(followupArea);
 }
 let followupPointer=loadFollowupPointer(),followupNote='',pendingFollowupObserved=null,pendingFollowupLatest=null;
+// The local service counts Unicode code points. Use the same limits when
+// preparing the plan and when validating the exact durable receipt.
+function withinFollowupLimit(value,limit){
+ return value.length<=limit||(value.length<=2*limit&&Array.from(value).length<=limit);
+}
 function followupDraft(){
  const text=$('followText').value.trim(),next_step=$('followStep').value.trim(),time=$('followTime').value;
  // Do not use native maxlength: pasting a longer result would silently turn
  // it into a different, valid plan. Keep the user's excerpt local for editing.
- if(text.length>160)return {field:'followText',error:'事项超出 160 字限制。原文已保留，请缩短后再记录。'};
+ if(!withinFollowupLimit(text,160))return {field:'followText',error:'事项超出 160 字限制。原文已保留，请缩短后再记录。'};
  if(!text||text.includes('\0'))return {field:'followText',error:'请填写跟进事项（最多 160 字），不能只有空格。'};
- if(next_step.length>2048)return {field:'followStep',error:'下一步超出 2048 字限制。原文已保留，请缩短后再记录。'};
+ if(!withinFollowupLimit(next_step,2048))return {field:'followStep',error:'下一步超出 2048 字限制。原文已保留，请缩短后再记录。'};
  if(!next_step||next_step.includes('\0'))return {field:'followStep',error:'请填写下一步要做什么（最多 2048 字），不能只有空格。'};
  const due_at=time?uniqueLocalReminderUTC(time):null;
  if(time&&due_at===null)return {field:'followTime',error:'请选择明确的本地时间；夏令时重复或不存在的时刻请换一个时间，也可以留空。'};
@@ -3158,7 +3163,7 @@ function followupDraft(){
 const followupPayload=()=>followupDraft().payload??null;
 const followupProjection=row=>[followupArea,row.text,row.next_step,row.due_at];
 function followupDatumValid(row){
- const string=(v,n)=>typeof v==='string'&&v.length>0&&v.length<=n&&v===v.trim()&&!v.includes('\0');
+ const string=(v,n)=>typeof v==='string'&&v.length>0&&withinFollowupLimit(v,n)&&v===v.trim()&&!v.includes('\0');
  return !!row&&Object.keys(row).sort().join(',')==='completed_at,created_at,due_at,id,next_step,reminder_id,state,text'&&
   isTaskId(row.id)&&string(row.text,160)&&string(row.next_step,2048)&&reminderTime(row.created_at)&&
   (row.state==='done'?reminderTime(row.completed_at):row.state==='open'&&row.completed_at===null)&&
@@ -4551,6 +4556,9 @@ async function decideDraft(r,approve,epoch=state.memory_create_epoch){
 // model query or evidence that a memory was deleted. Keep the full overview
 // and pending-create tracking untouched. Never retain the query in storage.
 let memoryCards=new Map(),filteredMemoryEdits=new Map();
+// Presentation follows the exact in-flight decision, including across a filter or poll.
+// Store no memory text; the server receipt and optimistic match remain authoritative.
+const memoryMutationHints=new Map();
 function makeMemoryCard(r,epoch,pendingCreate){
  const li=tag('li',null,'record'),old=textOf(r),id=r.id;
  if(isTaskId(id)){li.dataset.memoryId=id;li.tabIndex=-1}
@@ -4564,6 +4572,7 @@ function makeMemoryCard(r,epoch,pendingCreate){
  if(!isTaskId(epoch)){
   actions.append(tag('small','尚未核实本机服务，暂不能编辑或删除。'));return li;
  }
+ const hint=tag('small');hint.dataset.memoryMutationStatus='';hint.hidden=true;hint.setAttribute('role','status');li.append(hint);
  const current=()=>li.isConnected&&$('memory').contains(li)&&state.memory_create_epoch===epoch&&memoryPointer?.id!==id;
  const multiline=/[\r\n]/.test(old);
  const atDecision=message=>origin.hidden?message:origin.textContent+'\n'+message;
@@ -4668,6 +4677,14 @@ function drawMemoryList(){
   if(heading){
    const text=(origin.hidden?'':origin.textContent+'\n')+'编辑这条记忆（Enter 换行）';
    if(heading.textContent!==text)heading.textContent=text;
+  }
+  const hint=card.querySelector('[data-memory-mutation-status]');
+  if(hint){
+   const status=memoryMutationHints.get(epoch+':'+r.id)||'';
+   if(hint.textContent!==status){
+    hint.textContent=status;hint.hidden=!status;
+    for(const control of card.querySelectorAll('button'))control.disabled=!!status;
+   }
   }
   cards.set(key,card);
  }
@@ -5109,6 +5126,15 @@ $('memoryReviewForget').onclick=()=>{
  say('已停止核对；没有删除或重新保存记忆。');void refresh().catch(()=>{});
 };
 async function changeMemory(id,old,change,success,stillCurrent,epoch){
+ const key=epoch+':'+id;
+ if(memoryMutationHints.has(key))return;
+ memoryMutationHints.set(key,change.delete?'正在核对这条记忆的删除结果…':'正在核对这条记忆的修改结果…');
+ try{
+  drawMemoryList();
+  return await submitReviewedMemory(id,old,change,success,stillCurrent,epoch);
+ }finally{memoryMutationHints.delete(key);drawMemoryList()}
+}
+async function submitReviewedMemory(id,old,change,success,stillCurrent,epoch){
  if(memoryPointer?.id===id){say('请先核对或停止本次记忆保存，再编辑或删除原记录。');return}
  // Bind to the text the person reviewed, not a later background refresh.
  // Send a content digest rather than echoing the previous note on deletion.

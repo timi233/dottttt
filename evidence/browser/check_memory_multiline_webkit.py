@@ -48,9 +48,13 @@ class MultilineEditor(unittest.TestCase):
             self.b.expect("ed.isConnected && document.activeElement===ed && ed.value===' '", "invalid remains editable")
             self.assertEqual(writes, [])
             self.b.act("ed.value='只在本页'; $('memFilter').value='无此项';$('memFilter').dispatchEvent(new Event('input'))")
-            self.b.expect("!ed.isConnected", "filter discards removed card and editor")
-            self.b.act("$('memFilterClear').click();"+pick+".querySelector('button').click();window.ed=document.activeElement")
-            self.b.expect("ed.value==="+json.dumps(old),"discarded edit did not reappear")
+            self.b.expect("!ed.isConnected", "filtered card must not expose its editor")
+            self.b.act("$('memFilterClear').click()")
+            self.b.expect("ed.isConnected && ed.value==='只在本页' && ed.closest('li')==="+pick,
+                          "filtering discarded an edit without an explicit cancel")
+            self.b.act(pick+".querySelector('[data-memory-cancel]').click();"+
+                       pick+".querySelector('button').click();window.ed=document.activeElement")
+            self.b.expect("ed.value==="+json.dumps(old),"explicitly discarded edit reappeared")
             new = "第二版\n\n  保留内部缩进\n最后"
             self.b.act("ed.value="+json.dumps(new)+";"+pick+".querySelector('[data-memory-save]').click()")
             self.b.expect("$('notice').textContent.includes('记忆已更新')","explicit save finished")

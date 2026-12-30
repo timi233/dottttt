@@ -150,6 +150,7 @@ class MixedFieldInventory:
     """Explicit label-only discovery in newly selected local originals."""
     source_count: int
     common_only: bool = False
+    exclusive_only: bool = False
 
     @classmethod
     def parse(cls, instruction):
@@ -163,7 +164,13 @@ class MixedFieldInventory:
             common = re.fullmatch(r"(?:please )?list only the field names shared by all "
                                   r"(two|three|four|five|six|seven|eight|[2-8]) attachments"
                                   r" and their locations[.]?", text, re.I | re.ASCII)
-        match = common or re.fullmatch(rf"(?:请)?这{count}份附件(?:中|里)(?:都)?有哪些原文字段名[。？?]?", text)
+        exclusive = re.fullmatch(rf"(?:请)?只列出这{count}份附件中仅一份有的字段名及出现位置[。.]?", text)
+        if exclusive is None:
+            exclusive = re.fullmatch(
+                r"(?:please )?list only the field names found in exactly one of these "
+                r"(two|three|four|five|six|seven|eight|[2-8]) attachments and their locations[.]?",
+                text, re.I | re.ASCII)
+        match = common or exclusive or re.fullmatch(rf"(?:请)?这{count}份附件(?:中|里)(?:都)?有哪些原文字段名[。？?]?", text)
         if match is None:
             match = re.fullmatch(rf"(?:请)?逐份列出这{count}份附件中(?:的)?(?:全部)?原文字段名(?:及出现位置)?[。？?]?", text)
         if match is None:
@@ -171,7 +178,7 @@ class MixedFieldInventory:
         number = _source_count(match[1])
         if not 2 <= number <= 8:
             raise ValueError("字段名清单须明确指定 2–8 份本机附件。")
-        return cls(number, common is not None)
+        return cls(number, common is not None, exclusive is not None)
 
 
 class _Layout(ValueError):
@@ -447,7 +454,8 @@ def _scan_field(field, sources, *, allow_typed=False, locate_ambiguity=False, lo
 def check_mixed_field_inventory(request, originals, *, sealed_manifest):
     """Complete field-label coverage, not a value read, recommendation or grant."""
     if (type(request) is not MixedFieldInventory or type(request.source_count) is not int
-            or type(request.common_only) is not bool
+            or type(request.common_only) is not bool or type(request.exclusive_only) is not bool
+            or (request.common_only and request.exclusive_only)
             or not 2 <= request.source_count <= 8):
         return FieldCheck("unavailable", "")
     try:
@@ -487,6 +495,11 @@ def check_mixed_field_inventory(request, originals, *, sealed_manifest):
         groups = {k: hits for k, hits in groups.items()
                   if len({slot for slot, _ in hits}) == len(sources)}
         heading = (f"共同原文字段名清单 · {len(sources)} 份附件 · 共同字段 {common} 个 · "
+                   f"共 {sum(len(hits) for hits in groups.values())} 处。")
+    elif request.exclusive_only:
+        # One ORIGINAL, not one occurrence and not merely fewer than all originals.
+        groups = {k: hits for k, hits in groups.items() if len({slot for slot, _ in hits}) == 1}
+        heading = (f"仅一份登记附件有的原文字段名 · {len(sources)} 份附件 · 独有字段 {len(groups)} 个 · "
                    f"共 {sum(len(hits) for hits in groups.values())} 处。")
     else:
         heading = f"原文字段名清单 · {len(sources)} 份附件 · 共同字段 {common} 个，部分原件字段 {len(groups)-common} 个 · 共 {total} 处。"

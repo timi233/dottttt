@@ -126,6 +126,50 @@ class WorkbenchWordTableSource(TestCase):
         self.assertEqual(api.writes[-1], (f"/api/tasks/{task}/sources/1", {}, True))
         self.assertEqual(len(api.writes), 2)
 
+    def test_explicit_row_return_restores_the_same_report_excerpt_only(self):
+        task, neighbor, api = self.setup_tasks(other=True)
+        self.root.geometry("700x500")
+        self.pick_file(2)
+        reader = self.view.output
+        doc = self.output()
+        at = reader.search("KEEP-902", "end-1c", backwards=True, stopindex="1.0")
+        self.assertTrue(at)
+        reader.focus_force()
+        reader.mark_set("insert", at + "+4c")
+        reader.see("insert")
+        self.root.update()
+        for _ in range(2):
+            reader.event_generate("<Shift-Left>")
+        self.root.update()
+        def position():
+            return (reader.index("insert"), tuple(map(str, reader.tag_ranges("sel"))),
+                    reader.index("@0,0"))
+        before = position()
+        self.assertEqual(reader.get(*before[1]), "EP")
+        self.assertNotEqual(before[2], "1.0")
+        self.view.source_btn.focus_set()
+        self.open()
+        self.assertIn("值：KEEP-902", self.output())
+        self.assertIn("仅显示本次核对字段", self.output())
+        self.open()  # Explicitly return to this very report: not a new read.
+        self.assertEqual(self.output(), doc)
+        self.assertEqual(position(), before)
+        self.assertIs(self.root.focus_get(), self.view.source_btn)
+        reader.focus_set()
+        self.root.update()
+        reader.event_generate("<Shift-Right>")
+        self.assertEqual(reader.get(*reader.tag_ranges("sel")), "P")
+        self.assertEqual(api.writes, [(f"/api/tasks/{task}/sources/2", {}, True)])
+        # No returning to the old position after leaving the cited view for
+        # another task, even when it has the same instruction and filenames.
+        self.open()
+        self.pick_task(neighbor)
+        self.assertEqual(position()[:2], ("1.0", ()))
+        self.pick_task(task)
+        self.assertEqual(position()[:2], ("1.0", ()))
+        self.assertEqual(self.view.prompt.get("1.0", "end-1c"), "此草稿不能受原文检查影响")
+        self.assertEqual(api.writes, [(f"/api/tasks/{task}/sources/2", {}, True)] * 2)
+
     def test_late_reply_after_same_title_round_trip_and_corrupt_sibling(self):
         task, neighbor, api = self.setup_tasks(other=True)
         self.pick_file(1)
