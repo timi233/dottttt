@@ -51,7 +51,7 @@ const releaseGate=()=>{
   // Native EventTarget supplies real listener registration and dispatch for
   // the extracted composer. IDL handlers remain explicit fixture calls.
   if(!nodes.has(id))nodes.set(id,Object.assign(new EventTarget(),{value:'',textContent:'',disabled:false,readOnly:false,hidden:false,
-   focus(){document.activeElement=this},setAttribute(k,v){this[k]=v},
+   focus(){document.activeElement=this},setAttribute(k,v){this[k]=v},removeAttribute(k){delete this[k]},
    contains(element){return element===this||((element===$('chatSeparateText')||element===$('chatSeparateSend'))&&id==='chatSeparatePane')},
    replaceChildren(){},append(){}}));
   return nodes.get(id);
@@ -118,7 +118,9 @@ const releaseGate=()=>{
   plain.value=text;plain.oninput();assert(!send.disabled);
  }
  const unsent='  只留在原批次的独立文字\n保留换行  ';
- prepare(unsent);await host.select(B);
+ prepare(unsent);
+ const field=$('chatRelationPlanEntity');field.setAttribute('aria-invalid','true');
+ await host.select(B);assert(!Object.hasOwn(field,'aria-invalid'),'old validation must retire on conversation switch');
  assert.equal(plain.value,'');assert(open.hidden);assert.equal(prompt.value,'');
  // Deliberately seed a valid, read-only preview in the other independent
  // composer, then exercise the exact served input listener. This controlled
