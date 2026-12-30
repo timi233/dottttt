@@ -550,14 +550,19 @@ def _mount_local_data_help(root):
     menuname = str(root.cget("menu"))
     bar = root.nametowidget(menuname) if menuname else tk.Menu(root, tearoff=False)
     menu = tk.Menu(bar, tearoff=False)
-    window = None
-    previous = None
+    window = reader = previous = None
 
     def open_help(_event=None):
-        nonlocal window, previous
+        nonlocal window, reader, previous
         if window is not None and window.winfo_exists():
+            # The non-modal sheet can stay open while its owner edits a draft.
+            # Raising it alone would leave keystrokes in the now-hidden editor.
+            origin = root.focus_get()
+            if origin is not None and origin.winfo_toplevel() is root:
+                previous = origin
             window.deiconify()
             window.lift()
+            reader.focus_set()
             return "break"
         previous = root.focus_get()
         window = win = tk.Toplevel(root)
@@ -570,9 +575,9 @@ def _mount_local_data_help(root):
         outer.pack(fill="both", expand=True)
 
         def close(_event=None):
-            nonlocal window, previous
+            nonlocal window, reader, previous
             focus, previous = previous, None
-            window = None
+            window = reader = None
             win.destroy()
             if focus is not None and focus.winfo_exists():
                 focus.focus_set()

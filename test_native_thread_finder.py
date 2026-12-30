@@ -155,6 +155,52 @@ class NativeThreadFinder(unittest.TestCase):
         self.assertTrue(all(data is None and any(path.startswith(thread_path(ident))
                             for ident in expected) for path, data in self.paths))
 
+    def test_keyboard_reads_selected_identity_in_same_name_results(self):
+        w, query, rows, go = self.show()
+        w.geometry("360x235")
+        self.root.update()
+        query.focus_force()
+        query.insert("end", "BETA")
+        query.event_generate("<Down>")
+        self.root.update()
+        targets = [r["id"] for r in self.app.thread_rows if r["title"].endswith("BETA")]
+        self.assertEqual(len(targets), 2)
+        for i, ident in enumerate(targets):
+            if i:
+                self.assertIs(w.focus_get(), rows)
+                rows.event_generate("<Down>")
+                self.root.update()
+            self.assertEqual(rows.curselection(), (i,))
+            rows.event_generate("<Tab>")
+            self.root.update()
+            detail = w.focus_get()
+            self.assertEqual(detail.winfo_class(), "Text", "Tab from a result should read its identity")
+            self.assertEqual(detail.get("1.0", "1.end"), "会话编号：" + ident)
+            self.assertEqual(detail.cget("state"), "disabled")
+            for _ in range(len("会话编号：")):
+                detail.event_generate("<Right>")
+            for _ in range(len(ident)):
+                detail.event_generate("<Shift-Right>")
+            self.root.update()
+            self.assertEqual(detail.get("sel.first", "sel.last"), ident)
+            self.assertTrue(go.instate(["!disabled"]))
+            detail.event_generate("<Tab>")
+            self.root.update()
+            self.assertIs(w.focus_get(), go)
+            reverse = ("<ISO_Left_Tab>" if self.root.tk.call("tk", "windowingsystem") == "x11"
+                       else "<Shift-Tab>")
+            go.event_generate(reverse)
+            self.root.update()
+            self.assertIs(w.focus_get(), detail)
+            detail.event_generate(reverse)
+            self.root.update()
+            self.assertIs(w.focus_get(), rows)
+        w.event_generate("<Escape>")
+        self.settle(lambda: not w.winfo_exists())
+        self.assertEqual(self.paths, [])
+        self.assertEqual(self.app.chat_id, self.a)
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), "只留在 A 的草稿")
+
     def test_keyboard_shortcut_query_down_return_opens_exact_match_without_search_io(self):
         self.app.threads.focus_force()
         self.root.update()

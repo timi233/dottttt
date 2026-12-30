@@ -1,4 +1,4 @@
-:root{color:#19382c;background:#ecf2eb;font:16px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;color-scheme:light}
+:root{color:#19382c;background:#ecf2eb;font:100%/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;color-scheme:light}
 *,*::before,*::after{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0}
@@ -23,6 +23,8 @@ body{margin:0}
 .pair-card h2{margin:0;color:#244838;font-size:1.12rem;font-weight:750}
 .pair-explain{margin:3px 0 9px}
 .pair-code{display:block;padding:9px 8px 10px;text-align:center;background:#edf5ee;border:1px solid #d4e5d9;border-radius:12px;color:#1b503b;font:bold clamp(1.7rem,9vw,2.35rem)/1.2 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.19em;text-indent:.19em;white-space:normal;overflow-wrap:anywhere}
+/* Preserve a single six-digit group at large preferred type without shrinking it. */
+@media(max-width:14em){.pair-code{letter-spacing:.04em;text-indent:.04em}}
 .pair-status:not(:empty){margin:10px 0 0;font-size:.84rem;color:#405a4b;overflow-wrap:anywhere}
 .pair-status:empty{margin:0}
 .pair-footer{padding:3px 3px 0;font-size:.83rem;color:#496153}

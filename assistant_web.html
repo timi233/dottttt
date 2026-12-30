@@ -1183,7 +1183,12 @@ function drawLinkedTasks(){
   }else if(inline){
    row.dataset.inlineBatch=task_id;
    const title=tag('div',null,'line between');
-   title.append(tag('h4','附件任务'),tag('small',detailUnavailable?'状态待核对':taskState==='complete'&&incompleteFieldListingLabel(result)||linkedTaskState[taskState],'meta'));row.append(title);
+   // A terminal batch may have withheld its answer. Match the workbench
+   // disposition without treating the explanatory text as a verified answer.
+   const withheld=taskState==='complete'&&result?.mode==='attachment-withheld';
+   const disposition=detailUnavailable?'状态待核对':withheld?'未给出结论':
+    taskState==='complete'&&incompleteFieldListingLabel(result)||linkedTaskState[taskState];
+   title.append(tag('h4','附件任务'),tag('small',disposition,'meta'));row.append(title);
    if(detail){
     row.append(tag('p',detail.instruction,'wrap'));
     const files=Array.isArray(detail.files)?detail.files.map(f=>f?.filename).filter(validChatFileName).slice(0,CHAT_FILES_MAX):[];
@@ -1192,7 +1197,7 @@ function drawLinkedTasks(){
     if(taskState==='complete'&&typeof result?.text==='string'&&
        ['literal-fields','offline','attachment-withheld'].includes(result.mode)){
      const output=tag('pre',result.text,'inline-task-result');
-     output.tabIndex=0;output.setAttribute('aria-label','本会话的附件结果');row.append(output);
+     output.tabIndex=0;output.setAttribute('aria-label',withheld?'未给出附件结论的说明':'本会话的附件结果');row.append(output);
      addInlineReportSources(row,item,proof);addInlineRelationFollowup(row,item,proof);
     }else if(taskState==='failed'&&typeof detail.error==='string')row.append(tag('p',detail.error,'meta wrap'));
    }
@@ -3769,9 +3774,17 @@ function drawReminders(rows){
  }
  for(const [id,check] of reminderCancelChecks)if(!seenChecks.has(id))add(check.row||placeholder(check),check,true,!check.row);
  if(!cards.size)cards.set('',reminderCards.get('')||tag('li','暂无提醒计划。','meta'));
- const next=[...cards.values()];reminderCards=cards;
+ const next=[...cards.values()],previous=reminderCards;reminderCards=cards;
  if(next.length===list.childElementCount&&next.every((node,i)=>node===list.children[i]))return;
- list.replaceChildren(...next);
+ // Preserve the browser's native text selection on unchanged cards when
+ // another client inserts a plan. Removing and reattaching the same nodes
+ // destroys their selection ranges even if the keyboard focus is restored.
+ for(const [key,node] of previous)if(!cards.has(key))node.remove();
+ let cursor=list.firstElementChild;
+ for(const node of next){
+  if(cursor===node)cursor=cursor.nextElementSibling;
+  else list.insertBefore(node,cursor);
+ }
  if(focused){
   const destination=list.contains(focused)?focused:
    next.find(node=>sameReminderCreate(prior,reminderCardIdentity.get(node)))||$('reminderPanel').querySelector('summary');

@@ -15,6 +15,7 @@ case "${1:-relay-draft}" in
   phone-long-reply-jump) module=evidence.mobile.test_phone_long_reply_jump_webkit ;;
   phone-reference-reading) module=evidence.mobile.test_phone_reference_reading_webkit ;;
   phone-connection-layout) module=evidence.mobile.test_phone_connection_layout_webkit ;;
+  pair-text-size) module=evidence.mobile.test_pair_text_size_webkit ;;
   phone-attachment-selection-error) module=evidence.mobile.test_phone_selection_error_webkit ;;
   draft-excess-selection) module=evidence.mobile.test_phone_draft_excess_selection_webkit ;;
   phone-preferred-text-size) module=evidence.mobile.test_phone_preferred_text_size_webkit ;;
@@ -41,6 +42,7 @@ case "${1:-relay-draft}" in
   inline-received-manifest) module=evidence.browser.check_inline_received_manifest_webkit ;;
   inline-receipt-source-combined) module=evidence.browser.check_inline_receipt_source_combined_webkit ;;
   inline-result-sibling) module=evidence.browser.check_inline_result_sibling_webkit ;;
+  chat-withheld-disposition) module=evidence.browser.check_chat_withheld_disposition_webkit ;;
   inline-evidence-refresh) module=evidence.browser.check_inline_evidence_refresh_webkit ;;
   reconciled-turn-wire) module=evidence.browser.check_reconciled_turn_wire_webkit ;;
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;

@@ -1,5 +1,6 @@
 """Real reminder list navigation through ordinary background snapshots."""
 from ctypes import CDLL, c_int, c_void_p
+import json
 from unittest.mock import patch
 import unittest
 
@@ -16,6 +17,46 @@ class ReminderKeyboardFocus(unittest.TestCase):
 
     def test_desktop_background_insertion_keeps_exact_visible_control(self):
         self.exercise_insertion(True)
+
+    def test_copy_selection_survives_other_plan_arrival_not_own_retirement(self):
+        b, store = self.b, self.srv.assistant.store
+        text = "先核对合成清单，再带上第二版文件，不要带第一版。"
+        target = store.schedule(text, "2099-08-24T10:30:00+00:00")
+        sibling = store.schedule(text, "2099-08-24T11:30:00+00:00")
+        posts = []
+        handle = AssistantAPI.handle
+
+        def record(api, method, path, payload=None):
+            if api is self.srv.assistant and method == "POST":
+                posts.append(path)
+            return handle(api, method, path, payload)
+
+        def poll():
+            b.act("window.gotOverview=false;testPoll().then(()=>window.gotOverview=true)")
+            b.expect("window.gotOverview", "ordinary overview arrived")
+
+        with patch.object(AssistantAPI, "handle", record):
+            poll()
+            b.act(f"window.originalId={json.dumps(target['id'])};"
+                  "window.card=()=>document.getElementById('reminder-record-'+originalId);"
+                  "$('reminderPanel').open=true;$('remText').value='未提交草稿';"
+                  "card().scrollIntoView({block:'center'});window.bodyText=card().querySelector('p').firstChild;"
+                  "getSelection().setBaseAndExtent(bodyText,16,bodyText,9)")
+            selection = ("getSelection().anchorNode===bodyText&&getSelection().focusNode===bodyText&&"
+                         "getSelection().anchorOffset===16&&getSelection().focusOffset===9&&"
+                         "getSelection().toString()===" + json.dumps(text[9:16]))
+            b.expect(selection, "backward selection is in the intended same-title reminder")
+            earlier = store.schedule("临时增加的合成计划", "2099-07-01T03:00:00+00:00")
+            poll()
+            b.expect(f"!!document.getElementById('reminder-record-{earlier['id']}')&&" + selection,
+                     "unrelated earlier arrival discarded the original text selected for copying")
+            self.assertEqual(store.cancel_reminder(target["id"])["state"], "cancelled")
+            poll()
+            b.expect("!bodyText.isConnected&&getSelection().toString()===''&&"
+                     "$('remText').value==='未提交草稿'&&!card().querySelector('button')",
+                     "discard changed record selection rather than transfer to its same-title sibling")
+            self.assertEqual(next(r for r in store.reminders() if r["id"] == sibling["id"])["state"], "scheduled")
+        self.assertEqual(posts, [])
 
     def exercise_insertion(self, desktop):
         b, store = self.b, self.srv.assistant.store

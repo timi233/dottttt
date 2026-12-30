@@ -5762,6 +5762,7 @@ class AssistantWindow:
             detail.configure(state="normal")
             detail.delete("1.0", "end")
             detail.insert("1.0", text)
+            detail.mark_set("insert", "1.0")
             detail.configure(state="disabled")
             detail.yview_moveto(0)
         grid = ttk.Frame(frame)
@@ -5775,6 +5776,11 @@ class AssistantWindow:
         box.grid(row=0, column=0, sticky="nsew")
         vertical.grid(row=0, column=1, sticky="ns")
         horizontal.grid(row=1, column=0, sticky="ew")
+        # Native Tab uses window stacking order, not pack order. The lower
+        # panels are packed first to reserve their height, but a keyboard
+        # reader should visit results, exact identity, then Open/Cancel.
+        grid.lower(detail.frame)
+        buttons.lift()
         matches = []
         painted = None
 
@@ -7533,7 +7539,15 @@ class AssistantWindow:
         if self._memory_action_allowed(r):
             key, old = row_id(r), row_text(r)
             scope = self._followup_receipt_scope()
-            if messagebox.askyesno("删除记忆", f"从本机记忆中删除这条内容？已有聊天不会改变。\n\n{brief(old, 100)}",
+            # Keep the same distinguishing words/copy number the owner just
+            # selected. A plain 100-character prefix can be identical for
+            # different records; the caption is display-only, never identity.
+            box = self.panels["memory"][2]
+            caption = box.get(box.curselection()[0])
+            preview = brief(old, 100)
+            if caption != brief(old):
+                preview = f"所选：{caption}\n\n内容开头：{preview}"
+            if messagebox.askyesno("删除记忆", f"从本机记忆中删除这条内容？已有聊天不会改变。\n\n{preview}",
                                    parent=self.root, default="no"):
                 if scope != self._followup_receipt_scope() or not self._memory_action_allowed(r):
                     self.status.set("记忆服务或操作已变化，未删除。请重新选择。")
