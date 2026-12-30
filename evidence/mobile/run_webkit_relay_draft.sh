@@ -13,6 +13,7 @@ case "${1:-relay-draft}" in
   phone-long-reply-jump) module=evidence.mobile.test_phone_long_reply_jump_webkit ;;
   phone-reference-reading) module=evidence.mobile.test_phone_reference_reading_webkit ;;
   phone-connection-layout) module=evidence.mobile.test_phone_connection_layout_webkit ;;
+  phone-attachment-selection-error) module=evidence.mobile.test_phone_selection_error_webkit ;;
   draft-excess-selection) module=evidence.mobile.test_phone_draft_excess_selection_webkit ;;
   phone-preferred-text-size) module=evidence.mobile.test_phone_preferred_text_size_webkit ;;
   recent-history-position) module=evidence.mobile.test_phone_recent_history_position_webkit ;;
@@ -50,6 +51,7 @@ case "${1:-relay-draft}" in
   workbench-create-count) module=evidence.browser.check_workbench_create_count_webkit ;;
   workbench-create-receipt) module=evidence.browser.check_workbench_create_receipt_webkit ;;
   workbench-export-receipt) module=evidence.browser.check_workbench_export_receipt_webkit ;;
+  workbench-received-file-selection) module=evidence.browser.check_workbench_received_file_selection_webkit ;;
   result-keyboard) module=evidence.browser.check_workbench_result_keyboard_webkit ;;
   result-switch) module=evidence.browser.check_workbench_result_switch_webkit ;;
   result-jump) module=evidence.browser.check_workbench_result_jump_webkit ;;

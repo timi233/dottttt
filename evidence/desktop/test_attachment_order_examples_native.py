@@ -219,19 +219,48 @@ class AttachmentOrderExamplesNative(TestCase):
                     self.assertIsNotNone(text.dlineinfo(f"{n}.0"))
                     if slot == 0:
                         self.assertEqual(text.get("1.0", "end-1c"), body)
-                        for invalid in ("0", "81", "-1", "1.2", "１００００"):
+                        feedback, = [w for w in children if isinstance(w, ttk.Label)
+                                     and w.cget("textvariable")]
+
+                        def message():
+                            return window.getvar(str(feedback.cget("textvariable")))
+
+                        # Invalid input in the same verified preview preserves
+                        # the previous physical line (including CRLF boundaries).
+                        marked_range = tuple(map(str, positions))
+                        invalid_message = "请输入有效的原文行号。"
+                        for invalid, error in (("0", invalid_message), ("81", "原文只有 80 行。"),
+                                               ("-1", invalid_message), ("1.2", invalid_message),
+                                               ("１００００", invalid_message)):
                             entry.delete(0, "end")
                             entry.insert(0, invalid)
                             button.invoke()
-                            self.assertFalse(text.tag_ranges("source_line"))
+                            marked = text.tag_ranges("source_line")
+                            self.assertEqual(message(), error)
+                            self.assertEqual(tuple(map(str, marked)), marked_range)
+                            self.assertEqual(text.get(*marked), expected)
+
+                        entry.delete(0, "end")
+                        entry.insert(0, "80")
+                        button.invoke()
+                        root.update()
+                        corrected = text.tag_ranges("source_line")
+                        self.assertEqual(str(corrected[0]), "80.0")
+                        self.assertEqual(text.get(*corrected), "合成行-080")
+                        self.assertIsNotNone(text.dlineinfo("80.0"))
+                        self.assertEqual(message(), "已定位到原文第 80 行。")
+
                         # ABA: the same filename, slot, and selection index
                         # again are not a fresh authorization for an old popup.
+                        # Even invalid input must discard a stale marker.
                         select(1)
                         select(0)
-                        entry.delete(0, "end")
-                        entry.insert(0, "76")
-                        button.invoke()
-                        self.assertFalse(text.tag_ranges("source_line"))
+                        for raw in ("0", "76"):
+                            entry.delete(0, "end")
+                            entry.insert(0, raw)
+                            button.invoke()
+                            self.assertFalse(text.tag_ranges("source_line"))
+                            self.assertEqual(message(), "已切换附件或任务，请重新打开原文。")
                 else:
                     self.assertFalse(buttons, "Word paragraphs and CSV rows are not text-file line numbers")
                     self.assertEqual(len(entries), int(slot == 5), name)

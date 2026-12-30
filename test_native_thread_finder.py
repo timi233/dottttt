@@ -111,6 +111,50 @@ class NativeThreadFinder(unittest.TestCase):
         self.settle(lambda: not self.app.active)
         self.assertEqual(self.app.compose.get("1.0", "end-1c"), "只留在 A 的草稿")
 
+    def test_two_long_unsent_drafts_keep_independent_off_caret_reading_positions(self):
+        # Two equal captions: use their ordinary sidebar rows, never open a
+        # replacement by title. A user can scroll above the insertion point
+        # to compare earlier notes without moving their typing cursor.
+        self.root.geometry("740x620")
+        self.root.update()
+        compose = self.app.compose
+
+        def visit(ident):
+            idx = next(i for i, row in enumerate(self.app.thread_rows) if row["id"] == ident)
+            box = self.app.threads
+            box.focus_force()
+            self.root.update()
+            box.selection_clear(0, "end")
+            box.selection_set(idx)
+            box.event_generate("<<ListboxSelect>>")
+            self.settle(lambda: self.app.chat_id == ident and not self.app.active)
+
+        expected = {}
+        for ident, label, line in ((self.b, "北区", 29), (self.c, "南区", 63)):
+            visit(ident)
+            body = "\n".join(f"{label}草稿第{i}行" for i in range(1, 91))
+            compose.insert("1.0", body)
+            compose.mark_set("insert", "end-1c")
+            compose.yview(f"{line}.0")
+            self.root.update()
+            self.assertIsNone(compose.bbox("insert"))
+            top = compose.index("@0,0")
+            self.assertEqual(top, f"{line}.0")
+            expected[ident] = body, top, compose.index("insert")
+
+        for ident in (self.b, self.c):
+            visit(ident)
+            body, top, caret = expected[ident]
+            self.assertEqual(compose.get("1.0", "end-1c"), body)
+            self.assertEqual(compose.index("insert"), caret)
+            self.assertEqual(compose.index("@0,0"), top,
+                             "switching back discarded the draft reading point")
+            self.assertIsNone(compose.bbox("insert"))
+            self.assertFalse(compose.tag_ranges("sel"))
+        self.assertTrue(self.paths)
+        self.assertTrue(all(data is None and any(path.startswith(thread_path(ident))
+                            for ident in expected) for path, data in self.paths))
+
     def test_keyboard_shortcut_query_down_return_opens_exact_match_without_search_io(self):
         self.app.threads.focus_force()
         self.root.update()

@@ -705,9 +705,13 @@ function mountAttachmentPanel() {
     }
     // Check the list length before copying File references. Metadata checks
     // bound all retained originals to expected <= 8, each <= 256 KiB.
-    if (picked.length > access.expected - files.length) {
+    // Describe this chooser attempt, not the earlier files still on the page.
+    // Only bounded metadata is inspected; no original bytes are opened here.
+    const unchanged = '。本次均未加入。' + (files.length ? '已保留之前选择的 ' + files.length + ' 个。' : '');
+    const count = picked.length; // FileList is live; clearing the input resets its length.
+    if (count > access.expected - files.length) {
       picker.value = '';
-      message = '所选文件超过本批次数量，未加入。请减少后重试。';
+      message = '本次选了 ' + count + ' 个，还能添加 ' + (access.expected - files.length) + ' 个' + unchanged;
       render();
       return;
     }
@@ -715,8 +719,12 @@ function mountAttachmentPanel() {
     picker.value = '';
     const safeName = name => typeof name === 'string' && name.length >= 1 && name.length <= 255
       && name.trim() === name && /\.(txt|log)$/i.test(name) && !/[:/\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name);
-    if (chosen.some(file => !safeName(file.name) || file.size < 1 || file.size > MAX_FILE)) {
-      message = '仅接受不超过 256 KiB 的 .txt / .log，请重新选择。';
+    const invalid = chosen.findIndex(file => !safeName(file.name) || file.size < 1 || file.size > MAX_FILE);
+    if (invalid !== -1) {
+      const file = chosen[invalid];
+      const reason = !safeName(file.name) ? '的名称或扩展名不符合要求，请选择名称有效的 .txt 或 .log'
+        : file.size < 1 ? '是空文件（0 字节）' : '超过 256 KiB';
+      message = '第 ' + (invalid + 1) + ' 个文件' + reason + unchanged;
     } else {
       // Folder names aren't exposed by the system picker. Equal public metadata
       // does not prove the originals are the same. Do not read bytes on selection.

@@ -94,12 +94,12 @@ def _plain_fields(text):
     raise ValueError(_QUESTION_HELP)
 
 
-def _quoted_fields(rest, end):
+def _quoted_fields(rest, end, *, quotes=_QUOTES):
     # Consume the whole question, including paired delimiters and an optional
     # request for provenance. Never drop an extra filter or a second request.
     keys = []
-    while rest and rest[0] in _QUOTES and len(rest) <= 1024 and len(keys) < 8:
-        last = rest.find(_QUOTES[rest[0]], 1)
+    while rest and rest[0] in quotes and len(rest) <= 1024 and len(keys) < 8:
+        last = rest.find(quotes[rest[0]], 1)
         key = rest[1:last]
         if last < 0 or not _KEY.fullmatch(key) or key != key.strip() or key in keys:
             break
@@ -686,7 +686,9 @@ class CountedComparison(_Comparison):
         if not first or not _JOIN.match(rest[first.end():].lstrip(" ")) or not _COMPARE_ZH_END.search(rest):
             return None
         try:
-            fields = _quoted_fields(rest, _COMPARE_ZH_END)
+            # The prefix recognizer above accepts ‘…’ too. Use exactly its
+            # paired delimiters throughout the list; never normalize the names.
+            fields = _quoted_fields(rest, _COMPARE_ZH_END, quotes=_NAT_QUOTES)
             count = _source_count(scope["count"])
         except ValueError:
             raise ValueError("请指定 2–32 份附件和 2–8 个不同的原文字段，例如："

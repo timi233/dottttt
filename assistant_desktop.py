@@ -1225,7 +1225,7 @@ def brief(text, limit=56):
     return " ".join(str(text or "").split())[:limit] or "（空）"
 
 
-def _memory_list_captions(bodies):
+def _distinct_list_captions(bodies):
     """For clipped lookalikes, show real words around their first distinguishing character."""
     flat = {body: " ".join(body.split()) for body in bodies}
     groups = {}
@@ -1270,6 +1270,23 @@ def _reminder_twin_ids(rows):
         if _history_identity(ident) and isinstance(body, str) and isinstance(due, str):
             by_plan.setdefault((body, due), set()).add(ident)
     return {ident for ids in by_plan.values() if len(ids) > 1 for ident in ids}
+
+
+def _reminder_clipped_captions(rows):
+    """Only same-time plans with distinct words hidden by the normal caption."""
+    groups = {}
+    for row in rows:
+        if isinstance(row.get("due_at"), str):
+            groups.setdefault(row["due_at"], []).append(row)
+    result = {}
+    for group in groups.values():
+        if len(group) > 1:
+            captions = _distinct_list_captions(row_text(row) for row in group)
+            for row in group:
+                text = row_text(row)
+                if captions[text] != brief(text):
+                    result[row_id(row)] = captions[text]
+    return result
 
 
 def _history_rows(messages, thread):
@@ -5315,7 +5332,7 @@ class AssistantWindow:
             # Number identical full bodies oldest-first within the already loaded
             # overview. Neither a filter nor a newer copy renumbers an older row.
             totals = Counter(row_text(row) for row in rows)
-            captions = _memory_list_captions(totals)
+            captions = _distinct_list_captions(totals)
             seen = Counter()
             box._memory_copy_labels = {}
             for row in reversed(rows):
@@ -5362,6 +5379,7 @@ class AssistantWindow:
                                  if key == "followups" else {})
         if key == "reminders":
             box._twin_ids = _reminder_twin_ids(rows)
+            clipped_plans = _reminder_clipped_captions(rows)
         for i, r in enumerate(rows):
             if row_id(r) == previous:
                 choice = i
@@ -5388,6 +5406,11 @@ class AssistantWindow:
                     prefix = f"{state} · {cue} · 下一步：{brief(r.get('next_step'), 24)}"
             caption = captions[row_text(r)] if key == "memory" else brief(r["title"] if key == "actions" else row_text(r))
             label = (prefix + "    " if prefix else "") + caption
+            if key == "reminders" and row_id(r) in clipped_plans:
+                # Show the distinguishing words before a long clock at minimum
+                # width. True identical twins keep their existing exact ID first.
+                cue = clipped_plans[row_id(r)]
+                label = (f"{prefix}    {cue}" if row_id(r) in box._twin_ids else f"{cue}    {prefix}")
             box.insert("end", label)
         if anchored and top_row in box._row_ids:
             box.yview(box._row_ids.index(top_row))
@@ -5978,7 +6001,12 @@ class AssistantWindow:
                 mark = self.compose.tk.call("::tk::TextAnchor", self.compose)
                 if str(mark) in self.compose.mark_names():
                     anchor = (mark, self.compose.index(mark))
-            self._draft_positions[self.chat_id] = (epoch, caret, selected, anchor)
+            # Reading an earlier part of a saved conversation's draft does
+            # not move its caret. Keep that displayed line separately so a
+            # return to the conversation does not jump to the typing point.
+            reading_at = (self.compose.index("@0,0") if self.chat_id is not None
+                          and self.compose.winfo_viewable() and self.compose.bbox("insert") is None else None)
+            self._draft_positions[self.chat_id] = (epoch, caret, selected, anchor, reading_at)
         self.chat_id = identifier
         self.compose.configure(state="normal")
         self.chat_proposals, self.proposal_index = [], 0
@@ -5993,13 +6021,16 @@ class AssistantWindow:
             if (draft and position and self._intro_snapshot_ok and position[0] == epoch
                     and (identifier is not None or (unbound and plain_unbound))
                     and not self.attachment_drafts.get(identifier) and identifier not in self.attachment_pending):
-                _, caret, selected, anchor = position
+                _, caret, selected, anchor, reading_at = position
                 self.compose.mark_set("insert", caret)
                 if len(selected) == 2:
                     self.compose.tag_add("sel", *selected)
                     if anchor:
                         self.compose.mark_set(*anchor)
-                self.compose.see("insert")
+                if reading_at is None:
+                    self.compose.see("insert")
+                else:
+                    self.compose.yview(reading_at)
             # The widget is reused for every conversation. Its undo/redo
             # stack includes programmatic deletes/inserts; retaining it lets
             # Ctrl+Z reveal another conversation's unsent draft here.
@@ -7852,7 +7883,8 @@ class AssistantWindow:
             return
         local_clock, utc_clock = reminder_plan_clock(target.get("due_at"))
         cue = f"\n同名同刻 · 提醒编号：{key}" if key in _reminder_twin_ids(self.snapshot.get("reminders", ())) else ""
-        if not messagebox.askyesno("撤回提醒", f"撤回这条提醒？{cue}\n\n{brief(row_text(target), 100)}"
+        description = _reminder_clipped_captions(self.snapshot.get("reminders", ())).get(key, brief(row_text(target), 100))
+        if not messagebox.askyesno("撤回提醒", f"撤回这条提醒？{cue}\n\n{description}"
                                    f"\n\n本机计划时间：{local_clock}\nUTC：{utc_clock}",
                                    parent=self.root, default="no"):
             return

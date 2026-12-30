@@ -1000,6 +1000,22 @@ el('downloadResult').onclick=async e=>{
  }catch{if(current())status.textContent='未下载：未能取得完整的结果文件。';}
  finally{if(exportRequest===request)exportRequest=null}
 };
+// A passive poll may append a receipt while a person is copying an earlier
+// filename. Keep each unchanged slot's text node; a different original or
+// task must never inherit the selection, even when its visible name matches.
+function drawReceivedFileNames(task){
+ const list=el('files'),files=task?.files||[];
+ const count=files.length||((task&&task.expected!==0)?1:0);
+ for(let i=0;i<count;i++){
+  const file=files[i],key=JSON.stringify([task.batch_id,i,file?.event_id,file?.sha256,file?.filename]);
+  const prev=list.children[i];
+  if(prev?.receivedFileKey===key)continue;
+  const row=document.createElement('li');
+  row.receivedFileKey=key;row.textContent=file?file.filename:'尚未添加文件';
+  if(prev)prev.replaceWith(row);else list.append(row);
+ }
+ while(list.childElementCount>count)list.lastElementChild.remove();
+}
 function draw(){
  el('new').disabled=busy;drawTaskList();
  const task=items.find(t=>t.batch_id===selected);
@@ -1037,11 +1053,10 @@ function draw(){
   const wordAnchor=xlsxSources?sheet:guide;
   if(wordAnchor.nextElementSibling!==word)wordAnchor.after(word);
  }else if(word.nextElementSibling!==el('textMode'))el('textMode').before(word);
+ drawReceivedFileNames(task);
  if(!task){if(uploadAttempts.size)clearUploadSelection();return}
  el('state').textContent=taskResultLabel(task);el('instruction').textContent=task.instruction;
  el('counts').textContent=task.expected===0?'纯文本任务（无附件）':'已就绪 '+task.ready+' / '+(task.expected===null?'手动收齐':task.expected);
- el('files').replaceChildren();for(const f of task.files)line(el('files'),f.filename);
- if(!task.files.length&&task.expected!==0)line(el('files'),'尚未添加文件');
  el('add').hidden=task.state!=='collecting'||task.inline_collecting===true;el('picker').disabled=busy;el('upload').disabled=busy;
  if(Array.from(uploadAttempts.values()).some(attempt=>attempt.task!==task.batch_id))clearUploadSelection();
  const picked=Array.from(el('picker').files);
