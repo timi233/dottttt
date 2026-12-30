@@ -208,8 +208,12 @@ class ChatAttachmentResumeBrowser(TestCase):
             expect(submit).to_be_disabled()
             # The name matches the outstanding slot, but its bytes don't.
             self.choose(page, "#chatResumeAdd", ((FILES[1][0], "Date: 2026-03-01\n"),))
-            expect(page.locator("#chatResumeStatus")).to_contain_text("与尚未核对的原件不一致，或已核对")
-            expect(page.locator("#chatResumeCount")).to_contain_text("本页已核对 0 份")
+            expect(page.locator("#chatResumeStatus")).to_have_text(
+                f"本次选择的第 1 份：「{FILES[1][0]}」的内容与尚未核对的原件不一致。"
+                "请重选当时提交的原件。 本次 1 份未加入。")
+            expect(page.locator("#chatResumeCount")).to_have_text("本机已保存 1 / 3 份 · 本页已核对 0 份")
+            expect(page.locator("#chatResumeMissing li")).to_have_text(
+                [f"第 {i} 份 · {name} · 待选择" for i, (name, _) in enumerate(FILES[1:], 2)])
             expect(submit).to_be_disabled()
             self.assertEqual(posts, old_posts)
             self.assertEqual(api.task(key), pending)

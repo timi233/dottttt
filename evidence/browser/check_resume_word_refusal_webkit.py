@@ -18,7 +18,8 @@ from test_attachment_typed_field import src
 from test_docx_evidence import document
 
 
-REJECT = "与尚未核对的原件不一致，或已核对"
+MISMATCH = "本次选择的第 1 份：「同名.docx」的内容与尚未核对的原件不一致。"
+NOT_ADDED = " 本次 1 份未加入。"
 QUESTION = "按版本比较这些附件的「负责人」"
 
 
@@ -66,12 +67,13 @@ class ResumeWordRefusalWebKit(TestCase):
         self.b.expect("!$('chatResumeFiles').hidden&&$('chatResumeCount').textContent.includes('本机已保存 2 / 4')&&"
                       "$('chatResumeCount').textContent.includes('本页已核对 0 份')&&$('chatResumeSubmit').disabled",
                       "exact partially saved original manifest not loaded")
-        rejected = json.dumps(REJECT)
         with self.observe() as traffic:
-            for picked in (items[0], wrong):
+            for picked, reason in ((items[0], "原清单第 1 份已保存，不必重选。"),
+                                   (wrong, "请重选当时提交的原件。")):
                 self.pick((picked,))
+                rejected = json.dumps(MISMATCH + reason + NOT_ADDED)
                 self.b.expect("!resumeDraft.reading&&resumeDraft.parts.length===0&&"
-                              "$('chatResumeStatus').textContent.includes("+rejected+")&&"
+                              "$('chatResumeStatus').textContent==="+rejected+"&&"
                               "$('chatResumeCount').textContent.includes('本页已核对 0 份')&&$('chatResumeSubmit').disabled",
                               "wrong digest or already received same-name prefix was not explicitly refused")
                 self.assertFalse([r for r in traffic if r[0]=="POST"])
@@ -82,8 +84,9 @@ class ResumeWordRefusalWebKit(TestCase):
             self.b.expect("!resumeDraft.reading&&resumeDraft.parts.length===1&&resumeDraft.parts[0].slot===3&&"
                           "$('chatResumeSubmit').disabled", "valid later Word slot not matched")
             self.pick((items[3],))
+            duplicate = json.dumps(MISMATCH + "原清单第 4 份之前已核对，不必重选。" + NOT_ADDED + "之前核对的 1 份仍保留。")
             self.b.expect("!resumeDraft.reading&&resumeDraft.parts.length===1&&resumeDraft.parts[0].slot===3&&"
-                          "$('chatResumeStatus').textContent.includes("+rejected+")&&"
+                          "$('chatResumeStatus').textContent==="+duplicate+"&&"
                           "$('chatResumeCount').textContent.includes('本页已核对 1 份')&&$('chatResumeSubmit').disabled",
                           "same-name duplicate acquired the missing other Word slot")
             self.assertFalse([r for r in traffic if r[0]=="POST"])

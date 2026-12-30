@@ -224,15 +224,27 @@ class InlineAttachmentComposer(TestCase):
         before_rejected_pick = api.task(batch)
         posts_before_rejected_pick = list(posts)
         pick("#chatResumeAdd", [sources[0]])
-        expect(node("#chatResumeStatus")).to_contain_text("与尚未核对的原件不一致，或已核对")
-        expect(node("#chatResumeCount")).to_contain_text("本页已核对 0 份")
+        expect(node("#chatResumeStatus")).to_have_text(
+            "本次选择的第 1 份：「同名.docx」的内容与尚未核对的原件不一致。"
+            "原清单第 1 份已保存，不必重选。 本次 1 份未加入。")
+        expect(node("#chatResumeCount")).to_have_text("本机已保存 2 / 3 份 · 本页已核对 0 份")
+        expect(node("#chatResumeMissing li")).to_have_text(["第 3 份 · 同名.docx · 待选择"])
         expect(node("#chatResumeSubmit")).to_be_disabled()
         self.assertEqual(posts, posts_before_rejected_pick)
         self.assertEqual(api.task(batch), before_rejected_pick)
         pick("#chatResumeAdd", [sources[2]])
+        expect(node("#chatResumeMissing li")).to_have_text(["第 3 份 · 同名.docx · 已核对"])
+        self.assertEqual(posts, posts_before_rejected_pick)
         node("#chatResumeSubmit").click()
         expect(card.locator(".inline-task-result")).to_contain_text("负责人")
         self.assertEqual(page.url, origin + "/assistant")
+        # Resume sends just the interrupted slot, with exactly the same event ID and bytes.
+        upload = posts_before_rejected_pick[-1]
+        self.assertEqual(upload[0], origin + f"/api/tasks/{batch}/files")
+        self.assertEqual(upload[1]["event_id"], posts_before_rejected_pick[0][1]["request_id"] + ":2")
+        self.assertEqual((upload[1]["filename"], b64decode(upload[1]["data"])),
+                         (sources[2]["name"], sources[2]["buffer"]))
+        self.assertEqual(posts[len(posts_before_rejected_pick):], [upload])
         self.assertEqual([f["sha256"] for f in api.task(batch)["result"]["files"]],
                          [sha256(f["buffer"]).hexdigest() for f in sources])
         self.assertEqual(len(api.tasks()), 1)

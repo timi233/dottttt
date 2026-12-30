@@ -415,17 +415,41 @@ class PerFileWorkbenchNative(TestCase):
                 span = text.tag_ranges("source_line")
                 self.assertEqual(text.get(*span), f"正文第 {n} 段：" + paragraphs[n - 1])
                 self.assertIsNotNone(text.dlineinfo(span[0]))
-            for raw in ("0", "７０", "77"):
+            feedback, = [w for w in children if isinstance(w, ttk.Label) and w.cget("textvariable")]
+            def message():
+                return popup.getvar(str(feedback.cget("textvariable")))
+
+            # A typo in the same verified Word original must not replace or
+            # erase its real locator, even when the paragraph mentions another number.
+            last_range = tuple(map(str, span))
+            for raw, error in (("0", "请输入有效的正文段号。"), ("７０", "请输入有效的正文段号。"),
+                               ("77", "Word 正文只有 76 段。")):
                 entry.delete(0, "end")
                 entry.insert(0, raw)
                 jump.invoke()
-                self.assertFalse(text.tag_ranges("source_line"))
-            select(3)
-            select(0)
+                marked = text.tag_ranges("source_line")
+                self.assertEqual(message(), error)
+                self.assertEqual(tuple(map(str, marked)), last_range)
+                self.assertEqual(text.get(*marked), "正文第 1 段：" + paragraphs[0])
             entry.delete(0, "end")
             entry.insert(0, "70")
             jump.invoke()
-            self.assertFalse(text.tag_ranges("source_line"), "even an ABA cannot revive an old locator")
+            view.win.update()
+            corrected = text.tag_ranges("source_line")
+            self.assertEqual(text.get(*corrected), "正文第 70 段：" + paragraphs[69])
+            self.assertEqual(message(), "已定位到 Word 正文第 70 段。")
+            self.assertIsNotNone(text.dlineinfo(corrected[0]))
+
+            # A different source epoch is never a harmless typo, even after
+            # switching back to the same named/numbered slot.
+            select(3)
+            select(0)
+            for raw in ("0", "70"):
+                entry.delete(0, "end")
+                entry.insert(0, raw)
+                jump.invoke()
+                self.assertFalse(text.tag_ranges("source_line"), "even an ABA cannot revive an old locator")
+                self.assertEqual(message(), "已切换附件或任务，请重新打开原文。")
             popup.destroy()
             self.assertEqual([c.args for c in calls.call_args_list if c.kwargs.get("source_preview")],
                              [(api.path(task) + "/sources/0", {})])
