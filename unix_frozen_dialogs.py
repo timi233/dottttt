@@ -48,8 +48,10 @@ def show_startup_error(kind="startup", *, linux_recovery_help=False):
     title, advice = _ERROR_TEXT.get(kind, _ERROR_TEXT["startup"]) if type(kind) is str else _ERROR_TEXT["startup"]
     if kind == "storage" and linux_recovery_help is True and sys.platform == "linux":
         advice += ("\n\n如果已有符合要求的单文件冷备份（不是当前正在使用的工作区），"
-                   "可在终端查看取回一段聊天的帮助：\n/opt/dottttt/Dottttt recover-chat --help\n"
+                   "可在终端查看取回一段聊天的帮助。"
                    "恢复时需明确选择备份和新目录，并确认查看及写入；不会自动恢复。")
+        return _show(title, advice, steps="/opt/dottttt/Dottttt recover-chat --help",
+                     help_only=True) is True
     if type(kind) is str and kind in ("access", "storage", "recovery") and sys.platform == "darwin":
         advice += ("\n\nFinder 双击应用只会重试默认工作区，不会选取副本。先正常退出小蛙，"
                    "保留原件和完整的冷备份，在只有你能访问的目录另做一份可读写的工作副本。"
@@ -83,7 +85,7 @@ def _bind_read_only_keys(reader, cancel):
     reader.bind("<Escape>", cancel)
 
 
-def _show(title, message, footnote="", *, location=None, steps=None):
+def _show(title, message, footnote="", *, location=None, steps=None, help_only=False):
     # This module is imported by the frozen entry; loading it never starts Tk.
     try:
         import tkinter as tk
@@ -97,6 +99,7 @@ def _show(title, message, footnote="", *, location=None, steps=None):
         return None
 
     first_run = location is not None
+    steps_heading = "终端帮助命令（可选择复制）" if help_only else "手动打开工作副本 · 终端示例"
     accepted = False
     shown = False
     focus_idle = None
@@ -118,18 +121,31 @@ def _show(title, message, footnote="", *, location=None, steps=None):
         ttk.Label(body, text=message, wraplength=content_width, justify="left").pack(anchor="w")
 
         if first_run or steps is not None:
-            ttk.Label(body, text="保存位置" if first_run else "手动打开工作副本 · 终端示例").pack(anchor="w", pady=(12, 3))
-            path_row = ttk.Frame(body)
-            path_row.pack(fill="x")
-            path_view = tk.Text(path_row, name="workspace_path" if first_run else "working_copy_steps",
-                                width=10, height=3 if first_run else 8, wrap="char",
-                                font="TkFixedFont", relief="groove", borderwidth=1, padx=8, pady=5)
-            scroll = ttk.Scrollbar(path_row, orient="vertical", command=path_view.yview)
-            path_view.configure(yscrollcommand=scroll.set)
-            path_view.pack(side="left", fill="x", expand=True)
-            scroll.pack(side="right", fill="y")
-            path_view.insert("1.0", location if first_run else steps)
-            path_view.configure(state="disabled")
+            ttk.Label(body, text="保存位置" if first_run else steps_heading).pack(anchor="w", pady=(12, 3))
+            if help_only:
+                # A single-line control copies just the command, with no
+                # implicit Text-widget newline that could submit a terminal paste.
+                command = ttk.Entry(body, name="recovery_help_command", font="TkFixedFont")
+                command.insert(0, steps)
+                command.configure(state="readonly", takefocus=True)
+                def select_command(event):
+                    event.widget.selection_range(0, "end")
+                    return "break"
+                # Some X11 Tk themes bind Ctrl+A to start-of-line.
+                command.bind("<Control-a>", select_command)
+                command.pack(fill="x")
+            else:
+                path_row = ttk.Frame(body)
+                path_row.pack(fill="x")
+                path_view = tk.Text(path_row, name="workspace_path" if first_run else "working_copy_steps",
+                                    width=10, height=3 if first_run else 8, wrap="char",
+                                    font="TkFixedFont", relief="groove", borderwidth=1, padx=8, pady=5)
+                scroll = ttk.Scrollbar(path_row, orient="vertical", command=path_view.yview)
+                path_view.configure(yscrollcommand=scroll.set)
+                path_view.pack(side="left", fill="x", expand=True)
+                scroll.pack(side="right", fill="y")
+                path_view.insert("1.0", location if first_run else steps)
+                path_view.configure(state="disabled")
             if footnote:
                 ttk.Label(body, text=footnote, wraplength=content_width, justify="left").pack(
                     anchor="w", pady=(9, 0))
@@ -164,7 +180,7 @@ def _show(title, message, footnote="", *, location=None, steps=None):
         root.protocol("WM_DELETE_WINDOW", finish)
         root.bind("<Escape>", on_escape)
         root.bind("<Return>", on_return)
-        if first_run or steps is not None:
+        if not help_only and (first_run or steps is not None):
             _bind_read_only_keys(path_view, on_escape)
         root.update_idletasks()
         height = root.winfo_reqheight()
@@ -242,7 +258,7 @@ def _show(title, message, footnote="", *, location=None, steps=None):
                 reader.insert("end", location, "path")
                 reader.insert("end", "\n\n" + footnote)
             elif steps is not None:
-                reader.insert("end", "\n\n手动打开工作副本 · 终端示例\n")
+                reader.insert("end", "\n\n" + steps_heading + "\n")
                 reader.insert("end", steps, "path")
             reader.configure(state="disabled")
             _bind_read_only_keys(reader, on_escape)

@@ -5254,8 +5254,8 @@ class AssistantWindow:
             self._followup_plan_overview = None
             self._sync_reminder_overview()
             selected_plan = self.selected_record("reminders")
-            if selected_plan and selected_plan.get("state") == "fired":
-                self.panel_detail("reminders")  # Retire the previously verified notice clock.
+            if selected_plan and selected_plan.get("state") in ("fired", "cancelled"):
+                self.panel_detail("reminders")  # Retire the previously verified event time.
             self.panel_detail("followups")
             self._sync_recurring_resume_cue()
             self._sync_alert_dismiss_control()
@@ -5284,16 +5284,22 @@ class AssistantWindow:
         index = self.panels[key][2].curselection()
         return rows[index[0]] if index and index[0] < len(rows) else None
 
-    def _visible_fired_notice_clock(self, row):
-        # Only a display of the current, already-loaded notification. A
-        # missing/dismissed notice is not evidence that delivery failed.
+    def _observed_reminder_snapshot(self, row):
+        """Original atomic observation of exactly this visible reminder."""
         scope = self._followup_receipt_scope()
         seen = self._followup_plan_overview
         ident = row_id(row)
         if (not self._intro_snapshot_ok or scope is None or seen is None
                 or seen[0] != (scope, self._followup_revision, self._reminder_revision, self._alert_revision)
-                or [r for r in seen[1]["reminders"] if row_id(r) == ident] != [row]
-                or sum(r["reminder_id"] == ident for r in seen[1]["alerts"]) != 1):
+                or [r for r in seen[1]["reminders"] if row_id(r) == ident] != [row]):
+            return None
+        return seen[1]
+
+    def _visible_fired_notice_clock(self, row):
+        # A missing/dismissed notice is not evidence that delivery failed.
+        seen = self._observed_reminder_snapshot(row)
+        ident = row_id(row)
+        if seen is None or sum(r["reminder_id"] == ident for r in seen["alerts"]) != 1:
             return None
         matches = [r for r in self.snapshot.get("alerts", ()) if r.get("reminder_id") == ident]
         if len(matches) == 1:
@@ -5426,6 +5432,12 @@ class AssistantWindow:
         if hold_memory and choice is None:
             box._focus_id = ""  # Retain a lost selection across polls until the owner picks.
         self.panel_detail(key)
+        if (key == "memory" and searching and choice is None and previous
+                and previous != locally_deleted_memory and not hold_memory):
+            # The exact row still exists, but search hid it. Keep its identity
+            # for restoring the list, not a selection: the detail and action
+            # buttons above stay empty/disabled until it is visible again.
+            box._focus_id = previous
         if key == "reminders":
             self._sync_reminder_overview()
         count = len([r for r in rows if not r.get("dismissed")]) if key == "alerts" else len(rows)
@@ -5480,6 +5492,17 @@ class AssistantWindow:
                     clocks += (f"\n本机通知记录：{notice_clock[0]}\n通知记录时间（本机）：{notice_clock[2]}"
                                "\n这条记录不代表送达、已读或事项完成。"
                                if notice_clock else "\n通知记录时间待核对。")
+                elif row.get("state") == "cancelled":
+                    # The immediate POST receipt has no withdrawal timestamp.
+                    # Only show the recorded time from this exact overview row.
+                    stamp = row.get("cancelled_at")
+                    local, utc_clock = reminder_plan_clock(stamp)
+                    if (self._observed_reminder_snapshot(row) is not None and isinstance(stamp, str)
+                            and utc_clock != "时间无法核对" and stamp.endswith("+00:00")
+                            and datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp):
+                        clocks += f"\n提醒状态：已撤回\n撤回时间（本机）：{local}"
+                    else:
+                        clocks += "\n撤回记录待核对。"
                 value = clocks + "\n\n" + value
                 if linked_pending:
                     value += "\n\n" + linked_pending

@@ -70,6 +70,9 @@ class _Record:
     key: date | tuple | None = None
     invalid: int | None = None
     conflict: int | None = None
+    # Same numerical version can be printed as e.g. V2.4, v2.4 or 2.4.
+    # Keep only the first differing source spelling; never change the sort key.
+    different_spelling: _Hit | None = None
 
     def record(self, hit):
         self.count += 1
@@ -82,6 +85,8 @@ class _Record:
             self.first, self.key = hit, key
         elif key != self.key:
             self.conflict = self.conflict or hit.line
+        elif self.kind == "version" and hit.value != self.first.value and self.different_spelling is None:
+            self.different_spelling = hit
 
     def problem(self, *, unit="行"):
         if not self.count:
@@ -95,8 +100,15 @@ class _Record:
 
     def render(self):
         hit = self.first
-        repeat = f"\n共 {self.count} 处同值，列首处。" if self.count > 1 else ""
+        repeat = _repeat_note(self.count, self.different_spelling)
         return f"{hit.reference()}\n原文：{hit.original}\nSHA-256：{hit.digest}{repeat}"
+
+
+def _repeat_note(count, different_spelling=None):
+    if different_spelling is not None:
+        return (f"\n共 {count} 处排序版本相同，但原文写法不同；列首处及第一处异写。"
+                f"\n异写示例：{different_spelling.reference()}\n原文：{different_spelling.original}")
+    return f"\n共 {count} 处同值，列首处。" if count > 1 else ""
 
 
 def _read(kind, entry, position):
@@ -123,9 +135,9 @@ def _read(kind, entry, position):
     if problem:
         title = f"附件 {position}" if _unsafe(name) else f"附件 {position} · {name}"
         return None, f"{title}：{problem}\nSHA-256：{digest}", unsupported
-    hit = record.first
-    if raw[hit.left:hit.right] != hit.original.encode("utf-8"):
-        raise ValueError(f"附件 {position} 引用范围与原件不符。")
+    for hit in (record.first, record.different_spelling):
+        if hit is not None and raw[hit.left:hit.right] != hit.original.encode("utf-8"):
+            raise ValueError(f"附件 {position} 引用范围与原件不符。")
     return record, None, False
 
 

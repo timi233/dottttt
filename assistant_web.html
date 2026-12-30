@@ -173,9 +173,10 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <section id="chatSeparatePane" class="resume-box" aria-labelledby="chatSeparateLabel" hidden>
 <label class="fieldlabel" id="chatSeparateLabel" for="chatSeparateText">独立文字消息</label>
 <p id="chatSeparateScope" class="meta wrap"></p>
-<textarea id="chatSeparateText" aria-describedby="chatSeparateScope chatSeparateStatus" maxlength="8000" rows="3"></textarea>
+<textarea id="chatSeparateText" aria-describedby="chatSeparateScope chatSeparateStatus chatSeparatePasteStatus" maxlength="8000" rows="3"></textarea>
 <div class="line"><button id="chatSeparateSend" type="button">发送文字</button><button id="chatSeparateClose" type="button" class="quiet">取消</button></div>
 <p id="chatSeparateStatus" class="meta wrap" role="status"></p>
+<p id="chatSeparatePasteStatus" class="mutestatus" role="status"></p>
 </section>
 <div class="proposal-help" id="proposalHelp" hidden><p id="proposalNotice" role="status"></p><button type="button" id="chatOnly" class="quiet" hidden>仅发为对话</button><button type="button" id="recurringPrefill" class="quiet" hidden>填入周期提醒</button></div>
 <details id="proposalZone" class="proposal-zone" hidden><summary id="proposalZoneLabel">本机提议时区</summary>
@@ -332,21 +333,25 @@ let promptComposing=false;
 function clearPromptPasteStatus(){
  const hint=$('promptPasteStatus');if(hint.textContent)hint.textContent='';
 }
-$('prompt').addEventListener('paste',e=>{
- const field=e.currentTarget;
- if(field.readOnly||field.disabled||!e.clipboardData||!e.cancelable)return;
- const raw=e.clipboardData.getData('text/plain');
- if(!raw)return;
- const remaining=field.maxLength-field.value.length+(field.selectionEnd-field.selectionStart);
- // Textarea line endings are LF; maxlength and selection offsets count UTF-16 units.
- if(raw.length<=remaining||
-    (raw.length<=2*remaining&&raw.replace(/\r\n?/g,'\n').length<=remaining)){
-  clearPromptPasteStatus();return;
- }
- e.preventDefault();
- $('promptPasteStatus').textContent='未粘贴：合并后超出消息长度上限。草稿未改动，请缩短要粘贴的内容，或重新选择要替换的文字。';
-});
-$('prompt').addEventListener('input',clearPromptPasteStatus);
+function bindMessagePaste(field,hint){
+ const clear=()=>{if(hint.textContent)hint.textContent=''};
+ field.addEventListener('input',clear);
+ field.addEventListener('paste',e=>{
+  if(field.readOnly||field.disabled||!e.clipboardData||!e.cancelable)return;
+  const raw=e.clipboardData.getData('text/plain');
+  if(!raw)return;
+  const remaining=field.maxLength-field.value.length+(field.selectionEnd-field.selectionStart);
+  // Textarea line endings are LF; maxlength and selection offsets count UTF-16 units.
+  if(raw.length<=remaining||
+     (raw.length<=2*remaining&&raw.replace(/\r\n?/g,'\n').length<=remaining)){
+   clear();return;
+  }
+  e.preventDefault();
+  hint.textContent='未粘贴：合并后超出消息长度上限。草稿未改动，请缩短要粘贴的内容，或重新选择要替换的文字。';
+ });
+}
+bindMessagePaste($('prompt'),$('promptPasteStatus'));
+bindMessagePaste($('chatSeparateText'),$('chatSeparatePasteStatus'));
 
 $('prompt').addEventListener('compositionstart',()=>{promptComposing=true;paintNewDraft()});
 $('prompt').addEventListener('compositionend',()=>{promptComposing=false;paintNewDraft()});
@@ -5348,7 +5353,7 @@ function clearSeparateText(park=false){
   else parkedSeparateTexts.delete(editor.attempt);
  }
  separateEditor=null;$('chatSeparateText').value='';$('chatSeparateScope').textContent='';
- $('chatSeparateStatus').textContent='';
+ $('chatSeparateStatus').textContent='';$('chatSeparatePasteStatus').textContent='';
 }
 // Page memory only. A different batch, even with the same files and title,
 // cannot inherit a note. A pending send is governed by its receipt instead.

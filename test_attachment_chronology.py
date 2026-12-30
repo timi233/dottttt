@@ -105,9 +105,11 @@ class TestAttachmentChronology(TestCase):
         text = batch("版本：v1.2.3\nVersion: 1.2.3\n版本号：V1.2.3", "version: V1.2.3",
                      "VERSION: 1.2.3", question="按版本号排序").report(expected=3)
         self.assertIn("最高版本 · v1.2.3：附件 1、附件 2、附件 3（并列）", text)
-        self.assertIn("共 3 处同值，列首处。", text)
+        self.assertIn("共 3 处排序版本相同，但原文写法不同", text)
+        self.assertIn("异写示例：附件 1 · same.txt · 第 2 行", text)
+        self.assertIn("原文：Version: 1.2.3", text)
         self.assertEqual(text.count("SHA-256："), 3)
-        self.assertEqual(text.count("原文："), 3)
+        self.assertEqual(text.count("原文："), 4)  # three first sources plus one distinct spelling
 
     def test_conflicting_or_missing_values_are_per_file_and_block_the_entire_order(self):
         a = "Date: 2020-01-02\n日期：2020-01-03"

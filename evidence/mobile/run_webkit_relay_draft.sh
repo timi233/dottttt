@@ -52,6 +52,7 @@ case "${1:-relay-draft}" in
   thread-list-clock-cost) module=evidence.browser.check_thread_list_clock_cost_webkit ;;
   first-run-composer) module=evidence.browser.check_first_run_composer_webkit ;;
   thread-visible-identity) module=evidence.browser.check_thread_visible_identity_webkit ;;
+  separate-text-exact-paste) module=evidence.browser.check_separate_text_exact_paste_webkit ;;
   chat-compose-identity) module=evidence.browser.check_chat_compose_identity_webkit ;;
   live-conversation) module=evidence.browser.check_live_conversation_webkit ;;
   history-arrival-jump) module=evidence.browser.check_history_arrival_jump_webkit ;;
@@ -150,6 +151,7 @@ case "${1:-relay-draft}" in
   paired-device-keyboard) module=evidence.mobile.test_paired_device_keyboard_webkit ;;
   pair-approved-withdraw) module=evidence.mobile.test_pair_approved_withdraw_webkit ;;
   attachment-read-retry) module=evidence.mobile.test_attachment_read_retry_webkit ;;
+  phone-result-put-away) module=evidence.mobile.test_phone_result_put_away_webkit ;;
   phone-attachment-outcomes) module=evidence.mobile.test_phone_attachment_outcomes_webkit ;;
   attachment-literal-reader) module=evidence.mobile.test_phone_attachment_literal_webkit ;;
   attachment-result-freshness) module=evidence.mobile.test_attachment_result_freshness_webkit ;;

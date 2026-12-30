@@ -11,7 +11,7 @@ from pathlib import PurePath
 import re
 
 from attachment_answer_verifier import _FILE_LIMIT
-from attachment_chronology import _EN_FILES, _LABELS, _RULES, _Record, _ZH_FILES
+from attachment_chronology import _EN_FILES, _LABELS, _RULES, _Record, _ZH_FILES, _repeat_note
 from docx_evidence import read_docx
 from inbox import MAX_FILES, _filename
 from literal_fields import (Lookup, _Hit, _KEY, _LIMIT, _Matches, _literal_value, _record_parts,
@@ -63,12 +63,14 @@ class _Original:
     field: _Hit | _WordHit
     version_count: int
     field_count: int
+    different_version_spelling: _Hit | _WordHit | None
 
     def render(self):
         items = []
-        for title, hit, count in (("版本依据", self.version, self.version_count),
-                                  ("字段依据", self.field, self.field_count)):
-            repeats = f"\n共 {count} 处同值，列首处。" if count > 1 else ""
+        for title, hit, count, alternate in (
+                ("版本依据", self.version, self.version_count, self.different_version_spelling),
+                ("字段依据", self.field, self.field_count, None)):
+            repeats = _repeat_note(count, alternate)
             items.append(f"{title}：{hit.reference()}\n原文：{hit.original}\nSHA-256：{hit.digest}{repeats}")
         return "\n".join(items)
 
@@ -142,12 +144,15 @@ def _read(field, entry, position, *, mixed):
         title = f"附件 {position}" if _unsafe(name) else f"附件 {position} · {name}"
         return None, f"{title}：{notes}\nSHA-256：{digest}"
 
-    for hit in (version.first, named.first):
+    for hit in (version.first, named.first, version.different_spelling):
+        if hit is None:
+            continue
         matches = (paragraphs[hit.paragraph - 1] == hit.original if word
                    else raw[hit.left:hit.right] == hit.original.encode("utf-8"))
         if not matches:
             raise ValueError(f"附件 {position} 引用范围与原件不符。")
-    return _Original(version.key, version.first, named.first, version.count, named.count), None
+    return _Original(version.key, version.first, named.first, version.count, named.count,
+                     version.different_spelling), None
 
 
 def _same_version_problem(first, other):

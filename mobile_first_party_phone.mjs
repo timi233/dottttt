@@ -247,7 +247,7 @@ function mountAttachmentPanel() {
   let resultAccess = null, disclosed = null, resultRequest = null, resultTimer = 0;
   // A failed read keeps only an in-page pointer, never a proof or a field value.
   let resultRetry = null, openingResult = false, paintedDisclosure = null;
-  const resultUI = Object.fromEntries(['result', 'result-title', 'open-result', 'result-status', 'result-fields', 'result-guide']
+  const resultUI = Object.fromEntries(['result', 'result-title', 'open-result', 'close-result', 'result-status', 'result-fields', 'result-guide']
     .map(name => [name, document.getElementById('attachment-' + name)]));
   const resultStatus = {'missing': '未找到精确匹配', 'ambiguous': '找到多处，无法唯一确定',
     'not-shared': '此字段没有可在手机显示的值'};
@@ -289,6 +289,7 @@ function mountAttachmentPanel() {
     const shown = visible && !retry && disclosed && disclosed.generation === resultAccess?.generation
       && performance.now() < disclosed.deadline;
     resultUI['result-guide'].hidden = !shown;
+    resultUI['close-result'].hidden = !shown;
     if (!shown) {
       paintedDisclosure = null;
       fields.replaceChildren();
@@ -476,6 +477,18 @@ function mountAttachmentPanel() {
   }
 
   resultUI['open-result'].addEventListener('click', () => { if (!openingResult) void syncResult(true); });
+
+  // A reader can put the original field values away without losing an
+  // unsent chat draft. Drop the disclosure; opening again still goes
+  // through the existing explicit read and all its current-scope checks.
+  resultUI['close-result'].addEventListener('click', () => {
+    const close = resultUI['close-result'];
+    if (close.hidden || !disclosed) return;
+    const focused = document.activeElement === close;
+    disclosed = null;
+    paintResult();
+    if (focused && !resultUI['open-result'].hidden) resultUI['open-result'].focus();
+  });
 
   function closeCorrection() {
     ui.correction.open = false;

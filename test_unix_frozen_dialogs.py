@@ -550,6 +550,10 @@ class NativeLaunchDialog(TestCase):
                                  root.winfo_rooty() + root.winfo_height())
         reader = readers[0] if readers else None
         content = "\n".join(w.cget("text") for w in labels)
+        command = by_name.get("recovery_help_command")
+        if command is not None:
+            self.assertTrue(command.winfo_viewable())
+            content += "\n" + command.get()
         if reader is not None:
             self.assertEqual(reader.cget("state"), "disabled")
             content += "\n" + reader.get("1.0", "end-1c")
@@ -679,6 +683,64 @@ class NativeLaunchDialog(TestCase):
             self.assertEqual(original.read_bytes(), original_bytes)
             self.assertFalse((base / "Library").exists())
             self.assertFalse((base / ".local").exists())
+
+    @skipUnless(sys.platform == "linux", "private Linux Tk launch-error dialog")
+    def test_can_copy_only_linux_recovery_help_command_without_running_it(self):
+        # The package advertises a terminal command. On an ordinary monitor
+        # it must not be trapped in an unselectable label. Exercise the real
+        # keyboard selection and explicitly requested clipboard transfer.
+        command = "/opt/dottttt/Dottttt recover-chat --help"
+
+        def inspect(root, widgets):
+            reader = next((w for w in widgets if w.winfo_class() == "TEntry"
+                           and w.get() == command), None)
+            self.assertIsNotNone(reader, "help command is not separately selectable")
+            self.assertEqual(str(reader.cget("state")), "readonly")
+            self.assertEqual([w.cget("text") for w in widgets if w.winfo_class() == "TButton"],
+                             ["知道了"])
+            self.assertEqual(root.clipboard_get(), "原剪贴板")
+            root.focus_force()
+            button = next(w for w in widgets if w.winfo_name() == "cancel")
+            button.focus_set()
+            root.update()
+            button.event_generate("<Shift-Tab>")
+            root.update()
+            self.assertIs(root.focus_get(), reader)
+            reader.event_generate("<Control-a>")
+            reader.event_generate("<Control-c>")
+            root.update()
+            self.assertEqual(root.clipboard_get(), command)
+            reader.event_generate("<Return>")  # only dismiss; never execute
+
+        def ordinary(root):
+            root.winfo_screenwidth = lambda: 1280
+            root.winfo_screenheight = lambda: 1000
+            root.clipboard_clear()
+            root.clipboard_append("原剪贴板")
+
+        import unix_frozen_entry as entry
+        import unix_frozen_linux_entry as linux
+        from assistant_store import AssistantStore
+
+        # Run the genuine Linux package router with a synthetic, predictable
+        # storage failure instead of filling a volume; retain the existing DB.
+        def storage_failure(_args):
+            print("启动失败：" + entry.unix_launcher._WORKSPACE_STORAGE, file=sys.stderr)
+            return 1
+
+        with TemporaryDirectory() as folder, patch.dict(os.environ, {"HOME": folder}):
+            db, _ = entry._default_db("linux")
+            db.parent.mkdir(mode=0o700, parents=True)
+            with contextlib.closing(AssistantStore(db)):
+                pass
+            db.chmod(0o600)
+            before = db.read_bytes()
+            with patch.object(entry.unix_launcher, "main", side_effect=storage_failure) as launcher, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.drive(lambda: linux.main([]), inspect, setup=ordinary), 1)
+            self.assertEqual(launcher.call_count, 1)
+            self.assertEqual(db.read_bytes(), before)
+            self.assertEqual(list(db.parent.iterdir()), [db])
 
     def test_storage_advice_has_no_reinstall_or_implicit_recovery_and_only_linux_help(self):
         for platform, enabled, command in (("linux",True,True),("linux",False,False),("darwin",True,False)):

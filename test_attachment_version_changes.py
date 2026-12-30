@@ -104,7 +104,10 @@ class TestAttachmentVersionChanges(TestCase):
         self.assertIn("1.7 → v1.9：变化\nv1.9 → 2.0：未变", text)
         positions = [text.index(f"版本依据：附件 {i} · same.txt") for i in (2, 1, 3, 4)]
         self.assertEqual(positions, sorted(positions))
-        self.assertEqual(text.count("共 2 处同值，列首处。"), 2)
+        self.assertEqual(text.count("共 2 处同值，列首处。"), 1)  # repeated Owner: New
+        self.assertEqual(text.count("共 2 处排序版本相同，但原文写法不同"), 1)
+        self.assertIn("异写示例：附件 3 · same.txt · 第 2 行", text)
+        self.assertIn("原文：版本号：V1.9", text)
         for entry in entries:
             self.assertEqual(text.count(sha256(entry.encode()).hexdigest()), 2)
 
