@@ -113,6 +113,108 @@ def lifetime(folder, mode):
 
 @unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY"), "real Tk/X11 required")
 class NativeFollowupCompletionReview(unittest.TestCase):
+    def test_complete_review_distinguishes_equal_plans_by_due_time_across_restart(self):
+        # Equal titles and next steps; the planned time (not the UUID) tells
+        # the person which of two otherwise identical appointments to close.
+        from assistant_desktop import reminder_plan_clock
+        ui = native.OrdinaryMemoryNative()
+        with TemporaryDirectory() as folder:
+            db = Path(folder) / "plans.sqlite"
+            with closing(AssistantStore(db)) as store:
+                first, second = [store.new_followup("归还借阅本", "送到归还台", due) for due in
+                                 ("2098-03-10T16:00:00+08:00", "2098-04-12T10:30:00+08:00")]
+            real = AssistantAPI.request
+            writes, reviews = [], []
+            ambiguous = False
+
+            def wire(api, path, data=None, **kw):
+                if data is not None:
+                    writes.append((path, data.copy()))
+                result = real(api, path, data, **kw)
+                if ambiguous and path == BASE and data is None:
+                    duplicate = next(r for r in result["reminders"] if r["id"] == first["reminder_id"])
+                    return {**result, "reminders": [*result["reminders"], duplicate]}
+                return result
+
+            def review(app, target, other, accept):
+                frame, _, box, detail = app.panels["followups"]
+                app.tabs.select(frame)
+                idx = [r["id"] for r in app.snapshot["followups"]].index(target["id"])
+                box.selection_clear(0, "end")
+                box.selection_set(idx)
+                app.panel_detail("followups")
+                target_clocks = reminder_plan_clock(target["due_at"])
+                self.assertIn(target_clocks[0], detail.get("1.0", "end-1c"))
+                tk, modal = app.root.tk, ".__tk__messagebox"
+                def respond():
+                    if not int(tk.call("winfo", "exists", modal)):
+                        app.root.after(5, respond)
+                        return
+                    text = str(tk.call(modal + ".msg", "cget", "-text"))
+                    default = str(tk.call(modal + ".no", "cget", "-default"))
+                    reviews.append((text, default))
+                    tk.call(modal + (".yes" if accept else ".no"), "invoke")
+                alarm = app.root.after(3000, lambda: tk.call("destroy", modal))
+                try:
+                    app.root.after(5, respond)
+                    ui.click(frame, "完成所选")
+                finally:
+                    app.root.after_cancel(alarm)
+                text, default = reviews[-1]
+                self.assertEqual(default, "active")
+                if ambiguous:
+                    self.assertIn("关联提醒时间待核对", text)
+                    for stamp in target_clocks:
+                        self.assertNotIn(stamp, text)
+                else:
+                    for stamp in target_clocks:
+                        self.assertIn(stamp, text)
+                for stamp in reminder_plan_clock(other["due_at"]):
+                    self.assertNotIn(stamp, text)
+                self.assertIn(target["id"], text)
+                self.assertNotIn(other["id"], text)
+                self.assertIn("未触发的关联提醒会撤回", text)
+
+            def settled(app):
+                if not app.snapshot or app.active:
+                    return False
+                self.assertEqual({r["id"]:r["state"] for r in app.snapshot["followups"]},
+                                 {first["id"]:"open", second["id"]:"done"})
+                self.assertEqual({r["id"]:r["state"] for r in app.snapshot["reminders"]},
+                                 {first["reminder_id"]:"scheduled", second["reminder_id"]:"cancelled"})
+                self.assertEqual(app.snapshot["alerts"], [])
+                return True
+
+            def drive(app):
+                nonlocal ambiguous
+                if not app.snapshot or app.active:
+                    return False
+                if not reviews:
+                    review(app, first, second, False)
+                    self.assertEqual(writes, [])
+                    ambiguous = True
+                    app.refresh(True)
+                elif len(reviews) == 1:
+                    review(app, first, second, False)
+                    self.assertEqual(writes, [])
+                    ambiguous = False
+                    app.refresh(True)
+                elif len(reviews) == 2:
+                    review(app, second, first, True)
+                else:
+                    return settled(app)
+                return False
+
+            with patch.object(AssistantAPI, "request", wire):
+                ui.run_app(db, drive)
+                ui.run_app(db, settled)
+            self.assertEqual(len(reviews), 3)
+            self.assertEqual([(p, d["id"], d["complete"]) for p, d in writes],
+                             [(ROUTE, second["id"], True)])
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+                self.assertEqual(conn.execute("SELECT reminder_id FROM assistant_reminder_cancellations").fetchall(),
+                                 [(second["reminder_id"],)])
+
     def test_fired_same_name_and_unlinked_item_show_exact_effect_before_completion(self):
         # Inspect the actual Tk modal, not the string passed to askyesno.
         driver = native.OrdinaryMemoryNative()

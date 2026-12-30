@@ -10,6 +10,7 @@ case "${1:-relay-draft}" in
   enrolled-invite-detach) module=evidence.mobile.test_enrolled_invite_detach ;;
   phone-unsent-editing-range) module=evidence.mobile.test_phone_unsent_editing_range_webkit ;;
   phone-pending-reading) module=evidence.mobile.test_phone_pending_reading_webkit ;;
+  phone-return-read-focus) module=evidence.mobile.test_phone_return_read_focus_webkit ;;
   phone-long-reply-jump) module=evidence.mobile.test_phone_long_reply_jump_webkit ;;
   phone-reference-reading) module=evidence.mobile.test_phone_reference_reading_webkit ;;
   phone-connection-layout) module=evidence.mobile.test_phone_connection_layout_webkit ;;
@@ -113,6 +114,7 @@ case "${1:-relay-draft}" in
   alert-plan-epoch) module=evidence.browser.check_alert_plan_epoch_webkit ;;
   first-create-binding) module=evidence.browser.check_first_create_binding_webkit ;;
   first-draft-destination) module=evidence.browser.check_first_draft_destination_webkit ;;
+  review-body-paste) module=evidence.browser.check_review_body_paste_webkit ;;
   review-create-receipt) module=evidence.browser.check_create_review_receipt_webkit ;;
   review-create-epoch) module=evidence.browser.check_review_create_epoch_webkit ;;
   review-id-identity) module=evidence.browser.check_review_id_identity_webkit ;;
@@ -145,6 +147,7 @@ case "${1:-relay-draft}" in
   pending-offline-receipt) module=evidence.browser.check_pending_offline_receipt_webkit ;;
   first-unbound-draft) module=evidence.browser.check_new_unbound_draft_webkit ;;
   relation-compare-scope) module=evidence.browser.check_relation_compare_scope_webkit ;;
+  relation-followup-exact-entity) module=evidence.browser.check_relation_followup_exact_entity_webkit; fixture_python="$(type -P python3)" ;;
   relation-word-compare) module=evidence.browser.check_relation_word_comparison_webkit; fixture_python="$(type -P python3)" ;;
   relation-followup-copy) module=evidence.browser.check_relation_followup_copy_webkit ;;
   relation-followup-chat) module=evidence.browser.check_relation_followup_webkit ;;

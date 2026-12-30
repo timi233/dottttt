@@ -8302,6 +8302,16 @@ class AssistantWindow:
             return
         effect = ("此事项未设置关联提醒。" if r.get("reminder_id") is None and r.get("due_at") is None else
                   "未触发的关联提醒会撤回；如已触发，其未读通知会移出未读列表。")
+        # The title and next step can be identical across appointments. Show
+        # the exact linked time already verified by the current overview;
+        # this is context for the existing confirmation, never another read.
+        if r.get("due_at") is not None:
+            pair = self._visible_followup_pair(r)
+            if pair and pair["reminder"]:
+                local, utc = reminder_plan_clock(pair["reminder"]["due_at"])
+                effect += f"\n原计划时间（本机）：{local}\nUTC：{utc}"
+            else:
+                effect += "\n关联提醒时间待核对。"
         if "change-followups" in self.active or not messagebox.askyesno(
                 "完成跟进", f"完成这条跟进？\n{effect}\n\n事项编号：{key}\n"
                 f"{brief(r['text'], 100)}\n下一步：{brief(r['next_step'], 100)}",
@@ -8557,7 +8567,48 @@ class AssistantWindow:
             opened = webbrowser.open(url, new=2)
         except (OSError, webbrowser.Error):
             opened = False
-        self.status.set("已在本地浏览器打开任务。" if opened else "无法自动打开。请在浏览器打开 " + url)
+        if opened:
+            self.status.set("已在本地浏览器打开任务。")
+            return
+        # A launch failure used to strand the only task link in the transient
+        # status line. Keep this exact local destination selectable until the
+        # owner closes it; do not read the task, retry or copy automatically.
+        from tkinter import simpledialog
+        self.status.set("未能自动打开任务。可在本机浏览器打开任务链接。")
+        opener = self.root.focus_get()
+
+        class TaskAddress(simpledialog.Dialog):
+            def body(dialog, frame):
+                dialog.hint = self.ttk.Label(frame, text="请复制链接，在这台电脑的浏览器中打开。", wraplength=400)
+                dialog.hint.pack(anchor="w", pady=(0, 5))
+                entry = self.ttk.Entry(frame, width=42, exportselection=False)
+                entry.insert(0, url)
+                entry.configure(state="readonly")
+                entry.pack(fill="x")
+                entry.selection_range(0, "end")
+                return entry
+
+            def buttonbox(dialog):
+                bar = self.ttk.Frame(dialog, padding=8)
+                def copy():
+                    try:
+                        self.root.clipboard_clear()
+                        self.root.clipboard_append(url)
+                    except self.tk.TclError:
+                        dialog.hint.configure(text="未能复制；可直接选择并复制上面的链接。")
+                    else:
+                        dialog.hint.configure(text="已复制，可粘贴到这台电脑的浏览器。")
+                self.ttk.Button(bar, text="复制链接", command=copy).pack(side="left")
+                self.ttk.Button(bar, text="关闭", command=dialog.cancel).pack(side="right")
+                bar.pack(fill="x")
+                dialog.bind("<Escape>", dialog.cancel)
+
+        TaskAddress(self.root, title="手动打开本机任务")
+        try:
+            if opener is not None and opener.winfo_exists() and opener.winfo_viewable():
+                opener.focus_set()
+        except self.tk.TclError:
+            pass  # The main window may have closed along with the dialog.
 
     def _alert_dismiss_target(self):
         row = self.selected_record("alerts")

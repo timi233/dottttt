@@ -768,12 +768,18 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     });
   });
   const leave = () => { clearKeyboardFocus(); machine.disconnect(); };
-  const hideReference = () => { if (doc.hidden) machine.clearPreviousReply(); };
+  const leaveVisibleView = () => {
+    if (!doc.hidden) return;
+    // A late response belongs to the old key action, not to the view the
+    // reader chose after switching apps. Do not reclaim its focus or scroll.
+    clearKeyboardFocus();
+    machine.clearPreviousReply();
+  };
   // A passive window listener is in place before WebKit starts handling a
   // wheel gesture on its scrolling thread; it never cancels the gesture.
   host.addEventListener('wheel', clearKeyboardFocus, {capture:true, passive:true});
   host.addEventListener('pagehide', leave);
-  doc.addEventListener('visibilitychange', hideReference);
+  doc.addEventListener('visibilitychange', leaveVisibleView);
   return Object.freeze({
     connect: machine.connect,
     requireScopeCheck: machine.requireScopeCheck,
@@ -782,7 +788,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     destroy() {
       host.removeEventListener('wheel', clearKeyboardFocus, true);
       host.removeEventListener('pagehide', leave);
-      doc.removeEventListener('visibilitychange', hideReference);
+      doc.removeEventListener('visibilitychange', leaveVisibleView);
       host.removeEventListener('resize', fitReplyJump);
       observer?.disconnect();
       machine.destroy();

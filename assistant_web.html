@@ -239,8 +239,8 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <button id="memFilterClear" type="button" class="quiet" disabled>清除筛选</button></div>
 <small id="memFilterHint">可用空格连接跨行的词。只筛选本页已载入的记忆，不查聊天，也不发送关键词。</small>
 <small id="memFilterCount" role="status" aria-live="polite"></small></div><ul id="memory" class="recordlist" aria-label="已保存的本机记忆" tabindex="-1"></ul></details>
-<details id="actionPanel"><summary>本机文件写入 <span id="actionCount" class="count"></span></summary><p class="meta">只会在本工作区的交付目录新建 UTF-8 Markdown 文件。先生成预览，批准后才写入；不会发送、打开或覆盖文件。</p><form id="actionForm" class="stack"><label for="actionTitle">标题</label><input id="actionTitle" maxlength="120" required><label for="actionText">Markdown 正文</label><textarea id="actionText" maxlength="8192" rows="3" required></textarea><button class="quiet" type="submit">生成写入预览</button></form><section id="actionReviewPending" class="proposal-help" hidden><p id="actionReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="actionReviewId"></code></p><div class="line"><button type="button" id="actionReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="actionReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="actions" class="recordlist"></ul></details>
-<details id="draftPanel"><summary>草稿审批 <span id="draftCount" class="count"></span></summary><p class="meta">先看正文，再批准或拒绝。这里记录本机决策，批准不等于对外发送。</p><form id="draftForm" class="stack"><label for="draftText" class="fieldlabel">草稿内容</label><textarea id="draftText" maxlength="4000" required rows="2" placeholder="写下需要审核的草稿"></textarea><button type="submit" class="quiet">加入审批</button></form><section id="draftReviewPending" class="proposal-help" hidden><p id="draftReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="draftReviewId"></code></p><div class="line"><button type="button" id="draftReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="draftReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="drafts" class="recordlist"></ul></details>
+<details id="actionPanel"><summary>本机文件写入 <span id="actionCount" class="count"></span></summary><p class="meta">只会在本工作区的交付目录新建 UTF-8 Markdown 文件。先生成预览，批准后才写入；不会发送、打开或覆盖文件。</p><form id="actionForm" class="stack"><label for="actionTitle">标题</label><input id="actionTitle" maxlength="120" required><label for="actionText">Markdown 正文</label><textarea id="actionText" aria-describedby="actionPasteStatus" maxlength="8192" rows="3" required></textarea><p id="actionPasteStatus" role="status" class="mutestatus"></p><button class="quiet" type="submit">生成写入预览</button></form><section id="actionReviewPending" class="proposal-help" hidden><p id="actionReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="actionReviewId"></code></p><div class="line"><button type="button" id="actionReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="actionReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="actions" class="recordlist"></ul></details>
+<details id="draftPanel"><summary>草稿审批 <span id="draftCount" class="count"></span></summary><p class="meta">先看正文，再批准或拒绝。这里记录本机决策，批准不等于对外发送。</p><form id="draftForm" class="stack"><label for="draftText" class="fieldlabel">草稿内容</label><textarea id="draftText" aria-describedby="draftPasteStatus" maxlength="4000" required rows="2" placeholder="写下需要审核的草稿"></textarea><p id="draftPasteStatus" role="status" class="mutestatus"></p><button type="submit" class="quiet">加入审批</button></form><section id="draftReviewPending" class="proposal-help" hidden><p id="draftReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="draftReviewId"></code></p><div class="line"><button type="button" id="draftReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="draftReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="drafts" class="recordlist"></ul></details>
 </aside></main><p class="foot meta">提醒在本机服务运行时检查；浏览器页面只显示已记录的通知，不会向手机推送。</p>
 <script>
 'use strict';
@@ -867,7 +867,9 @@ function addInlineRelationFollowup(row,item,proof){
   files.forEach((f,i)=>manifest.append(tag('li','附件 '+(i+1)+' · '+f.filename+' · SHA-256 '+f.sha256.slice(0,12)+'…','wrap')));
   const fixed=tag('p','固定实体列：'+first.entity_field+'；目标列：'+first.target_field,'meta wrap');
   const label=tag('label','另一个实体原文','fieldlabel');label.htmlFor=panel.id+'-entity';
-  const entity=tag('input');entity.id=label.htmlFor;entity.maxLength=64;entity.autocomplete='off';entity.spellcheck=false;
+  // A 64-character key can occupy 128 UTF-16 units. Keep the native
+  // editing cap above that range; the exact grammar decides what is usable.
+  const entity=tag('input');entity.id=label.htmlFor;entity.maxLength=256;entity.autocomplete='off';entity.spellcheck=false;
   entity.setAttribute('data-followup-entity','');entity.placeholder='输入原件中的另一个实体';
   const query=tag('pre','','relation-query');query.setAttribute('data-followup-query','');
   const status=tag('p','','meta wrap');status.setAttribute('role','status');status.setAttribute('data-followup-status','');
@@ -883,7 +885,7 @@ function addInlineRelationFollowup(row,item,proof){
   const close=btn('关闭续问',()=>retire(true));close.setAttribute('data-followup-close','');
   const actions=tag('div',null,'line');actions.append(submit,close);
   panel.append(title,note,original,manifest,fixed,label,entity,query,actions,status,result,copy,copyStatus,refs);
-  let pending=null,composing=false,verifiedCopy=null;
+  let pending=null,composing=false,verifiedCopy=null,pasteIssue='';
   const session={row,current,retire,refreshCopy};
   function current(){
    const now=chatFileDraft(),nowFiles=now?.files??[];
@@ -905,7 +907,7 @@ function addInlineRelationFollowup(row,item,proof){
   }
   function nextQuestion(){
    const name=entity.value;
-   if(composing||name===first.entity||name!==name.trim())return null;
+   if(composing||pasteIssue||name===first.entity||name!==name.trim())return null;
    // Mirror the current exact RowComparisonPlan key grammar; do not narrow
    // an already revalidated original header to the natural-language helper.
    if(!/^[\p{L}\p{N}_][\p{L}\p{N}_ \-./]{0,63}$/u.test(name)||/[\p{C}\p{Zl}\p{Zp}]/u.test(name))return null;
@@ -915,9 +917,22 @@ function addInlineRelationFollowup(row,item,proof){
    if(!current()){retire();return}
    const exact=nextQuestion();query.textContent=exact??'';submit.disabled=exact===null||pending!==null;
    status.textContent=composing?'输入法编辑中，确认原文后再核对。':
-      exact===null?'请输入与原问题不同的完整实体原文。':'本次只核对这批原件，原结果及未发草稿不变。';
+      pasteIssue||([...entity.value].length>64?'实体原文最多 64 个字符，未核对。请修改后再核对。':
+      exact===null?'请输入与原问题不同的完整实体原文。':'本次只核对这批原件，原结果及未发草稿不变。');
   }
-  function edited(){if(!current()){retire();return}scrub();paint()}
+  function edited(){if(!current()){retire();return}pasteIssue='';scrub();paint()}
+  entity.addEventListener('paste',e=>{
+   if(!current()||!e.cancelable||!e.clipboardData)return;
+   const text=e.clipboardData.getData('text/plain');
+   if(!text)return;
+   // A stock single-line input can strip newlines or clip a pasted key,
+   // accidentally selecting a different real record. Never use that prefix.
+   const combined=()=>entity.value.slice(0,entity.selectionStart)+text+entity.value.slice(entity.selectionEnd);
+   if(text.length<=128&&!/[\r\n]/.test(text)&&[...combined()].length<=64)return;
+   e.preventDefault();scrub();
+   pasteIssue='未粘贴：实体原文须为单行，最多 64 个字符。未核对，请重新编辑或粘贴完整实体原文。';
+   paint();
+  });
   entity.addEventListener('input',edited);
   entity.addEventListener('compositionstart',()=>{composing=true;edited()});
   entity.addEventListener('compositionend',()=>{composing=false;edited()});
@@ -5569,6 +5584,24 @@ $('memForm').onsubmit=e=>{
  if(!text||text.length>1000||text.includes('\0')){say('请输入不超过 1000 字的有效记忆正文。');return}
  void memoryCreateOperation(e.currentTarget,text,false);
 };
+// Native maxlength can silently drop the final condition of a document on
+// paste. Refuse that whole edit; don't read the system clipboard, alter
+// the selected text, or manufacture a review/decision request.
+for(const prefix of ['action','draft']){
+ const field=$(prefix+'Text'),hint=$(prefix+'PasteStatus');
+ const clear=()=>{if(hint.textContent)hint.textContent=''};
+ field.addEventListener('input',clear);
+ field.addEventListener('paste',e=>{
+  if(field.disabled||field.readOnly||!e.cancelable||!e.clipboardData)return;
+  const raw=e.clipboardData.getData('text/plain');
+  const room=field.maxLength-field.value.length+field.selectionEnd-field.selectionStart;
+  if(!raw||raw.length<=room||(raw.length<=2*room&&raw.replace(/\r\n?/g,'\n').length<=room))return;
+  e.preventDefault();
+  hint.textContent='未粘贴：正文合并后超过输入框上限，已保留原文。请缩短要粘贴的内容，或重新选择要替换的文字。';
+ });
+ // Submitting the unchanged original is a separate, explicit choice.
+ $(prefix+'Form').addEventListener('submit',clear);
+}
 $('actionForm').onsubmit=e=>{e.preventDefault();const title=$('actionTitle').value,text=$('actionText').value;
  if(title.trim()&&text.trim())void createReview(e.currentTarget,'actions',{title,text})};
 $('draftForm').onsubmit=e=>{e.preventDefault();const text=$('draftText').value.trim();
