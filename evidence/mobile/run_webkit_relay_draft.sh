@@ -11,6 +11,7 @@ case "${1:-relay-draft}" in
   phone-long-reply-jump) module=evidence.mobile.test_phone_long_reply_jump_webkit ;;
   phone-reference-reading) module=evidence.mobile.test_phone_reference_reading_webkit ;;
   phone-connection-layout) module=evidence.mobile.test_phone_connection_layout_webkit ;;
+  draft-excess-selection) module=evidence.mobile.test_phone_draft_excess_selection_webkit ;;
   phone-preferred-text-size) module=evidence.mobile.test_phone_preferred_text_size_webkit ;;
   recent-history-position) module=evidence.mobile.test_phone_recent_history_position_webkit ;;
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
@@ -36,6 +37,7 @@ case "${1:-relay-draft}" in
   inline-evidence-refresh) module=evidence.browser.check_inline_evidence_refresh_webkit ;;
   reconciled-turn-wire) module=evidence.browser.check_reconciled_turn_wire_webkit ;;
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;
+  thread-list-clock-cost) module=evidence.browser.check_thread_list_clock_cost_webkit ;;
   first-run-composer) module=evidence.browser.check_first_run_composer_webkit ;;
   thread-visible-identity) module=evidence.browser.check_thread_visible_identity_webkit ;;
   live-conversation) module=evidence.browser.check_live_conversation_webkit ;;
@@ -47,6 +49,7 @@ case "${1:-relay-draft}" in
   result-keyboard) module=evidence.browser.check_workbench_result_keyboard_webkit ;;
   result-switch) module=evidence.browser.check_workbench_result_switch_webkit ;;
   result-jump) module=evidence.browser.check_workbench_result_jump_webkit ;;
+  result-record-return) module=evidence.browser.check_workbench_result_return_webkit ;;
   relation-followup-return) module=evidence.browser.check_relation_followup_return_webkit ;;
   mobile-task-record) module=evidence.browser.check_workbench_mobile_record_webkit ;;
   workbench-task-finder) module=evidence.browser.check_workbench_task_finder_webkit ;;
@@ -61,6 +64,7 @@ case "${1:-relay-draft}" in
   memory-line-search) module=evidence.browser.check_memory_line_search_webkit ;;
   alert-list-reader) module=evidence.browser.check_alert_list_reader_webkit ;;
   memory-edit-correction) module=evidence.browser.check_memory_edit_correction_webkit ;;
+  memory-edit-identity) module=evidence.browser.check_memory_edit_identity_webkit ;;
   memory-multiline) module=evidence.browser.check_memory_multiline_webkit ;;
   memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;

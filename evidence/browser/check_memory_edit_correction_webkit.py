@@ -30,7 +30,8 @@ def prompt_responses(browser, responses):
     def dialog(view, handle, data):
         kind = bind(wk, "webkit_script_dialog_get_dialog_type", c_int, ptr)(handle)
         if kind != 2:
-            seen.append((kind, "", ""))
+            message = bind(wk, "webkit_script_dialog_get_message", c_char_p, ptr)(handle)
+            seen.append((kind, message.decode(), ""))
             return 1
         message = bind(wk, "webkit_script_dialog_get_message", c_char_p, ptr)(handle)
         body = bind(wk, "webkit_script_dialog_prompt_get_default_text", c_char_p, ptr)(handle)

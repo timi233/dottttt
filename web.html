@@ -159,6 +159,7 @@
 <table><thead><tr><th scope="col">单元格</th><th scope="col">原值</th></tr></thead><tbody id="xlsxVerifiedRows"></tbody></table>
 </div>
 </section></details>
+<button id="returnResultRecord" type="button" class="secondary" aria-controls="list" hidden>返回任务记录</button>
 <section id="wordCheck" aria-labelledby="wordCheckTitle" hidden>
 <h3 id="wordCheckTitle">用这批 Word 原件核对一个字段</h3>
 <p class="muted wrap" id="wordCheckExplanation">保留原问题与结果。只核对一个原文字段，不调用模型，无需重传。</p>
@@ -898,11 +899,20 @@ el('jumpToResult').onclick=()=>{
  heading.focus({preventScroll:true});
  heading.scrollIntoView({block:'start',inline:'nearest'});
 };
+el('returnResultRecord').onclick=()=>{
+ if(el('returnResultRecord').hidden||el('detail').hidden)return;
+ // Reuse the current list after any intervening refresh/filter. Never select
+ // a different record, clear a filter, reload the result or resubmit a task.
+ const current=el('list').querySelector('button[aria-current="true"]');
+ const target=current&&!current.disabled&&current.parentElement.dataset.taskId===selected?current:el('taskFind');
+ target.focus({preventScroll:true});target.scrollIntoView({block:'center',inline:'nearest'});
+};
 function drawResult(task,withheld){
  const panel=el('result'),result=task?.result,visible=!!result&&!withheld;
  const text=visible?result.text||'':'',key=visible?JSON.stringify([task.batch_id,sourceSet,result.mode]):'';
  panel.hidden=!visible;
  el('jumpToResult').hidden=!(task?.state==='complete'&&!!result);
+ el('returnResultRecord').hidden=el('jumpToResult').hidden;
  // Preserve a person's selection for copying citations during an unchanged
  // poll, but retire it if the task, source set, mode or visible text changes.
  if(key!==resultKey||panel.textContent!==text){

@@ -404,6 +404,7 @@ const MARKUP = `
         <div class="mc-controls" data-el="controls">
           <p class="mc-shortcut">Ctrl / ⌘ + Enter 发送</p>
           <span class="mc-count" data-el="count"></span>
+          <button type="button" class="mc-button mc-secondary" data-el="selectExcess" hidden>选中超出部分</button>
           <button type="submit" class="mc-button mc-primary" data-el="send"
             aria-keyshortcuts="Control+Enter Meta+Enter" disabled><span>发送</span><span aria-hidden="true">↗</span></button>
         </div>
@@ -445,6 +446,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
   elements.questionToggle.setAttribute('aria-controls', elements.question.id);
   elements.draft.id = prefix + '-draft';
   elements.label.htmlFor = elements.draft.id;
+  elements.selectExcess.setAttribute('aria-controls', elements.draft.id);
   elements.help.id = prefix + '-help';
   elements.detail.id = prefix + '-status';
   elements.count.id = prefix + '-remaining';
@@ -546,6 +548,24 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     if (!elements.replyJump.hidden && !elements.again.hidden && !elements.again.disabled)
       elements.again.focus();
   });
+  elements.selectExcess.addEventListener('click', () => {
+    const editor = elements.draft;
+    if (elements.selectExcess.hidden || composing || editor.disabled || editor.readOnly ||
+        machine.getView().draftIssue !== 'length' || editor.value.length > MAX_INPUT * 2) return;
+    const value = editor.value;
+    const size = countScalars(value, MAX_INPUT * 2);
+    if (size === null || size <= MAX_INPUT) return;
+    // DOM selections count UTF-16 units; the input budget counts scalars.
+    // Select the actual tail in place, never trim or send it for the user.
+    let offset = 0, count = 0;
+    for (const point of value) {
+      offset += point.length;
+      if (++count === MAX_INPUT) break;
+    }
+    editor.focus();
+    editor.setSelectionRange(offset, value.length);
+    editor.scrollTop = editor.scrollHeight;
+  });
   elements.returnToDraft.addEventListener('click', () => {
     if (!elements.previous.open || elements.previous.hidden || elements.draft.disabled || elements.draft.readOnly) return;
     elements.previous.open = false;
@@ -620,6 +640,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
       ? countScalars(elements.draft.value, MAX_INPUT * 2) : null;
     const trim = overSize !== null && overSize > MAX_INPUT ? '还需删减 ' + (overSize - MAX_INPUT) + ' 字。' : '';
     elements.trimNote.hidden = !trim;
+    elements.selectExcess.hidden = !trim;
     if (elements.trimNote.textContent !== trim) elements.trimNote.textContent = trim;
     const budgetId = !elements.count.hidden ? elements.count.id : trim ? elements.trimNote.id : '';
     const described = [elements.help.id, elements.detail.id, budgetId].filter(Boolean).join(' ');
@@ -660,6 +681,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     if (event.target === elements.draft) {
       composing = true;
       elements.send.disabled = true;
+      elements.selectExcess.hidden = true;
     }
   });
   elements.form.addEventListener('compositionend', event => {

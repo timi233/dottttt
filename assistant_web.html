@@ -327,7 +327,8 @@ let promptComposing=false;
 $('prompt').addEventListener('compositionstart',()=>{promptComposing=true;paintNewDraft()});
 $('prompt').addEventListener('compositionend',()=>{promptComposing=false;paintNewDraft()});
 const idOf=x=>String(x.id??x.thread_id??''), textOf=x=>String(x.text??x.content??x.body??x.message??''), threadTitle=t=>String(t.title||'未命名会话');
-const dt=x=>{if(!x)return '';let d=new Date(x);return Number.isNaN(+d)?String(x):d.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
+const displayClockFields=Object.freeze({year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+const dt=(x,clock)=>{if(!x)return '';const d=new Date(x);return Number.isNaN(+d)?String(x):clock?clock.format(d):d.toLocaleString('zh-CN',displayClockFields)};
 function tag(name,text,css){const n=document.createElement(name);if(text!=null)n.textContent=text;if(css)n.className=css;return n}
 async function api(path='',data,signal,expectedStatus){
  let r;try{r=await fetch(base+path,data===undefined?{cache:'no-store',signal}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),cache:'no-store',signal})}
@@ -2436,7 +2437,9 @@ function drawThreads(){
   titles.set(title,(titles.get(title)||0)+1);prefixes.set(prefix,(prefixes.get(prefix)||0)+1);
  }
  const existing=sameEpoch?new Map(Array.from(list.querySelectorAll('button[data-thread-id]'),b=>[b.dataset.threadId,b])):new Map();
- const rows=[];
+ // One formatter per filter/overview paint, not one expensive locale setup
+ // per listed creation time. Never retain row data or a stale timezone.
+ const rows=[],clock=filtered.length?new Intl.DateTimeFormat('zh-CN',displayClockFields):null;
  for(const t of filtered){
   const id=idOf(t),title=threadTitle(t),key=threadDisplayKey(title);let b=existing.get(id);
   if(b)existing.delete(id);
@@ -2452,7 +2455,7 @@ function drawThreads(){
    b.setAttribute('aria-describedby',detail.id);li.append(b,detail);
   }
   if(b.textContent!==title)b.textContent=title;
-  const detail=b.nextElementSibling,stamp=dt(t.created_at)||'创建时间未记录',
+  const detail=b.nextElementSibling,stamp=dt(t.created_at,clock)||'创建时间未记录',
    duplicate=titles.get(key)>1,shortId=prefixes.get(key+'\0'+id.slice(0,8))>1?id:id.slice(0,8);
   const description=stamp+(duplicate?' · 编号 '+shortId:'');
   if(detail.textContent!==description)detail.textContent=description;
@@ -4402,11 +4405,12 @@ function makeMemoryCard(r,epoch,pendingCreate){
  }
  const current=()=>li.isConnected&&$('memory').contains(li)&&state.memory_create_epoch===epoch&&memoryPointer?.id!==id;
  const multiline=/[\r\n]/.test(old);
+ const atDecision=message=>origin.hidden?message:origin.textContent+'\n'+message;
  function openEditor(source){
   if(!current()||actions.hidden)return;
-  const box=tag('div',null,'stack'),label=tag('label','编辑这条记忆（Enter 换行）','fieldlabel'),
+  const box=tag('div',null,'stack'),label=tag('label',atDecision('编辑这条记忆（Enter 换行）'),'fieldlabel'),
    field=tag('textarea'),status=tag('small'),buttons=tag('div',null,'line');
-  field.id='memory-editor-'+id;label.htmlFor=field.id;
+  label.dataset.memoryEditorHeading='';field.id='memory-editor-'+id;label.htmlFor=field.id;
   field.rows=4;field.value=old;status.setAttribute('role','status');
   const editing=()=>current()&&box.isConnected&&field.closest('li')===li;
   const close=()=>{box.remove();actions.hidden=false;if(current())source.focus()};
@@ -4428,7 +4432,7 @@ function makeMemoryCard(r,epoch,pendingCreate){
   if(multiline){openEditor(edit);return}
   let draft=old,question='修改这条本机记忆';
   while(current()){
-   const entered=prompt(question,draft);
+   const entered=prompt(atDecision(question),draft);
    if(entered==null||!current())return;
    const text=entered.trim(),count=Array.from(text).length;
    if(text&&count<=2048&&!text.includes('\0')){
@@ -4441,7 +4445,7 @@ function makeMemoryCard(r,epoch,pendingCreate){
    draft=entered;question='当前 '+count+' 字。请输入 1 至 2048 字，且不能包含空字符。未提交修改。';
   }
  });actions.append(edit,btn('删除记忆',()=>{
-  if(current()&&confirm('删除这条本机记忆？\n\n'+old)&&current())
+  if(current()&&confirm(atDecision('删除这条本机记忆？')+'\n\n'+old)&&current())
    void changeMemory(id,old,{delete:true},'记忆已删除。',current,epoch);
  },'danger'));
  if(!multiline){
@@ -4475,6 +4479,13 @@ function drawMemoryList(){
    if(origin.textContent!==label)origin.textContent=label;
    origin.hidden=false;
   }else{origin.hidden=true;if(origin.textContent)origin.textContent=''}
+  // A duplicate can arrive while this editor remains open. Refresh only
+  // the heading, not the exact editor, its unsaved text or selection.
+  const heading=card.querySelector('[data-memory-editor-heading]');
+  if(heading){
+   const text=(origin.hidden?'':origin.textContent+'\n')+'编辑这条记忆（Enter 换行）';
+   if(heading.textContent!==text)heading.textContent=text;
+  }
   cards.set(key,card);
  }
  const count=q?'匹配 '+cards.size+' / '+rows.length+' 条':'';

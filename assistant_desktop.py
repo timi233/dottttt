@@ -8107,17 +8107,29 @@ class AssistantWindow:
         correction, self._followup_time_correction = self._followup_time_correction, None
         if correction is not None and correction[0] != epoch:
             correction = None
-        text = (self.prompt_text("新建跟进", "上次提醒时间无效。请核对事项；取消将丢弃这份草稿：",
-                                 initialvalue=correction[1])
-                if correction else self.prompt_text("新建跟进", "跟进什么？"))
+        def field(title, question, limit, initial=None):
+            # Reject an overlong pasted excerpt before opening the next field.
+            # Keep the user's text only in this form; never truncate it or
+            # turn a correction/cancel into a create or reminder request.
+            value = self.prompt_text(title, question, initialvalue=initial) if initial is not None else self.prompt_text(title, question)
+            while value and (len(value) > limit or "\0" in value):
+                if scope != self._followup_receipt_scope():
+                    self.status.set("本机服务已变化，未提交。请重新核对跟进。")
+                    return ""
+                reason = (f"当前 {len(value)} 字，超过上限 {len(value) - limit} 字。"
+                          if len(value) > limit else "内容包含空字符。")
+                value = self.prompt_text(title, reason + "请修改原文；取消不会保存。",
+                                         initialvalue=value)
+            return value
+
+        text = field("新建跟进", ("上次提醒时间无效。请核对事项；取消将丢弃这份草稿："
+                              if correction else "跟进什么？最多 160 字。"),
+                     160, correction[1] if correction else None)
         if not text:
             return
-        step = (self.prompt_text("下一步", "具体要做什么？", initialvalue=correction[2])
-                if correction else self.prompt_text("下一步", "具体要做什么？"))
+        step = field("下一步", "具体要做什么？最多 2048 字。", 2048,
+                     correction[2] if correction else None)
         if not step:
-            return
-        if len(text) > 160 or len(step) > 2048 or "\0" in text or "\0" in step:
-            self.status.set("跟进最多 160 个字符，下一步最多 2048 个字符，且不能包含空字符。")
             return
         when = simpledialog.askstring("提醒时间", "本机时间（年-月-日 时:分），不提醒就留空：",
                                       parent=self.root, initialvalue=correction[3] if correction else None)
