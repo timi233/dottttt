@@ -360,3 +360,108 @@ jobs:
           PY
           SOURCE_TEST
           test -z "$(git status --porcelain --untracked-files=all)"
+
+      - name: Witness installed Ubuntu upgrade and rollback across distinct source revisions
+        if: matrix.distro == 'ubuntu' && github.event_name == 'push' && github.ref == 'refs/heads/feat/dot-benchmark'
+        run: |
+          set -euo pipefail
+          # One immutable historical revision; B is the exact tested checkout.
+          # Fetch only source from this public repository, before entering the
+          # network-disabled builds. No package/model or runtime data downloads.
+          old=4266b896621f32f735e797e599df8b5ab44b82f6
+          test "$old" != "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git fetch --no-tags --depth=1 origin "$old"
+          test "$(git rev-parse "$old^{commit}")" = "$old"
+          root="$DOT_PACKAGE_ROOT"
+          mkdir "$root/previous" "$root/build/qa-upgrade"
+          git archive "$old" | tar -x -C "$root/previous"
+          printf 'A source=%s tree=%s\nB source=%s tree=%s\n' \
+            "$old" "$(git rev-parse "$old^{tree}")" "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')"
+          install -m 0644 evidence/desktop/linux_package_upgrade_witness.py "$root/replay/"
+          docker run --rm -i --platform linux/amd64 --network none --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777 --cap-drop ALL --security-opt no-new-privileges \
+            --user "$(id -u):$(id -g)" --workdir /previous \
+            --mount "type=bind,source=$root/previous,target=/previous,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/checkout,readonly" \
+            --mount "type=bind,source=$root/build,target=/scratch" \
+            --mount "type=bind,source=$root/replay,target=/qa,readonly" \
+            "$BUILD_IMAGE" /bin/bash -euo pipefail -s <<'UPGRADE_BUILD'
+          export HOME=/scratch/home LANG=C.UTF-8 LC_ALL=C.UTF-8
+          py=/opt/dot-build/bin/python
+          tool=/qa/linux_package_upgrade_witness.py
+          cd /checkout
+          "$py" -B -m unittest -v test_linux_package_upgrade_witness
+          cd /previous
+          "$py" -IB unix/build_frozen.py /scratch/qa-A-frozen
+          frozen=/scratch/qa-A-frozen/bundle/Dottttt
+          readelf -h "$frozen/Dottttt" | grep -E 'Machine:[[:space:]]+Advanced Micro Devices X86-64'
+          "$py" -IB linux/stage_desktop.py "$frozen" /scratch/qa-A-stage
+          "$py" -IB "$tool" build A /previous/linux/build_deb.py /scratch/qa-A-stage /scratch/qa-upgrade/A.deb
+          "$py" -IB "$tool" build B /checkout/linux/build_deb.py /scratch/staged /scratch/qa-upgrade/B.deb
+          cd /scratch/qa-upgrade
+          sha256sum A.deb B.deb > packages.sha256
+          sha256sum "$frozen/Dottttt" | awk '{print $1}' > A.sha256
+          cp /scratch/output/executable.sha256 B.sha256
+          cmp -s A.sha256 B.sha256 && exit 1
+          cat packages.sha256 A.sha256 B.sha256
+          UPGRADE_BUILD
+          export DOT_TEST_PARENT_NETNS="$(readlink /proc/self/ns/net)"
+          export DOT_TEST_PARENT_MNTNS="$(readlink /proc/self/ns/mnt)"
+          docker run --rm -i --platform linux/amd64 --network none \
+            --tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777 --security-opt no-new-privileges \
+            --mount "type=bind,source=$root/build/qa-upgrade,target=/upgrade,readonly" \
+            --mount "type=bind,source=$root/replay,target=/qa,readonly" \
+            --env DOT_TEST_PARENT_NETNS --env DOT_TEST_PARENT_MNTNS \
+            "$RUNTIME_IMAGE" /bin/bash -euo pipefail -s <<'UPGRADE_REPLAY'
+          export LANG=C.UTF-8 LC_ALL=C.UTF-8
+          . /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:24.04
+          cd /upgrade
+          test ! -e /opt/dottttt
+          sha256sum --check --strict packages.sha256
+          exe=/opt/dottttt/Dottttt
+          tool=/qa/linux_package_upgrade_witness.py
+          a="$(cat A.sha256)"
+          b="$(cat B.sha256)"
+          [[ "$a" =~ ^[0-9a-f]{64}$ && "$b" =~ ^[0-9a-f]{64}$ && "$a" != "$b" ]]
+          dpkg --compare-versions "$(dpkg-deb -f A.deb Version)" lt "$(dpkg-deb -f B.deb Version)"
+          inspect_home="$(mktemp -d /tmp/dottttt-upgrade-inspect.XXXXXX)"
+          for slot in A B; do
+            artifact="/upgrade/$slot.deb"
+            HOME="$inspect_home" /usr/bin/python3 -IB "$tool" verify "$slot" "$artifact"
+          done
+          install_exact() {
+            local slot="$1" expected="$2" artifact="/upgrade/$1.deb"
+            sha256sum --check --strict packages.sha256
+            dpkg --install "$artifact"
+            test "$(dpkg-query -W -f='${Status}' dottttt-desktop)" = 'install ok installed'
+            test "$(dpkg-query -W -f='${Version}' dottttt-desktop)" = "$(dpkg-deb -f "$artifact" Version)"
+            test "$(dpkg-query -S "$exe")" = "dottttt-desktop: $exe"
+            test "$(sha256sum "$exe" | awk '{print $1}')" = "$expected"
+            HOME="$inspect_home" /usr/bin/python3 -IB "$tool" verify "$slot" "$artifact" --installed
+          }
+          install_exact A "$a"
+          install -d -m 1777 /tmp/.X11-unix
+          home="$(mktemp -d /tmp/dottttt-native-upgrade-home.XXXXXX)"
+          chown dottttt-ci "$home"
+          coproc REPLAY {
+            cd "$home"
+            exec runuser -u dottttt-ci -- env -i \
+              PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$home" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+              DOT_TEST_PARENT_NETNS="$DOT_TEST_PARENT_NETNS" DOT_TEST_PARENT_MNTNS="$DOT_TEST_PARENT_MNTNS" \
+              bash /qa/linux_package_display.sh /usr/bin/python3 -IB "$tool" replay "$a" "$b"
+          }
+          replay_pid=$REPLAY_PID
+          IFS= read -r -t 180 phase <&"${REPLAY[0]}"
+          test "$phase" = ready-for-upgrade
+          install_exact B "$b"
+          printf 'upgraded\n' >&"${REPLAY[1]}"
+          IFS= read -r -t 180 phase <&"${REPLAY[0]}"
+          test "$phase" = ready-for-rollback
+          install_exact A "$a"
+          printf 'rolled-back\n' >&"${REPLAY[1]}"
+          wait "$replay_pid"
+          test "$(sha256sum "$exe" | awk '{print $1}')" = "$a"
+          UPGRADE_REPLAY
+          test -z "$(git status --porcelain --untracked-files=all)"
