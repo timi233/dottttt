@@ -19,7 +19,7 @@ from attachment_typed_sources import (TextLine, WordParagraph, XlsxCell, TypedSo
                                       TypedUnit, _office_units, _pack, _txt_units)
 from attachment_office_sources import _SECTION, _WORD_DEFAULTS, _W, _SPACE
 from docx_evidence import _MAIN, _MC, _known_parts
-from literal_fields import _KEY, _NAT_QUOTED, _literal_value, _natural_label, _record_parts
+from literal_fields import _KEY, _NAT_QUOTED, _literal_value, _natural_label, _record_parts, _source_count
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -33,6 +33,15 @@ class FieldCheck:
     field_word_rows: tuple = private(default=(), repr=False, compare=False)
 
 
+_FIELD_OCCURRENCE_QUESTIONS = (
+    re.compile(rf"这(?P<count>[两二三四五六七八2-8])份附件[里中]字段(?P<label>{_NAT_QUOTED.pattern})"
+               r"(?:各|分别)出现了几次[？?](?:请标出位置[，,]不要显示字段值[。.]?)?"),
+    re.compile(rf"how many times does the field (?P<label>{_NAT_QUOTED.pattern}) appear in each of these "
+               r"(?P<count>two|three|four|five|six|seven|eight|[2-8]) attachments\?"
+               r"(?: show the locations, not the values\.?)?", re.ASCII | re.I),
+)
+
+
 @dataclass(frozen=True, slots=True)
 class MixedFieldLocations:
     """An explicit local audit of label positions, not values or equality."""
@@ -41,6 +50,11 @@ class MixedFieldLocations:
 
     @classmethod
     def parse(cls, instruction):
+        # Count the exact label in every original, not its spelling anywhere
+        # in the content. Do not consume an added filter or a request for values.
+        for pattern in _FIELD_OCCURRENCE_QUESTIONS:
+            if match := pattern.fullmatch(instruction.strip()):
+                return cls(_natural_label(match["label"], frozenset()), _source_count(match["count"]))
         count_pattern = r"([两二三四五六七八2-8])"
         text = instruction.strip()
         match = re.fullmatch(

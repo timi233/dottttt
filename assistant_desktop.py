@@ -5936,6 +5936,12 @@ class AssistantWindow:
         self.activate(None, unbound=True)
 
     def activate(self, identifier, *, unbound=False):
+        # The new-draft view has no thread ID, but its ordinary unsent editor
+        # still owns a caret and replacement range. A first-send receipt or
+        # in-flight create is a different lifecycle; never carry its indices.
+        plain_unbound = (self._first_offline_pending is None and not self._auto_create_unconfirmed
+                         and not ({"create", "send", "retry-turn", "attach-read"} & self.active))
+        park_position = self.chat_id is not None or (self._explicit_unbound_draft and plain_unbound)
         if unbound:
             if identifier is not None or self.chat_id is None:
                 return
@@ -5960,7 +5966,7 @@ class AssistantWindow:
             self._paint_attachment_history((), "hidden")
         self.typed[self.chat_id] = self.compose.get("1.0", "end-1c")
         epoch = self.snapshot.get("memory_create_epoch")
-        if (changed_chat and self.chat_id and self.typed[self.chat_id] and self._intro_snapshot_ok
+        if (changed_chat and park_position and self.typed[self.chat_id] and self._intro_snapshot_ok
                 and _history_identity(epoch) and not self.attachment_drafts.get(self.chat_id)
                 and self.chat_id not in self.attachment_pending):
             # A selection has an active caret and a fixed end for Shift-arrow.
@@ -5985,6 +5991,7 @@ class AssistantWindow:
             self.compose.insert("1.0", draft)
             position = self._draft_positions.pop(identifier, None)
             if (draft and position and self._intro_snapshot_ok and position[0] == epoch
+                    and (identifier is not None or (unbound and plain_unbound))
                     and not self.attachment_drafts.get(identifier) and identifier not in self.attachment_pending):
                 _, caret, selected, anchor = position
                 self.compose.mark_set("insert", caret)

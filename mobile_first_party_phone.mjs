@@ -247,7 +247,7 @@ function mountAttachmentPanel() {
   let resultAccess = null, disclosed = null, resultRequest = null, resultTimer = 0;
   // A failed read keeps only an in-page pointer, never a proof or a field value.
   let resultRetry = null, openingResult = false, paintedDisclosure = null;
-  const resultUI = Object.fromEntries(['result', 'result-title', 'open-result', 'result-status', 'result-fields']
+  const resultUI = Object.fromEntries(['result', 'result-title', 'open-result', 'result-status', 'result-fields', 'result-guide']
     .map(name => [name, document.getElementById('attachment-' + name)]));
   const resultStatus = {'missing': '未找到精确匹配', 'ambiguous': '找到多处，无法唯一确定',
     'not-shared': '此字段没有可在手机显示的值'};
@@ -288,6 +288,7 @@ function mountAttachmentPanel() {
     }
     const shown = visible && !retry && disclosed && disclosed.generation === resultAccess?.generation
       && performance.now() < disclosed.deadline;
+    resultUI['result-guide'].hidden = !shown;
     if (!shown) {
       paintedDisclosure = null;
       fields.replaceChildren();
@@ -311,7 +312,7 @@ function mountAttachmentPanel() {
     else action.removeAttribute('aria-disabled');
     action.textContent = retry ? '重新查看结果' : '查看结果';
     const caption = shown
-      ? fieldOutcomeSummary(disclosed.fields) + '按原文字段核对，未调用模型。要看原文或导出，请在电脑上打开同一项任务（多附件工作台 → 任务记录）。展开「原始附件」后点「查看原文」，或点「下载结果与来源（Markdown）」。'
+      ? fieldOutcomeSummary(disclosed.fields) + '按原文字段核对，未调用模型。'
       : openingResult ? '正在核对授权…' : retry ? '结果暂未取回。连接恢复后点「重新查看结果」，只读取这一批的结果，不会重传附件。'
       : '只显示电脑授权的字段和来源位置。';
     // Do not reannounce the same status after a foreground refresh.

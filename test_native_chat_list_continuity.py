@@ -161,6 +161,64 @@ class ChatListContinuity(unittest.TestCase):
         with patch.object(AssistantAPI, "request", observe):
             native.OrdinaryMemoryNative().run_app(self.db, driver, discard_verified_text=True)
 
+    def test_unbound_draft_keeps_replacement_range_after_checking_history(self):
+        raw = "明日安排\n联系东库核对\n备注保持"
+        saved = self.ids[1]
+        writes = []
+        real_request = AssistantAPI.request
+        step = 0
+
+        def observe(client, path, data=None, **kwargs):
+            if data is not None:
+                writes.append(path)
+            return real_request(client, path, data, **kwargs)
+
+        def driver(app):
+            nonlocal step
+            if not app.snapshot or app.active:
+                return False
+            editor = app.compose
+            if step == 0:
+                self.assertEqual(app.chat_id, self.ids[0])
+                app.new_draft_button.invoke()
+            elif step == 1:
+                self.assertIsNone(app.chat_id)
+                editor.focus_force()
+                editor.update()
+                editor.insert("1.0", raw)
+                editor.mark_set("insert", "2.4")
+                editor.event_generate("<Shift-Left>")
+                editor.event_generate("<Shift-Left>")
+                self.assertEqual(editor.get("sel.first", "sel.last"), "东库")
+                self.click_row(app, 1)
+            elif step == 2:
+                self.assertEqual(app.chat_id, saved)
+                self.assertIn(saved, app.history.get("1.0", "end-1c"))
+                self.assertEqual(editor.get("1.0", "end-1c"), "")
+                self.assertFalse(editor.tag_ranges("sel"))
+                app.new_draft_button.invoke()
+            else:
+                self.assertIsNone(app.chat_id)
+                self.assertEqual(app.threads.curselection(), ())
+                self.assertEqual(editor.get("1.0", "end-1c"), raw)
+                self.assertEqual(tuple(map(str, editor.tag_ranges("sel"))), ("2.2", "2.4"))
+                self.assertEqual(editor.index("insert"), "2.2")
+                editor.focus_force()
+                editor.update()
+                editor.event_generate("<Shift-Right>")
+                self.assertEqual(editor.get("sel.first", "sel.last"), "库")
+                editor.event_generate("<Shift-Left>")
+                editor.event_generate("<KeyPress-x>")
+                self.assertEqual(editor.get("1.0", "end-1c"), "明日安排\n联系x核对\n备注保持")
+                self.assertEqual(writes, [])
+                self.assertEqual(len(app.api.request(BASE)["threads"]), len(self.ids))
+                return True
+            step += 1
+            return False
+
+        with patch.object(AssistantAPI, "request", observe):
+            native.OrdinaryMemoryNative().run_app(self.db, driver, discard_verified_text=True)
+
     def test_undo_is_local_to_the_visible_chat_draft(self):
         step = 0
         a, b = self.ids[35:37]

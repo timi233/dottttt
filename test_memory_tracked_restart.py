@@ -211,9 +211,11 @@ class MemoryTrackedRestartTests(unittest.TestCase):
             with app() as port:
                 native = DesktopClient(port)
                 self.assertEqual(self.snapshot(port, native), [kept])
-                self.assertEqual(len(capture()), 4, "startup must not retry a suspended turn")
+                before_beta = len(capture())
+                self.assertEqual(before_beta, 4, "startup must not retry a suspended turn")
                 self.assertEqual(self.web(port, a + "/turns/" + operation_a)["turn"], pending_a["turn"])
-                beta_next = self.web(port, *self.turn(b, {"id": str(uuid4()), "text": BETA_NEXT}))
+                beta_next = self.web(port, *self.turn(b, {"id": str(uuid4()), "text": BETA_NEXT}),
+                                     pending_probe=(before_beta, capture))
                 self.assertEqual(beta_next["turn"]["state"], "complete")
                 self.assert_wire(capture()[-1], [BETA, BETA_NEXT], [KEEP],
                                  exclude=(OLD, EDIT, ALPHA, ALPHA_RETRY), assistant_history=[NEUTRAL])
@@ -240,8 +242,9 @@ class MemoryTrackedRestartTests(unittest.TestCase):
 
 class HeaderWaitDiagnostic(unittest.TestCase):
     def test_timeout_reports_only_monotonic_wait_and_recorded_count(self):
-        for count, expected in ((3, "3"), (4, "4"), (None, "unavailable")):
-            with self.subTest(count=count):
+        for before, count in ((3, 3), (3, 4), (3, None), (4, 4), (4, 5), (4, None)):
+            with self.subTest(before=before, count=count):
+                expected = "unavailable" if count is None else str(count)
                 cause = TimeoutError("synthetic timeout")
                 capture = Mock(return_value=count)
                 with patch(__name__ + ".HTTPConnection") as connect, \
@@ -250,11 +253,11 @@ class HeaderWaitDiagnostic(unittest.TestCase):
                     conn.getresponse.side_effect = cause
                     with self.assertRaises(TimeoutError) as failure:
                         MemoryTrackedRestartTests().web(44331, "/omitted", {"text": "not logged"},
-                                                        pending_probe=(3, capture))
+                                                        pending_probe=(before, capture))
                     self.assertIs(failure.exception, cause)
                     self.assertEqual(cause.__notes__, [
                         "Restart turn: response header wait 18 ms; "
-                        f"synthetic requests recorded: before=3, at sample={expected}; "
+                        f"synthetic requests recorded: before={before}, at sample={expected}; "
                         "durable result unknown"])
                     connect.assert_called_once_with("127.0.0.1", 44331, timeout=6)
                     conn.request.assert_called_once()

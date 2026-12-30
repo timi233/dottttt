@@ -8,6 +8,7 @@ import unittest
 
 from evidence.mobile import test_matching_originals_webkit as fixture
 from evidence.mobile.run_webkit_relay_draft import bind
+from evidence.mobile.test_enrolled_native_browser_webkit import Input
 from mobile_first_party_attachment_protocol import ATTACHMENT_RESULT_READ_ROUTE, ATTACHMENT_UPLOAD_ROUTE
 from mobile_first_party_chat import SEND_ROUTE
 from mobile_first_party_host import LoopbackAttachmentBatch, open_first_party_mobile_host
@@ -18,7 +19,7 @@ class OutcomeReader(unittest.TestCase):
     setUp = fixture.PhoneUX.setUp
     counts = fixture.PhoneUX.counts
 
-    def check_outcome(self, labels, summaries, displays):
+    def check_outcome(self, labels, summaries, displays, *, large_reader=False):
         task = self.work.new({"instruction": "查原文字段：" + "、".join(labels), "expected": 2})["batch_id"]
         self.work.link_chat_task(self.shared, {"task_id": task})
         with ExitStack() as stack:
@@ -72,6 +73,7 @@ class OutcomeReader(unittest.TestCase):
             b.expect("el('attachment-open-result').getClientRects().length&&"
                      "!el('attachment-result-status').textContent.includes('原值可核对')&&"
                      "count(" + json.dumps(ATTACHMENT_RESULT_READ_ROUTE) + ")===0", "no result before opening")
+            b.expect("!el('attachment-result-guide').getClientRects().length", "desktop handoff is not shown before opening")
             b.activate("#attachment-open-result")
             b.expect("JSON.stringify([...el('attachment-result-fields').children].map(e=>e.querySelector('p').innerText))==="
                      + json.dumps(json.dumps(displays, ensure_ascii=False, separators=(",", ":"))),
@@ -82,6 +84,31 @@ class OutcomeReader(unittest.TestCase):
                      "el('attachment-result-status').scrollWidth<=el('attachment-result-status').clientWidth&&"
                      "document.documentElement.scrollWidth<=innerWidth",
                      "readable top-line result must distinguish proven fields from collection, preserving focus and width")
+            if large_reader:
+                ui = Input(stack, b)
+                bind(wk, "webkit_settings_set_default_font_size", None, c_void_p, c_uint)(settings, 32)
+                for width, height in ((320, 568), (390, 844)):
+                    with self.subTest(width=width):
+                        b.size(width, height)
+                        b.expect(f"getComputedStyle(document.documentElement).fontSize==='32px'&&innerWidth==={width}",
+                                 "actual 200 percent type at phone width")
+                        b.act("el('attachment-result-title').scrollIntoView({block:'start'})")
+                        read = ui.read("""(()=>{
+                            const first=el('attachment-result-fields').querySelector('li'),
+                                  value=first.querySelector('p'),source=first.querySelector('small'),
+                                  header=el('attachment-result-title');
+                            const guide=el('attachment-result-guide'), list=el('attachment-result-fields');
+                            return [header.getBoundingClientRect().top, value.getBoundingClientRect().top,
+                                source.getBoundingClientRect().bottom, value.innerText, source.innerText,
+                                document.activeElement.id, guide.getBoundingClientRect().top>=list.getBoundingClientRect().bottom,
+                                guide.innerText.includes('下载结果与来源（Markdown）')];
+                        })()""", "readable first field beneath the title")
+                        self.assertLess(abs(read[0]), 2)
+                        self.assertGreaterEqual(read[1], 0)
+                        self.assertLessEqual(read[2], height,
+                            "first verified value and its citation must fit below the title without a second scroll")
+                        self.assertEqual(read[3:], ["A007", "附件 1 · 第 1 行", "attachment-result-title", True, True],
+                            "desktop instructions remain available after fields, not before them")
             for route, times in ((ATTACHMENT_UPLOAD_ROUTE, 2), (ATTACHMENT_RESULT_READ_ROUTE, 1), (SEND_ROUTE, 0)):
                 b.expect("count(" + json.dumps(route) + ")===" + str(times), "no implicit operation")
             self.assertEqual(model(), ())
@@ -92,7 +119,7 @@ class OutcomeReader(unittest.TestCase):
 
     def test_partial(self):
         self.check_outcome(["编号", "遗漏", "多选", "空值"], "原值可核对：1/4 个字段；未找到 1 个，多处匹配 1 个，手机端不显示 1 个。",
-                           ["A007", "未找到精确匹配", "找到多处，无法唯一确定", "此字段没有可在手机显示的值"])
+                           ["A007", "未找到精确匹配", "找到多处，无法唯一确定", "此字段没有可在手机显示的值"], large_reader=True)
 
     def test_no_field_verified(self):
         self.check_outcome(["遗漏", "空值"], "原值可核对：0/2 个字段；未找到 1 个，手机端不显示 1 个。",

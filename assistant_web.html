@@ -2076,8 +2076,11 @@ $('chatResumePicker').onchange=async()=>{
  // Selection order and gaps never change the upload order or event IDs.
  const available=item.files.map((file,slot)=>({file,slot})).filter(({slot})=>
     slot>=item.received&&!draft.parts.some(p=>p.slot===slot));
+ // One picker gesture is atomic; distinguish its positions from the original manifest.
+ const notAdded='本次 '+files.length+' 份'+(files.length===1?'未加入':'均未加入')+'。'+
+  (draft.parts.length?'之前核对的 '+draft.parts.length+' 份仍保留。':'');
  if(files.length>available.length||new Set(files).size!==files.length){
-  draft.note='所选比剩余原件多或有重复选择。请只选列表中还缺的原件。';renderChatResume();return;
+  draft.note='所选比剩余原件多或有重复选择。'+notAdded+'请只选列表中还缺的原件。';renderChatResume();return;
  }
  const pending=[];draft.reading=true;draft.note='正在本机核对所选原件…';renderChatResume();
  try{
@@ -2088,14 +2091,28 @@ $('chatResumePicker').onchange=async()=>{
    const part=await freezeChatFile(file);
    if(!currentChatResume(draft))return;
    const match=available.findIndex(entry=>entry.file.filename===part.filename&&entry.file.sha256===part.sha256);
-   if(match<0)throw Error('「'+file.name+'」的内容与尚未核对的原件不一致，或已核对。请重选当时提交的原件。');
+   if(match<0){
+    // Compare only the digest already computed for this explicit selection.
+    // Multiple identical originals have no unique prior position to report.
+    const same=item.files.map((f,slot)=>({f,slot})).filter(({f})=>
+     f.filename===part.filename&&f.sha256===part.sha256);
+    let reason='请重选当时提交的原件。';
+    if(same.length===1){
+     const slot=same[0].slot,label='原清单第 '+(slot+1)+' 份';
+     if(slot<item.received)reason=label+'已保存，不必重选。';
+     else if(draft.parts.some(p=>p.slot===slot))reason=label+'之前已核对，不必重选。';
+     else if(pending.some(p=>p.slot===slot))reason=label+'在本次选择中重复，请只选一次。';
+    }
+    throw Error('「'+file.name+'」的内容与尚未核对的原件不一致。'+reason);
+   }
    const [{slot}]=available.splice(match,1);
    pending.push(Object.freeze({...part,slot}));
   }
   if(!currentChatResume(draft))return;
   draft.parts.push(...pending);draft.parts.sort((a,b)=>a.slot-b.slot);
   draft.note=resumePartsComplete(draft)?'缺少的原件已核对，可继续提交原任务。':'已核对本次选择，可继续选择剩余原件（无需按列表顺序）。';
- }catch(err){if(currentChatResume(draft))draft.note=err.message||'未能核对所选文件。'}
+ }catch(err){if(currentChatResume(draft))draft.note='本次选择的第 '+(pending.length+1)+' 份：'+
+   (err.message||'未能核对所选文件。')+' '+notAdded}
  finally{draft.reading=false;if(currentChatResume(draft))renderChatResume()}
 };
 $('chatResumeReset').onclick=()=>{
@@ -4439,15 +4456,27 @@ function makeMemoryCard(r,epoch,pendingCreate){
    field=tag('textarea'),status=tag('small'),buttons=tag('div',null,'line');
   label.dataset.memoryEditorHeading='';field.id='memory-editor-'+id;label.htmlFor=field.id;
   field.rows=4;field.value=old;status.setAttribute('role','status');
+  status.id=field.id+'-status';field.setAttribute('aria-describedby',status.id);
   const editing=()=>current()&&box.isConnected&&field.closest('li')===li;
   const close=()=>{box.remove();actions.hidden=false;if(current())source.focus()};
+  function validEdit(text){
+   const count=Array.from(text).length;
+   if(text && count<=2048 && !text.includes('\0'))return true;
+   field.setAttribute('aria-invalid','true');
+   const message='当前 '+count+' 字。请输入 1 至 2048 字，且不能包含空字符。未提交修改。';
+   if(status.textContent!==message)status.textContent=message;
+   return false;
+  }
+  field.addEventListener('input',()=>{
+   if(!editing()||field.getAttribute('aria-invalid')!=='true')return;
+   if(validEdit(field.value.trim())){
+    field.removeAttribute('aria-invalid');status.textContent='内容已修改，尚未保存。';
+   }
+  });
   const save=btn('保存修改',()=>{
    if(!editing())return;
-   const text=field.value.trim(),count=Array.from(text).length;
-   if(!text||count>2048||text.includes('\0')){
-    status.textContent='当前 '+count+' 字。请输入 1 至 2048 字，且不能包含空字符。未提交修改。';
-    field.focus();return;
-   }
+   const text=field.value.trim();
+   if(!validEdit(text)){field.focus();return}
    close();if(text!==old)void changeMemory(id,old,{text},'记忆已更新。',current,epoch);
   });
   const cancel=btn('取消编辑',()=>{if(editing())close()});
