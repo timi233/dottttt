@@ -22,6 +22,7 @@ case "${1:-relay-draft}" in
   pair-text-size) module=evidence.mobile.test_pair_text_size_webkit ;;
   phone-attachment-selection-error) module=evidence.mobile.test_phone_selection_error_webkit ;;
   phone-invalid-character) module=evidence.mobile.test_phone_invalid_character_webkit ;;
+  phone-unreadable-reply) module=evidence.mobile.test_phone_unreadable_reply_webkit ;;
   phone-blank-paste) module=evidence.mobile.test_phone_blank_paste_webkit ;;
   phone-ime-budget) module=evidence.mobile.test_phone_ime_budget_webkit ;;
   draft-excess-selection) module=evidence.mobile.test_phone_draft_excess_selection_webkit ;;

@@ -5572,6 +5572,19 @@ $('chatSeparateSend').onclick=async()=>{
   }
  }
 };
+// A confirmed send owns the submitted draft, not a later edit with the same
+// string. Keep this per-operation in page memory; a read-only receipt may
+// arrive after the original request or after the editor has been revisited.
+let submittingPromptDraft=null;
+const sameNewPromptNote='重新编辑的同文草稿仍在输入框，尚未再次发送。';
+function sameNewPrompt(draft,raw){return draft?.edited&&!promptComposing&&$('prompt').value===raw}
+function notePromptDraftEdit(){
+ if(submittingPromptDraft)submittingPromptDraft.edited=true;
+ const pending=unacknowledgedTurns.get(active);
+ if(pending?.promptDraft)pending.promptDraft.edited=true;
+}
+$('prompt').addEventListener('input',notePromptDraftEdit);
+$('prompt').addEventListener('compositionstart',notePromptDraftEdit);
 function paintTurnReceipt(){
  paintNewDraft();paintEmptyHistory();
  const check=$('checkTurnReceipt'),status=$('turnReceiptStatus');
@@ -5614,10 +5627,10 @@ async function readTurnReceipt(thread,pending,current,control=new AbortControlle
   unacknowledgedTurns.delete(thread);
   if(pending.separate){
    clearSeparateText();renderChatFiles();
-  }else if(!promptComposing&&!chatFileDraft()?.files.length&&$('prompt').value===pending.raw)$('prompt').value='';
+  }else if(!pending.promptDraft?.edited&&!promptComposing&&!chatFileDraft()?.files.length&&$('prompt').value===pending.raw)$('prompt').value='';
   const saved=found.turn.user_message;
   showSavedTurn(thread,saved);
-  say(pending.separate?'已核对：独立文字已经保存，无需重发。本次没有补传附件。':'已核对：这条消息已经保存，无需重发。');reopenHistory(thread,saved);
+  say(pending.separate?'已核对：独立文字已经保存，无需重发。本次没有补传附件。':'已核对：这条消息已经保存，无需重发。'+(sameNewPrompt(pending.promptDraft,pending.raw)?sameNewPromptNote:''));reopenHistory(thread,saved);
   return true;
  }catch{return false}
  finally{clearTimeout(deadline)}
@@ -5648,7 +5661,8 @@ async function sendMessage(proposeFirst){
  if(!active&&state.firstCreateUnsubmitted){say('请先处理本页未发送的原稿，或手动选择、新建会话。');return}
  if(unacknowledgedTurns.get(active)?.separate){say('请先核对独立文字，或重试同一条文字。');return}
  const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}
- const sendFocus=document.activeElement;
+ const sendFocus=document.activeElement, promptDraft={edited:false};
+ submittingPromptDraft=promptDraft;
  // Page-memory-only snapshot for the actual initial create wait. It is not
  // submitted, stored, rendered as a bubble, or used to recover a thread ID.
  if(!active)state.firstCreatePending={text};
@@ -5692,7 +5706,7 @@ async function sendMessage(proposeFirst){
    if(result.status==='proposal'){
     if(result.proposal?.state!=='pending')throw Error('未收到待确认的提议。');
     // During IME preedit the committed value may still be the original raw text.
-    const unchanged=!promptComposing&&$('prompt').value===raw,focus=document.activeElement;
+    const unchanged=!promptDraft.edited&&!promptComposing&&$('prompt').value===raw,focus=document.activeElement;
     putProposal(id,result.proposal);
     if(unchanged){
      $('prompt').value='';
@@ -5701,6 +5715,7 @@ async function sendMessage(proposeFirst){
      if(focus===$('prompt')||focus===$('send')||
         (focus===document.body&&(sendFocus===$('send')||sendFocus===document.body)))$('proposalTitle').focus();
     }else if(promptComposing)say('上一条提议已保存，当前输入法编辑已保留。');
+    else if(sameNewPrompt(promptDraft,raw))say('上一条提议已保存。'+sameNewPromptNote);
     reopenHistory(id);void loadProposals(id);return;
    }
    if(result.status!=='abstain')throw Error('本机未返回可识别的提议状态。');
@@ -5710,7 +5725,7 @@ async function sendMessage(proposeFirst){
   if(state.turn_resume_enabled&&typeof crypto.randomUUID==='function'){
    const previous=unacknowledgedTurns.get(id);
    workId=previous?.text===text?previous.id:crypto.randomUUID();
-   workThread=id;attempt={text,raw,id:workId};unacknowledgedTurns.set(id,attempt);
+   workThread=id;attempt={text,raw,id:workId,promptDraft};unacknowledgedTurns.set(id,attempt);
    // Ordinary offline chat only. Fast saves need no extra panel or requests.
    if(state.model_enabled===false){
     attempt.delivery=new AbortController();
@@ -5728,9 +5743,10 @@ async function sendMessage(proposeFirst){
   if(active!==id)return;
   if(!Array.isArray(reply.messages))throw Error('未收到完整记录；请刷新会话核对。');
   if(workId)unacknowledgedTurns.delete(workThread);
-  msgList(reply.messages,true);if(!promptComposing&&$('prompt').value===raw)$('prompt').value='';
+  msgList(reply.messages,true);if(!promptDraft.edited&&!promptComposing&&$('prompt').value===raw)$('prompt').value='';
   if(reply.turn&&reply.turn.state!=='complete')say(trackedLabels[reply.turn.state]||'请核对回复状态。');
   else if(promptComposing)say('上一条消息已保存，当前输入法编辑已保留。');
+  else if(sameNewPrompt(promptDraft,raw))say('上一条消息已保存。'+sameNewPromptNote);
   // The turn receipt is already visible. A failed or pending list read
   // must not hold the composer or turn this into an unconfirmed send.
   void refresh().catch(()=>{});
@@ -5751,7 +5767,7 @@ async function sendMessage(proposeFirst){
    if(checkingTurnReceipt?.pending!==pending)
     await readTurnReceipt(workThread,pending,()=>active===workThread);
   }else say(err.message+' 若连接曾中断，请先查看会话历史再决定是否重发。');
- }finally{clearTimeout(slowTimer);sending=false;draw();paintTracked();if(active)void loadTracked(active)}
+ }finally{submittingPromptDraft=null;clearTimeout(slowTimer);sending=false;draw();paintTracked();if(active)void loadTracked(active)}
 }
 $('sendForm').onsubmit=e=>{
  e.preventDefault();

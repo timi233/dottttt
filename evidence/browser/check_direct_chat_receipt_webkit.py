@@ -36,7 +36,7 @@ def type_keys(symbols):
 
 
 class DirectChatReceipt(DashboardPollWebKit):
-    def exercise(self, *, proposal=False, edited=True, other_editor=False, button=False):
+    def exercise(self, *, proposal=False, edited=True, other_editor=False, button=False, same_again=False, read_confirm=False):
         thread = self.api.request(BASE + "/threads", {"title": "Synthetic active chat"})["id"]
         sibling = self.api.request(BASE + "/threads", {"title": "Synthetic other chat"})["id"]
         path = BASE + "/threads/" + thread
@@ -49,6 +49,8 @@ class DirectChatReceipt(DashboardPollWebKit):
         b.expect(f"active==={json.dumps(thread)}&&!document.querySelector('#send').disabled", "active synthetic chat")
         raw = "  记个跟进：合成记录；下一步：整理笔记  " if proposal else "  Synthetic ordinary draft  "
         text, revised = raw.strip(), raw + "\n  "
+        if same_again:
+            revised = raw
         held, release = Event(), Event()
         proposals, reads = [], []
         original_reply = Handler.reply
@@ -87,7 +89,13 @@ class DirectChatReceipt(DashboardPollWebKit):
                 if edited:
                     b.act("const e=document.querySelector('#prompt');e.setSelectionRange(e.value.length,e.value.length)")
                     b.expect("document.querySelector('#prompt').selectionStart===document.querySelector('#prompt').value.length", "caret at end")
-                    type_keys((0xff0d, 0x20, 0x20))
+                    if same_again:
+                        type_keys((0x78,))
+                        b.expect("document.getElementById('prompt').value===" + json.dumps(raw + 'x'),
+                                 "actual next edit entered before returning to identical text")
+                        type_keys((0xff08,))
+                    else:
+                        type_keys((0xff0d, 0x20, 0x20))
                     b.expect(f"document.activeElement.id==='prompt'&&"
                              f"document.querySelector('#prompt').value==={json.dumps(revised)}",
                              "typed newline and indentation while valid reply held")
@@ -97,12 +105,19 @@ class DirectChatReceipt(DashboardPollWebKit):
                     b.expect("document.activeElement.id==='memText'", "other editor deliberately focused")
                     type_keys((0x61,))
                     b.expect("document.querySelector('#memText').value==='a'", "other editor accepts typing")
+                if read_confirm:
+                    b.expect("!$('checkTurnReceiptRow').hidden&&!$('checkTurnReceipt').disabled", "read-only check offered")
+                    b.act("$('checkTurnReceipt').click()")
+                    b.expect("!checkingTurnReceipt&&!unacknowledgedTurns.has(active)", "read-only receipt confirmed")
                 release.set()
                 self.release.set()
                 b.expect(f"document.querySelector('#messages').textContent.includes({json.dumps(text)})&&"
                          f"document.querySelector('#prompt').value==={json.dumps(revised if edited else '')}&&"
                          "!document.querySelector('#send').disabled",
                          "valid POST should preserve exact later edits or clear unchanged input")
+                if same_again:
+                    b.expect("$('notice').textContent.includes('同文草稿')&&$('notice').textContent.includes('尚未再次发送')",
+                             "distinct saved receipt and still-unsent draft are explained")
                 if proposal:
                     b.expect("!document.querySelector('#proposalTray').hidden&&"
                              "!!document.querySelector('#proposalList button')",
@@ -124,7 +139,9 @@ class DirectChatReceipt(DashboardPollWebKit):
 
         self.assertEqual(proposals, [(200, "proposal" if proposal else "abstain")])
         self.assertEqual(self.turns, [] if proposal else [(path + "/turns", 200)])
-        self.assertEqual(reads, [])
+        self.assertEqual(len(reads), int(read_confirm))
+        if reads:
+            self.assertTrue(reads[0].startswith(path + "/turns/"))
         self.assertEqual([m["text"] for m in self.api.request(path)["messages"]
                           if m["role"] == "user"], [text])
         self.assertEqual(self.api.request(BASE + "/threads/" + sibling)["messages"], [])
@@ -132,6 +149,15 @@ class DirectChatReceipt(DashboardPollWebKit):
             self.assertEqual([item["state"] for item in self.api.request(path + "/proposals")["proposals"]],
                              ["pending"])
             self.assertEqual(self.api.request(BASE)["followups"], [])
+
+    def test_direct_turn_same_value_new_draft(self):
+        self.exercise(same_again=True)
+
+    def test_check_turn_same_value_new_draft(self):
+        self.exercise(same_again=True, read_confirm=True)
+
+    def test_pending_proposal_same_value_new_draft(self):
+        self.exercise(same_again=True, proposal=True)
 
     def test_direct_turn_edited_whitespace(self):
         self.exercise()
@@ -155,6 +181,7 @@ class DirectChatReceipt(DashboardPollWebKit):
 if __name__ == "__main__":
     private_display()
     suite = unittest.TestSuite(DirectChatReceipt(name) for name in (
+        "test_direct_turn_same_value_new_draft", "test_check_turn_same_value_new_draft", "test_pending_proposal_same_value_new_draft",
         "test_direct_turn_edited_whitespace", "test_direct_turn_unedited",
         "test_direct_proposal_edited_whitespace_keeps_focus", "test_direct_proposal_unedited_focuses_review",
         "test_direct_proposal_does_not_move_other_editor", "test_direct_proposal_send_button_focuses_review"))

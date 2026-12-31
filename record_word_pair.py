@@ -7,8 +7,10 @@ from attachment_evidence_packet import EvidencePacket
 from paired_docx import WordSection, render_word_pair
 
 WORD_PAIR_EXAMPLE = "生成两份 Word：核对「负责人」"
-_PREFIX = "生成两份 Word"
-_COMMAND = re.compile(r"生成两份 Word[：:] *核对「([^「」]{1,48})」[。]?")
+# Vary typography around the ASCII product name only. The literal field,
+# source manifest and sealed instruction remain exactly as the owner sent them.
+_PREFIX = re.compile(r"生成两份[ \u3000]*(?ai:word)")
+_COMMAND = re.compile(_PREFIX.pattern + r"[ \u3000]*[：:][ \u3000]*核对「([^「」]{1,48})」[。]?")
 WORD_PAIR_TITLES = ("原文核对报告", "待复核清单")
 WORD_PAIR_MAX_BYTES = 128 * 1024  # paired_docx has the tighter input bounds.
 _ACTION = {
@@ -32,7 +34,7 @@ class WordPairRequest(EvidencePacket):
     @classmethod
     def parse(cls, instruction, expected=None):
         text = instruction.strip()
-        if not text.startswith(_PREFIX):
+        if not _PREFIX.match(text):
             return None
         match = _COMMAND.fullmatch(text)
         if (match is None or expected is not None and (type(expected) is not int or not 2 <= expected <= 8)):

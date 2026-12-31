@@ -55,20 +55,20 @@ function excessRange(value) {
   return {excess, start, extra};
 }
 
-function exactText(text, max) {
-  return typeof text === 'string' && text.length <= max * 2 && Boolean(text.trim())
+function boundedText(text, max) {
+  return typeof text === 'string' && text.length <= max * 2
     && countScalars(text, max) !== null && encoder !== null && encoder.encode(text).length <= MAX_UTF8;
 }
 
 // Rich-text clipboards can leave only spacing, directional marks, joiners
 // or variation selectors. Do not create a visibly empty conversation turn.
-// This is a predicate on new drafts only: never strip characters from text.
-function hasDraftContent(text) {
+// This only classifies a draft or labels a reply; never strip its characters.
+function hasNonFormattingText(text) {
   return /[^\s\p{Default_Ignorable_Code_Point}]/u.test(text);
 }
 
 function sendableDraft(text) {
-  return exactText(text, MAX_INPUT) && hasDraftContent(text);
+  return boundedText(text, MAX_INPUT) && Boolean(text.trim()) && hasNonFormattingText(text);
 }
 
 function oneField(value, field) {
@@ -83,7 +83,10 @@ function unpack(value, mode) {
     if (value.status === 'offline' || value.status === 'model_unavailable') return [value.status, ''];
   }
   if (oneField(value, 'state') && STATES.has(value.state)) return [value.state === 'expired' ? 'denied' : value.state, ''];
-  if (mode === 'read' && oneField(value, 'text') && exactText(value.text, MAX_REPLY)) return ['text', value.text];
+  // Python's reply validator treats U+FEFF as data, unlike JS trim(). A
+  // bounded, already-received format mark is not an interrupted read.
+  if (mode === 'read' && oneField(value, 'text') && boundedText(value.text, MAX_REPLY)
+      && /[^\p{White_Space}\u001c-\u001f]/u.test(value.text)) return ['text', value.text];
   return ['unknown', ''];
 }
 
@@ -671,7 +674,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     const visibleIssue = composing ? null : view.draftIssue;
     // An empty editor is neutral. A committed spacing/format-only paste looks
     // blank, but has a character count and cannot be sent: explain why.
-    const visuallyEmpty = writable && !composing && view.draft.length > 0 && !hasDraftContent(view.draft);
+    const visuallyEmpty = writable && !composing && view.draft.length > 0 && !hasNonFormattingText(view.draft);
     elements.draft.setAttribute('aria-invalid', String(Boolean(visibleIssue || visuallyEmpty)));
     // The live editor owns uncommitted IME text and its selected range.
     // Status/reference changes can repaint without an input event (notably
@@ -695,10 +698,16 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     if (elements.questionTitle.textContent !== questionTitle) elements.questionTitle.textContent = questionTitle;
     const changedQuestion = elements.question.textContent !== view.question;
     if (changedQuestion) elements.question.textContent = view.question;
-    if (elements.reply.textContent !== view.reply) elements.reply.textContent = view.reply;
+    if (elements.reply.textContent !== view.reply) {
+      elements.reply.textContent = view.reply;
+      elements.replyTitle.textContent = view.reply && !hasNonFormattingText(view.reply)
+        ? '小蛙的回复（无可见文字）' : '小蛙的回复';
+    }
     if (elements.previousReply.textContent !== view.previousReply) {
       elements.previous.open = false;
       elements.previousReply.textContent = view.previousReply;
+      elements.previousTitle.textContent = view.previousReply && !hasNonFormattingText(view.previousReply)
+        ? '对照上一条回复（无可见文字）' : '对照上一条回复';
     }
     elements.previous.hidden = !view.previousReply;
     elements.returnToDraft.hidden = !writable;

@@ -47,6 +47,10 @@ O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)(半|整|一刻(?:钟)?|三刻(?:�
 SECOND_CLOCK = re.compile(
     rf"(?:—{{1,2}}|[–−/／])\s*(?:(?:{DATE.pattern})\s*)?"
     rf"(?:(?:{PERIOD.pattern})\s*)?(?:{COLON.pattern}|{O_CLOCK.pattern})")
+# In-turn corrections are separate clauses, not an edit to an existing reminder.
+TIME_REVISION = re.compile(
+    r"[,，;；]\s*(?:还是\s*)?(?P<verb>改到|改为|改成|推迟[至到]|顺延[至到]|提前[至到]|调整[至到])"
+    r"\s*(?P<when>[^,，;；]*)")
 # Only a separately delimited lead-time instruction changes a one-off
 # reminder. Embedded text like “核对提前30分钟的读数” remains the task.
 ADVANCE_CLAUSE = re.compile(r"[,，;；]\s*(?P<extra>(?:另外|同时|还要|也要|另|还|也|再)\s*)*提前\s*(?P<body>[^,，;；]*)")
@@ -580,6 +584,32 @@ def _reminder(text, now, tz):
         return _clarify("reminder", reason)
     if not task:
         return _clarify("reminder", "reminder_text_required")
+    revisions = []
+    for change in TIME_REVISION.finditer(task):
+        when = change["when"].strip().removesuffix("吧").rstrip()
+        dated = DATE.match(when)
+        if not dated and not any(p.match(when) for p in (PERIOD, COLON, O_CLOCK)):
+            continue  # e.g. “改到二楼会议室” is ordinary task text.
+        # A clock with no date can only correct the original civil date.
+        # Never infer a midnight rollover merely from the direction verb.
+        stamp = when if dated else due.astimezone(tz).date().isoformat() + " " + when
+        revised, rest, error = _time_prefix(stamp, now, tz)
+        if rest.startswith("的") and len(rest) > 1:
+            continue  # “改到14:30的申请表” names an item, not a new alarm.
+        revisions.append((change, revised, rest, error))
+    if revisions:
+        change, revised, rest, error = revisions[0]
+        if len(revisions) != 1 or change.end() != len(task) or ADVANCE_CLAUSE.search(task[:change.start()]):
+            return _clarify("reminder", "single_time_required")
+        if error or rest:
+            return _clarify("reminder", error or "single_time_required")
+        if ((change["verb"].startswith(("推迟", "顺延")) and revised <= due)
+                or (change["verb"].startswith("提前") and revised >= due)):
+            return _clarify("reminder", "single_time_required")
+        task = task[:change.start()].rstrip()
+        if not task:
+            return _clarify("reminder", "reminder_text_required")
+        due = revised
     offsets = [m for m in ADVANCE_CLAUSE.finditer(task)
                if ("提醒" in m["body"] or ADVANCE_AMOUNT.fullmatch(m["body"].strip())
                    or ADVANCE_UNCERTAIN.match(m["body"].strip()))]

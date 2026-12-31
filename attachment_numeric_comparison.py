@@ -54,6 +54,21 @@ def _quantity(value):
     return Decimal(number), units
 
 
+def _count_rank_problem(field, number, units):
+    # Only these exact labels denote cardinalities. Generic 数量, 库存 and
+    # fields such as 人数变化率 may be fractional, signed or measured by weight.
+    folded = field.casefold()
+    if folded not in ("人数", "headcount", "设备数量"):
+        return None
+    prefix, suffix = units
+    allowed = (None, "台", "件", "个") if folded == "设备数量" else (None, "人", "个")
+    if prefix is not None or suffix not in allowed:
+        return "原文单位不适用于这个计数字段，不能据此排名。"
+    if number < 0 or number != number.to_integral_value():
+        return "这个计数字段需要非负整数，不能据此排名。"
+    return None
+
+
 def _unit_key(units):
     # Position is not a different currency. Keep actual notation on the
     # record for citations/diagnostics; never equate a symbol, alias or FX.
@@ -204,6 +219,8 @@ class NumericComparison(EvidencePacket):
                 problems.append(f"数值或单位格式不支持 · {hit.reference()}\nSHA-256：{hit.digest}")
                 continue
             number, units = parsed
+            if reason := _count_rank_problem(self.field, number, units):
+                problems.append(f"{hit.reference()}：{reason}\nSHA-256：{row.sha256}")
             records.append((row, number, units))
 
         if len({_unit_key(units) for _, _, units in records}) > 1:

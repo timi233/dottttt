@@ -39,7 +39,7 @@ def exercise(folder, mode):
                 return {**result, "thread":{**result["thread"],"id":neighbor}}
         if path == ROUTE and data is not None:
             confirmed.append(result)
-            if mode in ("after-edit", "navigate"):
+            if mode in ("after-edit", "same-replacement", "navigate"):
                 held.set()
                 if not unhold.wait(4):
                     raise AssertionError("fixture release not received")
@@ -56,9 +56,21 @@ def exercise(folder, mode):
         nonlocal phase, permit_read, neighbor
         if not app.snapshot:
             return False
-        if mode in ("after-edit", "navigate") and phase == 2 and held.is_set() and not unhold.is_set():
+        if mode in ("after-edit", "same-replacement", "navigate") and phase == 2 and held.is_set() and not unhold.is_set():
             if mode == "after-edit":
                 app.compose.insert("end-1c", "\n ")
+                unhold.set()
+            elif mode == "same-replacement":
+                # The response is already committed but has not reached Tk.
+                # Replace the whole input with the same clipboard body.
+                e = app.compose
+                e.focus_force()
+                app.root.update()
+                e.clipboard_clear()
+                e.clipboard_append(RAW)
+                e.event_generate("<Control-a>")
+                e.event_generate("<Control-v>")
+                case.assertEqual(e.get("1.0", "end-1c"), RAW)
                 unhold.set()
             elif app.chat_id is None:
                 app.threads.selection_set(0)
@@ -155,12 +167,28 @@ def exercise(folder, mode):
             return False
         case.assertEqual(app.chat_id, key)
         case.assertIn(TEXT,app.history.get("1.0","end-1c"))
-        case.assertEqual(app.compose.get("1.0","end-1c"), RAW + "\n " if mode == "after-edit" else "")
+        expected = RAW if mode == "same-replacement" else RAW + "\n " if mode == "after-edit" else ""
+        case.assertEqual(app.compose.get("1.0","end-1c"), expected)
+        if mode == "success":
+            app.compose.focus_force()
+            app.root.update()
+            app.compose.event_generate("<<Undo>>")
+            app.root.update()
+            case.assertEqual(app.compose.get("1.0","end-1c"), "", "old sent text returned into the next draft")
+            app.compose.insert("1.0", "新的未发内容")
+            app.compose.event_generate("<<Undo>>")
+            app.root.update()
+            case.assertEqual(app.compose.get("1.0", "end-1c"), "")
+            app.compose.event_generate("<<Redo>>")
+            app.root.update()
+            case.assertEqual(app.compose.get("1.0", "end-1c"), "新的未发内容")
+            case.assertEqual(trace, [ROUTE])
+            app.compose.delete("1.0", "end")
         return True
 
     try:
         with patch.object(AssistantAPI,"request",request):
-            case.run_app(folder / "first.sqlite", driver, discard_verified_text=mode in ("after-edit","review","navigate"))
+            case.run_app(folder / "first.sqlite", driver, discard_verified_text=mode in ("after-edit","same-replacement","review","navigate"))
     finally:
         unhold.set()
 
@@ -356,6 +384,9 @@ class NativeAtomicFirstOffline(TestCase):
 
     def test_keyboard_reaches_offline_button_after_original_controls(self):
         self.scenario("keyboard")
+
+    def test_new_identical_clipboard_draft_survives_delayed_receipt(self):
+        self.scenario("same-replacement")
 
     def test_edited_raw_draft_survives_success(self):
         self.scenario("after-edit")

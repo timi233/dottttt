@@ -2379,6 +2379,8 @@ class AssistantWindow:
         # can retire this page-memory gate.
         self._explicit_unbound_draft = False
         self._first_offline_pending = None  # in-memory exact owner action, never auto-replayed
+        self._first_offline_draft_edited = False
+        self._restoring_chat_draft = False
         self._first_offline_epoch_retired = False
         self._first_offline_abandoned = False
         self._auto_create_unconfirmed = False
@@ -3426,12 +3428,17 @@ class AssistantWindow:
         self._show_attachment_widget(self.attachment_relation_plan, relation is not None, side="left", padx=(4, 0))
 
     def _relation_editor_changed(self, invocation, _op):
-        if self._relation_plan_window is None:
+        pending_unbound = (self._first_offline_pending is not None and self.chat_id is None
+                           and not self._restoring_chat_draft)
+        if self._relation_plan_window is None and not pending_unbound:
             return
         command = self.root.tk.call("lindex", invocation, 1)
         if command in ("insert", "delete", "replace") or (
                 command == "edit" and self.root.tk.call("lindex", invocation, 2) in ("undo", "redo")):
-            self._dismiss_relation_plan()
+            if pending_unbound:
+                self._first_offline_draft_edited = True
+            if self._relation_plan_window is not None:
+                self._dismiss_relation_plan()
 
     def _relation_tab_changed(self):
         # Two queued tab events may both observe the final chat tab.
@@ -6163,9 +6170,14 @@ class AssistantWindow:
         self.paint_tracked_turn()
         self.render_chat_proposal()
         if changed_chat:
-            self.compose.delete("1.0", "end")
             draft = self.typed.pop(None, "") if unbound else self.typed.get(identifier, "")
-            self.compose.insert("1.0", draft)
+            # Restoring this slot into the shared widget isn't a new user edit.
+            self._restoring_chat_draft = True
+            try:
+                self.compose.delete("1.0", "end")
+                self.compose.insert("1.0", draft)
+            finally:
+                self._restoring_chat_draft = False
             position = self._draft_positions.pop(identifier, None)
             if (draft and position and self._intro_snapshot_ok and position[0] == epoch
                     and (identifier is not None or (unbound and plain_unbound))
@@ -6978,21 +6990,22 @@ class AssistantWindow:
                 and not self.threads.curselection()):
             self.chat_id = req.thread
             self._explicit_unbound_draft = False
-            if self.compose.get("1.0", "end-1c") == req.raw:
+            if not self._first_offline_draft_edited and self.compose.get("1.0", "end-1c") == req.raw:
                 self.compose.delete("1.0", "end")
+                self.compose.edit_reset()
             self.history_number += 1
             self.write_history(doc["messages"])
             self.load_tracked_turn(req.thread)
         elif self.chat_id is None:
             # The user has returned to the local slot in a newer visit.
             # Confirming the old receipt must not steal that new selection.
-            if self.compose.get("1.0", "end-1c") == req.raw:
+            if not self._first_offline_draft_edited and self.compose.get("1.0", "end-1c") == req.raw:
                 self.compose.delete("1.0", "end")
                 self.compose.edit_reset()
             elif self.compose.get("1.0", "end-1c"):
                 self._auto_create_unconfirmed = self._first_offline_abandoned = True
             self.status.set("已核对旧首发已保存；没有切换会话或重发。当前编辑保留。")
-        elif self.typed.get(None) == req.raw:
+        elif not self._first_offline_draft_edited and self.typed.get(None) == req.raw:
             self.typed.pop(None, None)
         elif self.typed.get(None):
             self._auto_create_unconfirmed = self._first_offline_abandoned = True
@@ -7041,6 +7054,7 @@ class AssistantWindow:
         req = _FirstOfflineSend(self.snapshot["memory_create_epoch"], operation, thread,
                                 brief(text, 32), text, raw, self._attachment_selection_revision)
         self._first_offline_epoch_retired = False
+        self._first_offline_draft_edited = False
         self._first_offline_pending = req
         payload = {"operation_id": req.operation, "epoch": req.epoch, "title": req.title,
                    "text": req.text, "timezone": zone}
