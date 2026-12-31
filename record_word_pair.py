@@ -1,5 +1,6 @@
 """One explicit desktop-only request for two independent, verified reports."""
 from dataclasses import dataclass
+from hashlib import sha256
 import re
 
 from attachment_evidence_packet import EvidencePacket
@@ -40,8 +41,15 @@ class WordPairRequest(EvidencePacket):
 
     def outputs(self, task_id, *, expected):
         rows = self.rows(expected=expected)
-        report = [f"逐份核对字段「{self.field}」。仅报告原文，不推断事实。"]
-        followup = [f"以下仅列「{self.field}」待人工复核的项，不是新建待办。"]
+        # A detached all-clear checklist otherwise looks identical across tasks.
+        # This public comparison label is not a task handle or a source proof.
+        if type(task_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", task_id):
+            raise ValueError("invalid task id")
+        digest = sha256(b"workbench-word-pair:v1:" + task_id.encode("ascii")).hexdigest()
+        pair_code = " ".join(digest[i:i + 8] for i in range(0, len(digest), 8))
+        identity = f"原件 {len(rows)} 份；文档配对码：{pair_code}"
+        report = [f"逐份核对字段「{self.field}」。仅报告原文，不推断事实。{identity}"]
+        followup = [f"以下仅列「{self.field}」待人工复核的项，不是新建待办。{identity}"]
         keep_with_next = []
         followup_keep = []
         for row in rows:

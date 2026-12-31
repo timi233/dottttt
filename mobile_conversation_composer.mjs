@@ -37,8 +37,11 @@ function countScalars(text, max) {
 const graphemes = typeof globalThis.Intl?.Segmenter === 'function'
   ? new Intl.Segmenter(undefined, {granularity: 'grapheme'}) : null;
 function excessRange(value) {
-  if (value.length > MAX_INPUT * 2) return null;
-  const size = countScalars(value, MAX_INPUT * 2);
+  // Bound review by Unicode scalars regardless of how many UTF-16 units
+  // they occupy. Oversize pastes still bail out before segmentation.
+  const reviewLimit = MAX_INPUT * 2;
+  if (value.length > reviewLimit * 2) return null;
+  const size = countScalars(value, reviewLimit);
   if (size === null || size <= MAX_INPUT) return null;
   const excess = size - MAX_INPUT;
   if (!graphemes) return {excess, start: null};
@@ -622,7 +625,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
   elements.selectExcess.addEventListener('click', () => {
     const editor = elements.draft;
     if (elements.selectExcess.hidden || composing || editor.disabled || editor.readOnly ||
-        machine.getView().draftIssue !== 'length' || editor.value.length > MAX_INPUT * 2) return;
+        machine.getView().draftIssue !== 'length') return;
     const value = editor.value;
     const range = excessRange(value);
     if (!range || range.start === null) return;

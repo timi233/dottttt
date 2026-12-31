@@ -52,8 +52,10 @@ class WordDeliveryReturn(TestCase):
                 task, marker = matches[0]
                 b.expect(f"batchRow.dataset.inlineBatch==='{task}'&&document.activeElement===report",
                          'wrong batch report or focus lost on download')
+                digest = sha256(b'workbench-word-pair:v1:' + task.encode('ascii')).hexdigest()
+                identity = '原件 2 份；文档配对码：' + ' '.join(digest[i:i + 8] for i in range(0, 64, 8))
                 self.assertEqual(paragraphs, (
-                    '原文核对报告', '逐份核对字段「负责人」。仅报告原文，不推断事实。',
+                    '原文核对报告', '逐份核对字段「负责人」。仅报告原文，不推断事实。' + identity,
                     f'附件 1 · {marker}甲.txt · 第 1 行 · 原文字段值：A',
                     '原件 SHA-256：' + sha256('负责人：A'.encode()).hexdigest(),
                     f'附件 2 · {marker}乙.txt：无法确认可引用的值。',

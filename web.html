@@ -809,7 +809,7 @@ function drawXlsxCitations(task,withheld){
 }
 // A filename match can belong to several received files in one row. Show the
 // rest on request without opening the task or fetching any original.
-function drawMatchedFiles(row,names){
+function drawMatchedFiles(row,names,query){
  let panel=row.querySelector('.matched-files');
  if(names.length<2){panel?.remove();return;}
  if(!panel){
@@ -819,7 +819,16 @@ function drawMatchedFiles(row,names){
  const [summary,list]=panel.children;
  const title='查看 '+names.length+' 个匹配文件名';
  if(summary.textContent!==title)summary.textContent=title;
- if(list.childElementCount===names.length&&names.every((n,i)=>list.children[i].textContent===n))return;
+ const count=list.childElementCount,sameQuery=panel.matchedFileQuery===query;
+ panel.matchedFileQuery=query;
+ const prefix=count<=names.length&&Array.from(list.children).every((li,i)=>li.textContent===names[i]);
+ if(prefix&&count===names.length)return;
+ // A new receipt in this task must not close the owner's disclosure or
+ // detach a filename they are selecting to copy. Only append within the same query.
+ if(sameQuery&&count&&prefix){
+  for(let i=count;i<names.length;i++)line(list,names[i]);
+  return;
+ }
  panel.open=false;list.replaceChildren();
  for(const name of names)line(list,name);
 }
@@ -887,7 +896,7 @@ function drawTaskList(){
   const button=row.firstElementChild;
   button.setAttribute('aria-current',String(selected===id));button.disabled=busy;
   if(button.textContent!==label)button.textContent=label;
-  drawMatchedFiles(row,matchedNames);
+  drawMatchedFiles(row,matchedNames,query);
   if(row!==cursor)list.insertBefore(row,cursor);
   cursor=row.nextElementSibling;
  }

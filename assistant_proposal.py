@@ -41,6 +41,12 @@ CLOCK_ZONE = re.compile(
     r"(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)/[a-z0-9_+/-]+"
     r"|[+-][0-9]", re.I | re.ASCII)
 O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)(半|整|一刻(?:钟)?|三刻(?:钟)?|{NUMBER}分?)?")
+# Printed en/em dashes (including Chinese double em dash), minus, and
+# slashes indicate a window/alternative only when followed by a second
+# clock. A leading dash in a note or slash in a path stays literal.
+SECOND_CLOCK = re.compile(
+    rf"(?:—{{1,2}}|[–−/／])\s*(?:(?:{DATE.pattern})\s*)?"
+    rf"(?:(?:{PERIOD.pattern})\s*)?(?:{COLON.pattern}|{O_CLOCK.pattern})")
 # Only a separately delimited lead-time instruction changes a one-off
 # reminder. Embedded text like “核对提前30分钟的读数” remains the task.
 ADVANCE_CLAUSE = re.compile(r"[,，;；]\s*(?P<extra>(?:另外|同时|还要|也要|另|还|也|再)\s*)*提前\s*(?P<body>[^,，;；]*)")
@@ -347,6 +353,8 @@ def _time_prefix(text, now, tz):
     meridiem, tail, reason = _clock_tail(rest[clock.end():], day)
     if reason:
         return None, tail, reason
+    if SECOND_CLOCK.match(tail):
+        return None, tail, "single_time_required"
     hour, minutes, reason = _clock_values(clock, colon, period, implied, meridiem)
     if reason:
         return None, tail, reason

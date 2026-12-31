@@ -34,21 +34,31 @@ _RULES = ("仅对照平铺 TXT、LOG 或 MD 中逐行书写的“字段：值”
           "只接受十进制数值，比较时忽略合法的千位逗号；单位须完全相同或全部未标注。"
           "不推断或换算单位、币种、税费和口径，不判断哪份有效或更值得选。未调用模型。")
 _INTEGER = r"(?:0|[1-9][0-9]{0,14}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})"
+# Only explicit uppercase currency codes used by the existing suffix grammar.
+_ISO_CODES = ("CNY", "USD", "EUR", "GBP")
+_ISO = "|".join(_ISO_CODES)
 _NUMBER = re.compile(
-    rf"(?P<prefix>[¥￥€$])? *(?P<number>[+−-]?{_INTEGER}(?:\.[0-9]{{1,8}})?)"
-    r"(?: *(?P<suffix>万元|元|人|台|件|个|份|CNY|RMB|USD|EUR|GBP|kg|g|mm|cm|m|%|％))?",
+    rf"(?:(?P<code>{_ISO}) +|(?P<prefix>[¥￥€$])? *)(?P<number>[+−-]?{_INTEGER}(?:\.[0-9]{{1,8}})?)"
+    rf"(?: *(?P<suffix>万元|元|人|台|件|个|份|{_ISO}|RMB|kg|g|mm|cm|m|%|％))?",
 )
 
 
 def _quantity(value):
     matched = _NUMBER.fullmatch(value)
-    if not matched or (matched["prefix"] and matched["suffix"]):
+    if not matched or ((matched["prefix"] or matched["code"]) and matched["suffix"]):
         return None
-    units = matched["prefix"], matched["suffix"]
+    units = matched["prefix"] or matched["code"], matched["suffix"]
     # U+2212 is a minus sign, unlike an en dash or a range separator.
     # Normalize only the bounded comparison key, never the source witness.
     number = matched["number"].replace("−", "-").replace(",", "")
     return Decimal(number), units
+
+
+def _unit_key(units):
+    # Position is not a different currency. Keep actual notation on the
+    # record for citations/diagnostics; never equate a symbol, alias or FX.
+    prefix, suffix = units
+    return (None, prefix) if prefix in _ISO_CODES else units
 
 
 _COUNT_FIELDS = frozenset(("数量", "设备数量", "人数", "件数", "count", "quantity", "headcount"))
@@ -192,7 +202,7 @@ class NumericComparison(EvidencePacket):
             number, units = parsed
             records.append((row, number, units))
 
-        if len({units for _, _, units in records}) > 1:
+        if len({_unit_key(units) for _, _, units in records}) > 1:
             for row, _, units in records:
                 prefix, suffix = units
                 label = f"单位前缀 {prefix}" if prefix else f"单位后缀 {suffix}" if suffix else "未标注单位"

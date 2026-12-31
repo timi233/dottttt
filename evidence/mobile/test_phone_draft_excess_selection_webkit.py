@@ -123,6 +123,24 @@ class ExcessSelection(unittest.TestCase):
                     self.assertEqual([selected,remainder],[cluster,""],"do not leave a clipped display character")
                     b.expect("q('draft').value===okHead && !q('send').disabled","only user deletion changed the draft")
                     self.assertEqual(wire,wire_before)
+            # The limit is 8000 characters, not 8000 UTF-16 code units.
+            # A paste of supplementary ideographs needs the same actionable
+            # correction as BMP Chinese text, at either ordinary phone width.
+            for width,height in ((320,568),(390,844)):
+                with self.subTest(supplementary_width=width):
+                    b.size(width,height)
+                    b.act("window.rare='𠮷'.repeat(8000);type(rare+'末');q('draft').focus()")
+                    self.assertEqual(device_input.read("q('trimNote').textContent+'|'+q('selectExcess').hidden",
+                                                       "visible excess action"), "还需删减 1 字。|false")
+                    b.activate("[data-el=selectExcess]")
+                    b.expect("q('draft').value===rare+'末'&&q('draft').selectionStart===16000&&"
+                             "q('draft').selectionEnd===16001&&q('send').disabled", "only final scalar selected")
+                    key = device_input.keysym(device_input.d,0xff08)
+                    self.assertTrue(device_input.key(device_input.d,key,1,0) and device_input.key(device_input.d,key,0,0))
+                    device_input.sync(device_input.d,0)
+                    b.expect("q('draft').value===rare&&!q('send').disabled&&!q('count').hidden&&"
+                             "q('count').textContent==='0 字可用'", "8000 supplementary ideographs survive unchanged")
+                    self.assertEqual(wire,wire_before)
             # No selection guessed when the counter cannot verify an exact excess.
             b.act("type('注'.repeat(16001))")
             b.expect("q('send').disabled&&q('selectExcess').hidden","unmeasured draft is not given an exact selection")

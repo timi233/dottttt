@@ -73,6 +73,41 @@ class NativeThreadFinder(unittest.TestCase):
         open_selected = next(w for w in controls if w.winfo_class() == "TButton" and w.cget("text") == "打开会话")
         return window, find("TEntry"), find("Listbox"), open_selected
 
+    def test_replace_own_multiline_draft_with_select_all(self):
+        if self.root.tk.call("tk", "windowingsystem") != "x11":
+            self.skipTest("X11 Text key bindings")
+        self.root.geometry("700x500")
+        self.root.update()
+        self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), (700, 500))
+        editor = self.app.compose
+        self.app.activate(self.b)
+        self.settle(lambda: self.app.chat_id == self.b and not self.app.active)
+        editor.insert("1.0", "留在 B，不要改")
+        self.app.activate(self.a)
+        self.settle(lambda: self.app.chat_id == self.a and not self.app.active)
+        self.assertTrue(all(data is None for _, data in self.paths))
+        self.paths.clear()
+        editor.focus_force()
+        self.root.update()
+        draft = "第一段只在 A\n中段准备改写\n最后的要求👩‍🔬"
+        editor.delete("1.0", "end")
+        editor.insert("1.0", draft)
+        editor.mark_set("insert", "2.2")
+        editor.event_generate("<Control-a>")
+        self.root.update()
+        self.assertEqual(tuple(map(str, editor.tag_ranges("sel"))),
+                         ("1.0", editor.index("end-1c")), "select-all did not select precisely the whole draft")
+        editor.event_generate("<KeyPress-x>")
+        self.root.update()
+        self.assertEqual(editor.get("1.0", "end-1c"), "x")
+        self.assertEqual(self.app.chat_id, self.a)
+        self.assertEqual(self.paths, [], "editing a local draft must not send or fetch anything")
+        for ident, body in ((self.b, "留在 B，不要改"), (self.a, "x")):
+            self.app.activate(ident)
+            self.settle(lambda: self.app.chat_id == ident and not self.app.active)
+            self.assertEqual(editor.get("1.0", "end-1c"), body)
+        self.assertTrue(all(data is None for _, data in self.paths))
+
     def test_search_cancel_and_open_one_of_two_same_title_threads(self):
         # Ordinary rows now carry an exact, visible identity cue as well.
         # The finder must still match the full unshortened titles.

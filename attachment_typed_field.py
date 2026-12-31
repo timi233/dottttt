@@ -743,7 +743,7 @@ def check_mixed_count(request, originals, *, sealed_manifest):
 
 def check_mixed_numeric(request, originals, *, sealed_manifest):
     """Rank raw decimal field values, not guessed currencies or economic suitability."""
-    from attachment_numeric_comparison import NumericComparison, _quantity
+    from attachment_numeric_comparison import NumericComparison, _quantity, _unit_key
 
     if type(request) is not NumericComparison or type(request.highest) is not bool:
         return FieldCheck("unavailable", "")
@@ -776,7 +776,7 @@ def check_mixed_numeric(request, originals, *, sealed_manifest):
             problems.append(where + "：币种标记有歧义，请先明确原文币种。")
             continue
         records.append((number, units, where, value, slot))
-    if len({units for _, units, _, _, _ in records}) > 1:
+    if len({_unit_key(units) for _, units, _, _, _ in records}) > 1:
         problems.append("单位不一致；不换算，也不补全未标注的单位或币种。")
         problems.extend(_unit_location(where, *units) for _, units, where, _, _ in records)
     if problems:

@@ -2396,6 +2396,19 @@ class AssistantWindow:
         self.compose.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
         if root.tk.call("tk", "windowingsystem") == "x11":
             self.compose.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
+            # On X11 the Text class maps Ctrl+A to beginning-of-line. A
+            # desktop select-all followed by typing should replace the draft,
+            # not leave its earlier instructions in the composer.
+            def select_draft(_event):
+                editor = self.compose
+                end = editor.index("end-1c")
+                editor.tag_remove("sel", "1.0", "end")
+                editor.tag_add("sel", "1.0", end)
+                editor.mark_set("insert", end)
+                if editor.tk.call("info", "commands", "::tk::TextAnchor"):
+                    editor.mark_set(editor.tk.call("::tk::TextAnchor", editor), "1.0")
+                return "break"
+            self.compose.bind("<Control-a>", select_draft)
         self.compose.bind("<Control-Return>", lambda e: self.send_key())
         self.compose.bind("<KeyRelease>", lambda _: self._sync_mixed_field_example(), add="+")
         # Repaint callbacks alone cannot fence edit-then-undo or a late

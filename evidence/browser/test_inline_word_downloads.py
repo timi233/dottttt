@@ -27,12 +27,14 @@ ORIGINALS = (
 CASE = "test_two_downloads_have_exact_contents_in_only_the_original_chat"
 
 
-def expected_paragraphs():
+def expected_paragraphs(task):
+    digest = sha256(b"workbench-word-pair:v1:" + task.encode("ascii")).hexdigest()
+    identity = "原件 3 份；文档配对码：" + " ".join(digest[i:i + 8] for i in range(0, 64, 8))
     first, missing, third = [sha256(data).hexdigest() for data in ORIGINALS]
     return (
         (
             "原文核对报告",
-            "逐份核对字段「负责人」。仅报告原文，不推断事实。",
+            "逐份核对字段「负责人」。仅报告原文，不推断事实。" + identity,
             "附件 1 · 同名.txt · 第 1 行 · 原文字段值：合成甲",
             f"原件 SHA-256：{first}",
             "附件 2 · 同名.txt：无法确认可引用的值。",
@@ -41,7 +43,7 @@ def expected_paragraphs():
             f"原件 SHA-256：{third}",
         ),
         (
-            "待复核清单", "以下仅列「负责人」待人工复核的项，不是新建待办。",
+            "待复核清单", "以下仅列「负责人」待人工复核的项，不是新建待办。" + identity,
             "附件 2 · 同名.txt：请补齐原件中的字段。",
             f"原件 SHA-256：{missing}",
         ),
@@ -200,7 +202,7 @@ class InlineWordDownloads(unittest.TestCase):
             blobs.append(blob)
 
         self.assertTrue(blobs[0] != blobs[1], "Word packages must be independent")
-        self.assertEqual(tuple(map(read_docx, blobs)), expected_paragraphs())
+        self.assertEqual(tuple(map(read_docx, blobs)), expected_paragraphs(task))
         expect(page).to_have_url(origin + "/assistant")
 
         select(other)
