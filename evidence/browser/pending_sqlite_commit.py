@@ -74,7 +74,7 @@ def _thread_cpu_ns():
 
 class PendingCommit:
     def __init__(self, label):
-        if label not in ("create", "explicit link"):
+        if label not in ("create", "first turn", "explicit link"):
             raise ValueError("unknown test operation")
         self.label = label
         self.guard = Lock()

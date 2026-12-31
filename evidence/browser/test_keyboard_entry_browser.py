@@ -105,6 +105,7 @@ def trace_first_turn(test):
         create_sample = create_peers = None
         admission = AdmissionOutcome()
         create_commit = PendingCommit("create")
+        turn_commit = PendingCommit("first turn")
         receive, reply = Handler.do_POST, Handler.reply
 
         def sample_create(ident):
@@ -190,7 +191,8 @@ def trace_first_turn(test):
                     return phase("store-" + operation, create_commit.observe, args[0]._db,
                                  original, *args, **kwargs)
                 if operation == "begin_turn" and wire.first_turn:
-                    return phase("store-" + operation, admission.observe, original, *args, **kwargs)
+                    return phase("store-" + operation, admission.observe, turn_commit.observe,
+                                 args[0]._db, original, *args, **kwargs)
                 return phase("store-" + operation, original, *args, **kwargs)
 
             return checkpoint
@@ -213,6 +215,8 @@ def trace_first_turn(test):
                 queue_sample = _stack(work.ident) if work.is_alive() else "worker stopped"
                 error.add_note("First create durable operation: " + create_commit.after_failure())
                 error.add_note("First create timing: " + create_commit.cpu_snapshot())
+                error.add_note("First turn durable operation: " + turn_commit.after_failure())
+                error.add_note("First turn timing: " + turn_commit.cpu_snapshot())
                 if create_peers is not None:
                     error.add_note("Same-service peers at the two-second create sample: " + create_peers)
                 error.add_note("Same service's queue worker stack at failed assertion: " + queue_sample +

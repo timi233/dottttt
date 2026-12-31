@@ -8,7 +8,9 @@ from tempfile import TemporaryDirectory
 from threading import Event, get_ident
 from time import monotonic, sleep
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from uuid import uuid4
 
 from test_proposal_http import request
 from test_task_alerts import running_httpd
@@ -67,6 +69,55 @@ class PendingCommitTests(TestCase):
                              r"create after failed gate timing: commit worker CPU_us=[0-9]+; cause unknown\n$")
             self.assertRegex(probe.cpu_snapshot(), r"^commit worker CPU_us=[0-9]+; cause unknown$")
             self.assertEqual(reader.execute("SELECT id FROM assistant_threads").fetchall(), [(reply["id"],)])
+
+    def test_first_keyboard_gate_attributes_late_commit_to_turn_not_finished_create(self):
+        # Exercise the actual failure observer around ordinary loopback HTTP;
+        # the page stub supplies callback registration only, not browser proof.
+        from evidence.browser import test_keyboard_entry_browser as keyboard
+        path = Path(self.enterContext(TemporaryDirectory())) / "private.sqlite"
+        with running_httpd(path) as service, closing(sqlite3.connect(path)) as reader:
+            probes, pending = {}, []
+            def probe(label):
+                probes[label] = PendingCommit(label)
+                return probes[label]
+            port = service.server_port
+            fixture = SimpleNamespace(page=Mock(), port=port, url=f"http://127.0.0.1:{port}",
+                                      workbench_worker=service.workbench.worker, errors=[], service=service)
+            fixture.page.evaluate.return_value = {}
+            with (ThreadPoolExecutor(max_workers=1) as pool, redirect_stdout(StringIO()) as output,
+                  patch.object(keyboard, "PendingCommit", side_effect=probe)):
+                @keyboard.trace_first_turn
+                def exercise(_):
+                    code, thread = request(port, "/api/assistant/threads", {"title": "Synthetic"})
+                    self.assertEqual(code, 200)
+                    self.assertIn("first turn", probes, "the second transaction has no dedicated observer")
+                    self.assertRegex(probes["create"].snapshot(), r"^commit returned, commit_ms=\d+$")
+                    self.assertEqual(probes["first turn"].snapshot(), "operation not entered")
+                    reader.execute("BEGIN")
+                    reader.execute("SELECT id FROM assistant_threads").fetchall()
+                    pending.append(pool.submit(request, port, "/api/assistant/threads/" + thread["id"] + "/turns",
+                                               {"id": str(uuid4()), "text": "synthetic private turn"}))
+                    until = monotonic() + 2
+                    while not probes["first turn"].snapshot().startswith("inside commit;") and monotonic() < until:
+                        sleep(.005)
+                    self.assertFalse(pending[0].done())
+                    raise RuntimeError("controlled gate")
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "controlled gate") as caught:
+                        exercise(fixture)
+                    notes = "\n".join(caught.exception.__notes__)
+                    self.assertRegex(notes, r"First create durable operation: commit returned, commit_ms=\d+")
+                    self.assertRegex(notes, r"First turn durable operation: inside commit; cause unknown, commit_ms=\d+")
+                    self.assertIn("First turn timing: commit worker CPU sample unavailable", notes)
+                finally:
+                    reader.rollback()
+                code, reply = pending[0].result(3)
+                self.assertEqual(code, 200)
+                self.assertEqual([m["text"] for m in reply["messages"] if m["role"] == "user"], ["synthetic private turn"])
+                self.assertRegex(output.getvalue(), r"first turn after failed gate: commit returned, commit_ms=\d+")
+                self.assertRegex(output.getvalue(), r"first turn after failed gate timing: commit worker CPU_us=\d+; cause unknown")
+                self.assertNotIn("synthetic private turn", notes + output.getvalue())
+                self.assertNotIn("create after failed gate:", output.getvalue())
 
     def test_same_service_sample_distinguishes_actual_shared_reader_and_foreign_peer(self):
         path = Path(self.enterContext(TemporaryDirectory()))

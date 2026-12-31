@@ -4,17 +4,17 @@
 
 ## 当前候选：能否交付
 
-**仍不能正式交付。** [R205 候选](https://github.com/timi233/dottttt/commit/433e43cedcd19a528ae1bbff95510b216ff1c40c) 托管验收已结束（北京时间 2027-01-01 06:02）。双 Linux 开发包通过，Windows 出现两项实际回归，不能认定四平台无失败。
+**仍不能正式交付。** [R207 候选](https://github.com/timi233/dottttt/commit/7872153a06e2044e2f1d231d90da7717eb1c6003) 托管验收已结束（北京时间 2027-01-01 07:02）。四平台普通回归零失败、双 Linux 开发包通过，但 Windows 首条消息仍有实际超时。
 
 | 平台 | 已核实 | 仍不能据此认定 |
 | --- | --- | --- |
-| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53040475151/job/164238414757) 2571 通过、371 条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53040475151/job/164238414942) 2508 通过、434 条件跳过，后续专项通过。两平台实际开发包 A→B→A 各 199/199：[Ubuntu](https://github.com/timi233/dottttt/actions/runs/53040475173/job/164238414478)、[Arch](https://github.com/timi233/dottttt/actions/runs/53040475173/job/164238414891)。 | Ubuntu 后续专项取消；无签名发行或实体机验收证明。 |
-| Windows x64 | [普通源码](https://github.com/timi233/dottttt/actions/runs/53040475162/job/164238414570) 3104 项、1944 通过、1159 条件跳过、1 失败：附件恢复的独立文字对话框中，小键盘 Enter 未关闭聚焦的取消按钮。[安装组](https://github.com/timi233/dottttt/actions/runs/53040475162/job/164238414761) 源码服务 Edge 31/32，合成手机 34/34、Word 3/3，独立安装 EXE 首发 2234 ms。 | Edge 首次会话创建超过 5 秒，断言失败时仍在 COMMIT（已历时 4484 ms，最终 7078 ms 才返回），尚未进入消息处理；原因未知，独立 EXE 成功不排除该失败。旧首写候选基线保护仍拒绝执行；workspace_not_proved。托管 Windows Server 管理员不是 Win11 标准用户或双构建真实升级回退。 |
-| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53040475151/job/164238414924) 2311 通过、778 条件跳过；真实安装专项 44 项、13 条件跳过、0 失败。[冻结包](https://github.com/timi233/dottttt/actions/runs/53040475118/job/164238414626) 已持句柄 4/4。 | 实际 Aqua 选择器仍为 rc=22, posted=0；无签名公证及分发验收。 |
+| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53048991383/job/164266469434) 2579 通过、371 条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53048991383/job/164266469120) 2516 通过、434 条件跳过；安装专项各 44 项、9 条件跳过、0 失败。两平台实际开发包 A→B→A 各 199/199：[Ubuntu](https://github.com/timi233/dottttt/actions/runs/53048991482/job/164266469754)、[Arch](https://github.com/timi233/dottttt/actions/runs/53048991482/job/164266469358)。 | 两平台后续专项取消；无签名发行或实体机验收证明。 |
+| Windows x64 | [普通源码](https://github.com/timi233/dottttt/actions/runs/53048991456/job/164266469919) 3112 项、1953 通过、1159 条件跳过、0 失败。[安装组](https://github.com/timi233/dottttt/actions/runs/53048991456/job/164266469656) 源码服务 Edge 31/32，合成手机 34/34、Word 3/3，独立安装 EXE 首发 3281 ms。 | Edge 空会话第一条消息超过 5 秒：创建会话请求耗时 4453 ms，其中 COMMIT 4016 ms；测试截止时首条消息仍在持久化，尚未显示已保存气泡。创建线程 CPU 时钟观测为 0 μs，不表示已证明 CPU 没有执行或定位了等待原因。独立 EXE 成功不排除失败。旧首写候选基线保护仍拒绝执行；workspace_not_proved。托管 Windows Server 管理员不是 Win11 标准用户或双构建真实升级回退。 |
+| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53048991383/job/164266469581) 2319 通过、778 条件跳过；实际安装专项 44 项、13 条件跳过、0 失败。[冻结包](https://github.com/timi233/dottttt/actions/runs/53048991579/job/164266469977) 已持句柄 4/4。 | 实际 Aqua 选择器仍为 rc=22, posted=0；无签名公证及分发验收。 |
 
 真实 iPhone Safari 同会话续聊、真实模型附件准确率、Win11 标准用户、已安装 Mac 原生归档以及合法签名发行仍是独立门槛；见[五个未放行项](#五个未放行项)。不以模拟设备、条件跳过或开发包代替成品验收。
 
-上一轮 [R204](https://github.com/timi233/dottttt/commit/72c25527c7e697efad58b2a4613025a4b1f97453) 四平台普通回归零失败，Windows 安装与双 Linux 199/199，Mac 先前非阻塞自连正向检查已通过真实托管复验，冻结包实际 Aqua 仍未通过。
+上一轮 [R206](https://github.com/timi233/dottttt/commit/707aa2acce3e09949668485dbad169f3bf1de5e1) 四平台普通回归零失败，Windows 之前的小键盘取消用例及 Edge 首发回执丢失用例在真实托管复验通过，Windows 安装与双 Linux 199/199，Mac Aqua 仍未通过。通过一次不代表间歇性首发超时根因已经修复。
 
 ### 历史对照：R181
 
