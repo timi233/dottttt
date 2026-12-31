@@ -81,9 +81,9 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div id="listSyncStatus" class="notice" role="status" aria-live="polite" aria-atomic="true"></div>
 <main>
 <aside class="rail" id="sessions" aria-labelledby="sessions-title"><h2 id="sessions-title" class="sectionlabel" tabindex="-1">会话</h2>
-<form id="newForm" class="stack"><label for="title" class="fieldlabel">新会话标题</label><input id="title" maxlength="120" placeholder="例如：周报讨论"><button type="submit" class="quiet" disabled>＋ 新建会话</button></form>
+<form id="newForm" class="stack"><label for="title" class="fieldlabel">新会话标题</label><input id="title" aria-describedby="threadTitleError" placeholder="例如：周报讨论"><small class="mutestatus" id="threadTitleError" role="status" hidden></small><button type="submit" class="quiet" disabled>＋ 新建会话</button></form>
 <div class="thread-filter stack"><label for="threadFilter" class="fieldlabel">查找历史会话</label><div class="thread-filter-entry">
-<input id="threadFilter" type="search" maxlength="160" autocomplete="off" spellcheck="false" aria-controls="threads" aria-describedby="threadFilterHint" placeholder="标题关键词或编号">
+<input id="threadFilter" type="search" autocomplete="off" spellcheck="false" aria-controls="threads" aria-describedby="threadFilterHint" placeholder="标题关键词或编号">
 <button id="threadFilterClear" class="quiet" type="button" aria-label="清除会话筛选" disabled>清除</button></div>
 <small id="threadFilterHint">只查已载入的标题、编号前8位或完整编号，不发送关键词。↓ 移到结果，Enter 打开。</small>
 <small id="threadFilterCount" role="status" aria-live="polite" aria-atomic="true">正在读取本机会话…</small></div>
@@ -5447,10 +5447,23 @@ async function makeThread(title){
  observedThreadIds.add(id);++version;state.threads=[created,...state.threads.filter(t=>idOf(t)!==id)];
  moveChatComposer(id,true);active=id;localActive(id);++historyVersion;resetProposals(id);resetTracked();resetLinkedTasks();messageKey='';msgList([]);draw();return id;
 }
-$('newForm').onsubmit=async e=>{e.preventDefault();if(!state.ready||sending||threadBusy)return;threadBusy=true;draw();
+// HTML maxlength counts UTF-16 units and can discard the suffix on paste.
+// Validate the exact trimmed name being submitted against the API's 160-code-point limit.
+function validManualThreadTitle(title){
+ const field=$('title'),status=$('threadTitleError'),n=Array.from(title).length;
+ const problem=title.includes('\0')?'标题不能包含空字符。':n>160?'标题有 '+n+' 字，最多 160 字。':'';
+ if(problem){field.setAttribute('aria-invalid','true');status.textContent=problem+'未新建会话。';status.hidden=false}
+ else{field.removeAttribute('aria-invalid');status.textContent='';status.hidden=true}
+ return !problem;
+}
+$('title').oninput=()=>{if($('title').hasAttribute('aria-invalid'))validManualThreadTitle($('title').value.trim())};
+$('newForm').onsubmit=async e=>{e.preventDefault();if(!state.ready||sending||threadBusy)return;
+ const title=$('title').value.trim()||'新会话';
+ if(!validManualThreadTitle(title)){$('title').focus();return}
+ threadBusy=true;draw();
  const button=$('newForm').querySelector('button'),label=button.textContent;
  button.textContent='正在新建…';say('正在新建会话，收到确认后会切换。');
- try{await makeThread($('title').value.trim()||'新会话');$('title').value='';say('已新建会话。');$('prompt').focus()}
+ try{await makeThread(title);$('title').value='';say('已新建会话。');$('prompt').focus()}
  catch(error){
   if(error.serverRejection&&error.status>=400&&error.status<500&&error.status!==408){say(error.message)}
   else{

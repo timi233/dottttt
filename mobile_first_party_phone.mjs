@@ -236,7 +236,7 @@ function mountAttachmentPanel() {
   const DISABLED = '此浏览器无法锁定本次上传，请换一个支持的浏览器。';
   const PICKER_CHANGED = '附件授权已变更。上次打开的选择未加入，请重新选择。';
   const ui = {};
-  for (const name of ['panel', 'count', 'progress', 'status', 'files', 'picker', 'choose', 'cancel', 'upload', 'retry', 'correction', 'remove-options', 'move-options']) {
+  for (const name of ['panel', 'count', 'progress', 'status', 'files', 'picker', 'choose', 'cancel', 'upload', 'retry', 'correction', 'remove-options', 'move-options', 'replace-options']) {
     ui[name] = document.getElementById('attachment-' + name);
   }
 
@@ -492,14 +492,17 @@ function mountAttachmentPanel() {
 
   function closeCorrection() {
     ui.correction.open = false;
-    for (const options of [ui['remove-options'], ui['move-options']])
+    for (const options of [ui['remove-options'], ui['move-options'], ui['replace-options']])
       if (options.hasChildNodes()) options.replaceChildren();
   }
 
   ui.correction.addEventListener('toggle', () => {
+    // Rebuilt or closed controls cannot receive a delayed replacement picker.
+    if (pendingPicker?.replacement) pendingPicker = null;
     const options = ui['remove-options'], moves = ui['move-options'];
     options.replaceChildren();
     moves.replaceChildren();
+    ui['replace-options'].replaceChildren();
     if (!ui.correction.open || ui.correction.hidden || !liveAccess() || started || phase !== 'review') return;
     // Only the explicit, current choice may clear a staged in-page reference.
     // An ordinal and byte count distinguish equal names without reading bytes.
@@ -508,6 +511,15 @@ function mountAttachmentPanel() {
     const stillCurrent = (choice, item, at) => choice.isConnected && ui.correction.open
       && !ui.correction.hidden && liveAccess() && access.scope === scope && phase === 'review'
       && !started && !transfer && files[at] === item;
+    ui['replace-options'].replaceChildren(...files.map((item, at) => {
+      const choice = document.createElement('button');
+      choice.type = 'button';
+      choice.textContent = '替换' + label(item, at);
+      choice.addEventListener('click', () => {
+        if (stillCurrent(choice, item, at)) select({at, id: item.id});
+      });
+      return choice;
+    }));
     // Reorder the original entries (including their upload event IDs), never
     // recreate them from matching filenames or read bytes in the review UI.
     moves.replaceChildren(...files.slice(1).map((item, before) => {
@@ -740,14 +752,16 @@ function mountAttachmentPanel() {
     }
   }
 
-  function select() {
+  function select(replacement = null) {
     if (!liveAccess() || started || !['idle', 'review'].includes(phase)) return;
     // Native file results may return after a scoped refresh, an owner
     // revoke/regrant, or a later chooser. Bind to the exact generation at
     // opening and use a distinct input so old events cannot borrow a new
     // selection's ticket. Reading bytes and upload remain explicit.
     const picker = ui.picker.cloneNode(false);
-    const request = {picker, scope: access.scope};
+    picker.multiple = !replacement;
+    picker.setAttribute('aria-label', replacement ? '为第 ' + (replacement.at + 1) + ' 份选择替换文件' : '为本批次选择附件');
+    const request = {picker, scope: access.scope, replacement};
     ui.picker.replaceWith(picker);
     ui.picker = picker;
     pendingPicker = request;
@@ -759,7 +773,7 @@ function mountAttachmentPanel() {
   }
 
   function acceptSelection(request) {
-    const {picker, scope} = request;
+    const {picker, scope, replacement} = request;
     const picked = picker.files;
     if (pendingPicker !== request) {
       picker.value = '';
@@ -774,7 +788,8 @@ function mountAttachmentPanel() {
       return;
     }
     pendingPicker = null;
-    if (!liveAccess() || access.scope !== scope || started || !['idle', 'review'].includes(phase) || !picked?.length) {
+    if (!liveAccess() || access.scope !== scope || started || !['idle', 'review'].includes(phase) || !picked?.length
+        || (replacement && (!ui.correction.open || files[replacement.at]?.id !== replacement.id))) {
       picker.value = '';
       return;
     }
@@ -784,9 +799,10 @@ function mountAttachmentPanel() {
     // Only bounded metadata is inspected; no original bytes are opened here.
     const unchanged = '。本次均未加入。' + (files.length ? '已保留之前选择的 ' + files.length + ' 个。' : '');
     const count = picked.length; // FileList is live; clearing the input resets its length.
-    if (count > access.expected - files.length) {
+    if (replacement ? count !== 1 : count > access.expected - files.length) {
       picker.value = '';
-      message = '本次选了 ' + count + ' 个，还能添加 ' + (access.expected - files.length) + ' 个' + unchanged;
+      message = replacement ? '一次只能替换一份，原文件仍保留。'
+        : '本次选了 ' + count + ' 个，还能添加 ' + (access.expected - files.length) + ' 个' + unchanged;
       render();
       return;
     }
@@ -799,16 +815,27 @@ function mountAttachmentPanel() {
       const file = chosen[invalid];
       const reason = !safeName(file.name) ? '的名称或扩展名不符合要求，请选择名称有效的 .txt 或 .log'
         : file.size < 1 ? '是空文件（0 字节）' : '超过 256 KiB';
-      message = '第 ' + (invalid + 1) + ' 个文件' + reason + unchanged;
+      message = replacement ? '第 ' + (replacement.at + 1) + ' 份的新文件' + reason + '，原文件仍保留。'
+        : '第 ' + (invalid + 1) + ' 个文件' + reason + unchanged;
     } else {
       // Folder names aren't exposed by the system picker. Equal public metadata
       // does not prove the originals are the same. Do not read bytes on selection.
-      files.push(...chosen.map(file => ({file, id: crypto.randomUUID(), acknowledged: false})));
-      message = '';
+      const entries = chosen.map(file => ({file, id: crypto.randomUUID(), acknowledged: false}));
+      if (replacement) {
+        files[replacement.at] = entries[0];
+        message = '已替换第 ' + (replacement.at + 1) + ' 份，其他顺序不变，尚未上传。';
+      } else {
+        files.push(...entries);
+        message = '';
+      }
       phase = 'review';
     }
+    const choice = replacement && ui['replace-options'].children[replacement.at];
+    const follow = choice && (document.activeElement === choice || document.activeElement === document.body);
     render();
-    if (!ui.upload.hidden) ui.upload.focus();
+    if (replacement) {
+      if (follow) (invalid < 0 ? ui.correction.querySelector('summary') : choice).focus();
+    } else if (!ui.upload.hidden) ui.upload.focus();
     else ui.choose.focus();
   }
 
@@ -926,7 +953,7 @@ function mountAttachmentPanel() {
             // Only completed reads were pushed. An ordinal identifies the
             // failed original even when multiple files have the same name.
             message = '第 ' + (pending.length + 1) + ' 份附件无法按 UTF-8 文本读取，尚未上传。'
-              + (files.length > 1 ? '展开「调整顺序或移除一份」，仅移除这份再补选。' : '请取消选择后更换。');
+              + (files.length > 1 ? '展开「替换、调整顺序或移除一份」，可在原位替换这份文件。' : '请取消选择后更换。');
             focusCorrection();
           }
           return;
@@ -943,7 +970,7 @@ function mountAttachmentPanel() {
             if (earlier < 0) continue;
             phase = 'review';
             message = '第 ' + (earlier + 1) + ' 份和第 ' + (i + 1)
-              + ' 份附件同名，修改时间和内容也完全相同。尚未上传。展开「调整顺序或移除一份」，移除其中一份再补选。';
+              + ' 份附件同名，修改时间和内容也完全相同。尚未上传。展开「替换、调整顺序或移除一份」，可在原位替换其中一份。';
             focusCorrection();
             return;
           }
@@ -992,7 +1019,7 @@ function mountAttachmentPanel() {
     }
   }
 
-  ui.choose.addEventListener('click', select);
+  ui.choose.addEventListener('click', () => select());
   ui.cancel.addEventListener('click', () => {
     if (started || transfer) return;
     clearFiles();

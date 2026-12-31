@@ -12,6 +12,7 @@ case "${1:-relay-draft}" in
   phone-unsent-editing-range) module=evidence.mobile.test_phone_unsent_editing_range_webkit ;;
   phone-pending-reading) module=evidence.mobile.test_phone_pending_reading_webkit ;;
   phone-upload-correction) module=evidence.mobile.test_phone_upload_correction_webkit ;;
+  phone-replace-slot) module=evidence.mobile.test_phone_replace_slot_webkit ;;
   phone-restore-slot-order) module=evidence.mobile.test_phone_restore_slot_order_webkit ;;
   phone-correct-selected-slot) module=evidence.mobile.test_phone_correct_slot_webkit ;;
   phone-return-read-focus) module=evidence.mobile.test_phone_return_read_focus_webkit ;;
@@ -61,6 +62,7 @@ case "${1:-relay-draft}" in
   inline-evidence-refresh) module=evidence.browser.check_inline_evidence_refresh_webkit ;;
   reconciled-turn-wire) module=evidence.browser.check_reconciled_turn_wire_webkit ;;
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;
+  thread-exact-title) module=evidence.browser.check_thread_exact_title_webkit ;;
   thread-list-clock-cost) module=evidence.browser.check_thread_list_clock_cost_webkit ;;
   first-overview-reconnect) module=evidence.browser.check_first_overview_reconnect_webkit ;;
   first-run-composer) module=evidence.browser.check_first_run_composer_webkit ;;

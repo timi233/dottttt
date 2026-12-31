@@ -2419,6 +2419,8 @@ class AssistantWindow:
         root.bind("<Unmap>", self._relation_unmapped, add="+")
         for gesture in ("<<Paste>>", "<<Cut>>", "<<Undo>>", "<<Redo>>"):
             self.compose.bind(gesture, lambda _: self.root.after_idle(self._sync_mixed_field_example), add="+")
+        if root.tk.call("tk", "windowingsystem") == "x11":
+            self.compose.bind("<<Paste>>", self._replace_selected_chat_paste, add="+")
         if sys.platform == "darwin":
             self.compose.bind("<Command-Return>", lambda e: self.send_key())
         self.turn_receipt_button = ttk.Button(conv, text="核对上一条消息是否已保存",
@@ -3378,6 +3380,33 @@ class AssistantWindow:
                     and len(left[3]) == len(right[3])
                     and all(a is b for a, b in zip(left[3], right[3]))
                     and (not draft or left[4] == right[4]))
+
+    def _replace_selected_chat_paste(self, event):
+        # Stock X11 Text inserts CLIPBOARD beside the selected old instruction.
+        # Keep native behavior for no selection and for middle-button PRIMARY.
+        editor = event.widget
+        def target():
+            return (self.chat_id, self._attachment_selection_revision, editor.index("insert"),
+                    tuple(map(str, editor.tag_ranges("sel"))), editor.get("1.0", "end-1c"))
+        if not editor.tag_ranges("sel"):
+            return
+        before = target()
+        try:
+            value = editor.clipboard_get()
+        except self.tk.TclError:
+            return "break"
+        # A clipboard owner can take time to answer; do not apply a reply to a
+        # different conversation, draft, or selection. Empty data is not Cut.
+        if not value or not editor.winfo_exists() or target() != before:
+            return "break"
+        first, last = before[3]
+        editor.edit_separator()
+        editor.mark_set("insert", first)
+        editor.replace(first, last, value)
+        editor.tag_remove("sel", "1.0", "end")
+        editor.see("insert")
+        editor.edit_separator()
+        return "break"
 
     def _sync_mixed_field_example(self):
         target = self._mixed_field_example_target()

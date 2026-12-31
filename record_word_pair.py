@@ -86,7 +86,10 @@ class WordPairRequest(EvidencePacket):
                         raise ValueError("ambiguous tab notation")
                     value = value.replace("\t", "|")
                     value_label += "（| 表示原文中的一个制表符 U+0009）"
-                report.append(f"{label} · 第 {hit.line} 行 · {value_label}：{value}")
+                location = f"第 {hit.line} 行"
+                if row.occurrences > 1:
+                    location = f"共 {row.occurrences} 处同值，首处{location}"
+                report.append(f"{label} · {location} · {value_label}：{value}")
             report.append(f"原件 SHA-256：{row.sha256}")
         if len(followup) == 1:
             followup.append("本次没有发现需复核的项；这不代表已核实原文所述事实。")

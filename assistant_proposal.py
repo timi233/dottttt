@@ -50,7 +50,12 @@ SECOND_CLOCK = re.compile(
 # Only a separately delimited lead-time instruction changes a one-off
 # reminder. Embedded text like “核对提前30分钟的读数” remains the task.
 ADVANCE_CLAUSE = re.compile(r"[,，;；]\s*(?P<extra>(?:另外|同时|还要|也要|另|还|也|再)\s*)*提前\s*(?P<body>[^,，;；]*)")
-ADVANCE_AMOUNT = re.compile(rf"(?P<n>半|{NUMBER})\s*(?P<unit>分钟|个?小时)")
+# Match the entire compound before the single-unit alternative. A bare
+# “提前一个半小时” should ask for the alert time, like “提前半小时”;
+# retaining either in the task title would schedule at the event instead.
+ADVANCE_AMOUNT = re.compile(
+    rf"(?:(?P<hours>{NUMBER})\s*(?:个?\s*半\s*小时|个?小时\s*(?:半|(?P<minutes>{NUMBER})\s*分钟))"
+    rf"|(?P<n>半|{NUMBER})\s*(?P<unit>分钟|个?小时))")
 ADVANCE_UNCERTAIN = re.compile(ADVANCE_AMOUNT.pattern + r"\s*(?:或|和|、|还是|至|到(?=[０-９0-9一二两三四五六七八九十半])|左右|[~～–—-])")
 ADVANCE_REMINDER = re.compile(ADVANCE_AMOUNT.pattern + r"\s*提醒(?:我)?")
 DURATION = re.compile(rf"(半|{NUMBER})(分钟|个?小时)后")
@@ -586,10 +591,17 @@ def _reminder(text, now, tz):
         if not task[:lead.start()].strip(SEP):
             return _clarify("reminder", "reminder_text_required")
         try:
-            unit, number = spec["unit"], spec["n"]
-            if number == "半" and unit == "分钟":
-                return _clarify("reminder", "advance_time_required")
-            minutes = 30 if number == "半" else _number(number) * (1 if unit == "分钟" else 60)
+            if spec["hours"] is not None:
+                hours = _number(spec["hours"])
+                remainder = 30 if spec["minutes"] is None else _number(spec["minutes"])
+                if hours < 1 or not 0 < remainder < 60:
+                    return _clarify("reminder", "advance_time_required")
+                minutes = 60 * hours + remainder
+            else:
+                unit, number = spec["unit"], spec["n"]
+                if number == "半" and unit == "分钟":
+                    return _clarify("reminder", "advance_time_required")
+                minutes = 30 if number == "半" else _number(number) * (1 if unit == "分钟" else 60)
             if minutes <= 0:
                 return _clarify("reminder", "advance_time_required")
             # Elapsed time before the event, not arithmetic on its wall clock.

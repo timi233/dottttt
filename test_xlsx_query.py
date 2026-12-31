@@ -81,6 +81,7 @@ def _stub(cells, formula=(), err=()):
     class Workbook(dict):
         pass
     result = Workbook({"项目": cells})
+    result.cell_types = {"项目": {address: "text" for address in cells}}
     result.formula_cells = {"项目": frozenset(formula)}
     result.error_cells = {"项目": frozenset(err)}
     return result

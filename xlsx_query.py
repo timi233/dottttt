@@ -12,8 +12,10 @@ EXAMPLE = "在工作表「项目」中筛选 B 列等于「通过」，列出 A 
 GUIDE = f"本机 Excel 目前只支持一份 .xlsx 的精确列筛选。例如：{EXAMPLE}。"
 _ZH = re.compile(
     r"(?:请)?在工作表「(?P<sheet>[^」]{1,31})」中筛选[ \t]*(?P<where>[A-Za-z]{1,3})"
-    r"[ \t]*列等于「(?P<value>[^」]{1,120})」[，,][ \t]*列出[ \t]*(?P<show>[A-Za-z]{1,3})[ \t]*列[。？?]?"
+    r"[ \t]*列(?P<kind>文本|数值|布尔|日期)?等于「(?P<value>[^」]{1,120})」[，,][ \t]*列出[ \t]*(?P<show>[A-Za-z]{1,3})[ \t]*列[。？?]?"
 )
+_TYPES = {"文本": "text", "数值": "number", "布尔": "boolean", "日期": "date"}
+_BOOL = {"真": "1", "假": "0", "true": "1", "false": "0", "1": "1", "0": "0"}
 _CELL = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})\Z")
 _SHEET_SIMPLE = re.compile(r"[\w -]+\Z")
 _MAX_MATCHES = 64
@@ -58,10 +60,13 @@ class XlsxQuery:
         where, show = (match[k].upper() for k in ("where", "show"))
         if any(_column_number(col) > 16384 for col in (where, show)):
             raise ValueError(f"Excel 列须在 A 至 XFD 之间。{GUIDE}")
-        return cls(match["sheet"], where, match["value"], show)
+        if match["kind"] == "布尔" and match["value"].lower() not in _BOOL:
+            raise ValueError("布尔筛选值请写「真」或「假」，不猜测其他值。")
+        return cls(match["sheet"], where, match["value"], show, kind=match["kind"])
 
-    def __init__(self, sheet, where, value, show):
+    def __init__(self, sheet, where, value, show, *, kind=None):
         self.sheet, self.where, self.value, self.show = sheet, where, value, show
+        self.kind = kind
         self.sources = []
 
     def admit(self, name, raw, digest, position):
@@ -99,8 +104,22 @@ class XlsxQuery:
                             key=address_order)
         if unresolved:
             return {}, _stop(f"筛选列含公式或错误，不能判断是否匹配：{cite_sheet}!{unresolved[0]}")
-        matches = sorted((a for a, value in cells.items() if value == self.value
-                          and _CELL.fullmatch(a)[1] == self.where), key=address_order)
+        # The workbook stores Boolean TRUE/FALSE as XML 1/0. A label or
+        # count spelled "1" is not the same evidence as a checked box.
+        types = workbook.cell_types[self.sheet]
+        wanted_type = _TYPES.get(self.kind)
+        boolean = _BOOL.get(self.value.lower())
+        where_cells = [a for a in cells if _CELL.fullmatch(a)[1] == self.where]
+        if wanted_type is None:
+            raw_types = {types[a] for a in where_cells if cells[a] == self.value}
+            boolean_candidate = boolean is not None and any(
+                types[a] == "boolean" and cells[a] == boolean for a in where_cells)
+            if len(raw_types) > 1 or boolean_candidate:
+                return {}, _stop("需先明确筛选值的类型，请将「列等于」改为「列文本等于」、"
+                                 "「列数值等于」、「列日期等于」或「列布尔等于」（真 / 假）")
+        literal = boolean if wanted_type == "boolean" else self.value
+        matches = sorted((a for a in where_cells if cells[a] == literal
+                          and (wanted_type is None or types[a] == wanted_type)), key=address_order)
         if len(matches) > _MAX_MATCHES:
             return {}, _stop(f"符合条件的行超过 {_MAX_MATCHES} 行，未截取发布部分结果")
         records, cited = [], {}
@@ -116,7 +135,7 @@ class XlsxQuery:
                 f"；筛选依据 {cite_sheet}!{where_cell} 原值：{_quoted(cells[where_cell])}"
             )
         lines = [
-            f"Excel 筛选：找到 {len(matches)} 行（{cite_sheet}，{self.where} 列等于 {_quoted(self.value)}）。",
+            f"Excel 筛选：找到 {len(matches)} 行（{cite_sheet}，{self.where} 列{self.kind or ''}等于 {_quoted(self.value)}）。",
             f"原工作簿：{_quoted(name)}",
             f"SHA-256：{digest}", *records,
         ]
