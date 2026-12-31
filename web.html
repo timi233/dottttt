@@ -146,12 +146,12 @@
 </form>
 <form id="sourceFindForm" class="bar" novalidate hidden>
 <label for="sourceFindText">在当前原文中查找</label>
-<input id="sourceFindText" type="text" maxlength="64" autocomplete="off" spellcheck="false" aria-describedby="sourceFindHelp">
+<textarea id="sourceFindText" rows="1" autocomplete="off" spellcheck="false" aria-describedby="sourceFindHelp sourceFindStatus"></textarea>
 <button type="submit" class="secondary">查找</button>
 <button type="button" id="sourceFindPrev" class="secondary" disabled>上一处</button>
 <button type="button" id="sourceFindNext" class="secondary" disabled>下一处</button>
 <button type="button" id="sourceFindClear" class="secondary" disabled>清除查找</button>
-<small id="sourceFindHelp">只查当前原文，按输入逐字匹配，区分大小写，不生成引用。</small>
+<small id="sourceFindHelp">输入单行查找词（最多 64 个字符），按 Enter 查找。只查当前原文，区分大小写，不生成引用。</small>
 <span id="sourceFindStatus" class="muted" role="status"></span>
 </form>
 <pre id="sourceBody" aria-label="附件原文" tabindex="0" hidden></pre>
@@ -382,7 +382,7 @@ function showSourceFind(text,current,paragraphs){
   if(restore&&body.querySelector('mark[data-original-find]')){
    const scroll=body.scrollTop;body.textContent=text;body.scrollTop=scroll;
   }
-  hits=[];index=-1;term='';truncated=false;status.textContent='';buttons();
+  hits=[];index=-1;term='';truncated=false;status.textContent='';input.removeAttribute('aria-invalid');buttons();
  }
  function show(position){
   if(form.hidden||!current()||position<0||position>=hits.length)return;
@@ -402,12 +402,18 @@ function showSourceFind(text,current,paragraphs){
   event.preventDefault();
   if(form.hidden||!current())return;
   reset(true);term=input.value;
-  if(!term.trim()||term.length>64||/[\r\n]/.test(term)){
-   status.textContent='请输入 1–64 个字符的非空查找词。';return;
-  }
+  const error=/[\r\n]/.test(term)?'查找词包含换行。请改为一行后再查找。':
+   term.length>128||[...term].length>64?'查找词超过 64 个字符。请缩短后再查找。':
+   !term.trim()?'请输入非空查找词。':'';
+  if(error){input.setAttribute('aria-invalid','true');status.textContent=error;return;}
   ({hits,truncated}=sourceFindHits(text,term,paragraphs));
   if(!hits.length){status.textContent='当前原文中没有匹配。';return;}
   show(0);
+ };
+ input.onkeydown=event=>{
+  if(event.key!=='Enter'||event.defaultPrevented||event.isComposing||event.keyCode===229||
+     event.shiftKey||event.altKey||event.ctrlKey||event.metaKey)return;
+  event.preventDefault();form.requestSubmit();
  };
  input.oninput=()=>{if(current())reset(true);};
  prev.onclick=()=>show(index-1);next.onclick=()=>show(index+1);
@@ -444,7 +450,7 @@ function clearSourcePreview(){
  lineForm.onsubmit=null;lineForm.hidden=true;el('sourceLineNumber').value='';el('sourceLineStatus').textContent='';
  el('sourceLineLabel').textContent='原文行号';
  const findForm=el('sourceFindForm'),findInput=el('sourceFindText');
- findForm.onsubmit=null;findForm.hidden=true;findInput.oninput=null;findInput.value='';
+ findForm.onsubmit=null;findForm.hidden=true;findInput.oninput=null;findInput.onkeydown=null;findInput.removeAttribute('aria-invalid');findInput.value='';
  for(const id of ['sourceFindPrev','sourceFindNext','sourceFindClear']){el(id).onclick=null;el(id).disabled=true;}
  el('sourceFindStatus').textContent='';
  el('xlsxCitationOpen').setAttribute('aria-expanded','false');

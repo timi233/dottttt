@@ -4041,7 +4041,7 @@ function taskNoticeIdentity(r){
 function drawAlerts(rows,rule){
  const list=$('alerts'),focused=list.contains(document.activeElement)?document.activeElement:null;
  const epoch=state.memory_create_epoch,generation=reviewGeneration,cards=new Map(),noticeTimes=indexReminderNoticeTimes(state);
- const shortCounts=new Map();
+ const shortCounts=new Map(),recordGroups=new Map();
  for(const task of new Set(rows.map(taskNoticeIdentity).filter(Boolean))){
   const short=task.slice(0,8);shortCounts.set(short,(shortCounts.get(short)||0)+1);
  }
@@ -4078,7 +4078,27 @@ function drawAlerts(rows,rule){
   // card's existing control is focused. Update only the passive cue.
   const label=li.querySelector('.task-notice-cue');
   if(label&&label.textContent!==cue)label.textContent=cue;
+  // Disambiguate only independently verified destinations, never by list order.
+  if(followup||plan){
+   const groupKey=JSON.stringify([r.text,r.due_at]),group=recordGroups.get(groupKey)||[];
+   if(!group.length)recordGroups.set(groupKey,group);
+   group.push([li,followup?'跟进事项编号：'+followup.id:'提醒计划编号：'+plan.id]);
+  }
   cards.set(key,li);
+ }
+ for(const group of recordGroups.values()){
+  const tied=new Set(group.map(entry=>entry[1])).size>1;
+  for(const [li,identity] of group){
+   const note=li.querySelector('.notice-record-identity');
+   if(tied&&!note){
+    const cue='同名同刻 · '+identity;
+    li.insertBefore(tag('small',cue,'meta wrap notice-record-identity'),li.querySelector('.line'));
+    for(const action of li.querySelectorAll('.line button'))action.setAttribute('aria-label',action.textContent+'，'+cue);
+   }else if(!tied&&note){
+    note.remove();
+    for(const action of li.querySelectorAll('.line button'))action.removeAttribute('aria-label');
+   }
+  }
  }
  // Read long notices with the keyboard before entering any action.
  list.tabIndex=rows.length?0:-1;
@@ -6111,9 +6131,14 @@ async function syncOpenHistory(thread,rev,manual){
  const note=text=>{if(manual&&active===thread&&historyVersion===rev)$('historySyncStatus').textContent=text};
  if(!isTaskId(thread)||!eligible()||matched.length!==1){note('当前无法核对新消息。');return}
  const prior=seen.messages;
- if(historySync?.thread===thread&&historySync.rev===rev&&historySync.epoch===epoch){note('正在核对新消息。');return}
+ if(historySync?.thread===thread&&historySync.rev===rev&&historySync.epoch===epoch){
+  // A manual check may join the timer's outstanding read. Its terminal
+  // status must come from that same read; never launch a second request.
+  if(manual){historySync.requestStatus();note('正在核对新消息。')}
+  return
+ }
  historySync?.controller.abort();
- const controller=new AbortController(),check={thread,rev,epoch,controller};historySync=check;
+ const controller=new AbortController(),check={thread,rev,epoch,controller,requestStatus(){manual=true}};historySync=check;
  const deadline=setTimeout(()=>controller.abort(),8000);
  const current=()=>!controller.signal.aborted&&historySync===check&&eligible();
  try{

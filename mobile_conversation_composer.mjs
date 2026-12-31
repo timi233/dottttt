@@ -627,7 +627,10 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     // The displayed IME candidate is not the last committed draft. Do not
     // announce that older draft's remaining budget or validation error.
     const visibleIssue = composing ? null : view.draftIssue;
-    elements.draft.setAttribute('aria-invalid', String(Boolean(visibleIssue)));
+    // An empty editor is neutral. A committed whitespace-only paste looks
+    // blank, but has a character count and cannot be sent: explain why.
+    const onlySpacing = writable && !composing && view.draft.length > 0 && !view.draft.trim();
+    elements.draft.setAttribute('aria-invalid', String(Boolean(visibleIssue || onlySpacing)));
     // The live editor owns uncommitted IME text and its selected range.
     // Status/reference changes can repaint without an input event (notably
     // on background return). Never overwrite that buffer with the previous
@@ -687,7 +690,8 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
       : held ? '只能查看和选择原文，不能在本次审核下重新发送。'
       : view.phase === 'unsent' ? '未发送 · 草稿只留在本页，离开或断开后会清除。'
       : view.phase === 'scope_pending' ? '发送前重新核对原会话，草稿只留在本页。' : defaultHelp;
-    if (elements.help.textContent !== hint) elements.help.textContent = hint;
+    const editorHint = onlySpacing ? '消息只有空白字符，请写下要发送的内容。' + hint : hint;
+    if (elements.help.textContent !== editorHint) elements.help.textContent = editorHint;
     elements.check.hidden = !CAN_CHECK.has(view.phase);
     const checkText = view.recovering ? '找回上一条' : '查看回复';
     if (elements.check.textContent !== checkText) elements.check.textContent = checkText;

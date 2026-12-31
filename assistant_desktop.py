@@ -7255,7 +7255,24 @@ class AssistantWindow:
         from tkinter import simpledialog, ttk
 
         class MemoryTextDialog(simpledialog.Dialog):
+            @staticmethod
+            def valid_value(value):
+                return bool(value and len(value) <= 2048 and "\0" not in value)
+
+            def show_correction(dialog, value):
+                if not dialog.showing_error:
+                    return
+                value = value.strip()
+                if dialog.valid_value(value):
+                    message = "当前输入符合要求，尚未保存。"
+                else:
+                    message = (f"当前 {len(value)} 字。请输入 1 至 2048 字，且不能包含空字符。"
+                               "原输入未丢弃，也未提交。")
+                dialog.feedback.configure(text=message)
+
             def body(dialog, frame):
+                dialog.showing_error = False
+                dialog.single_text = None
                 ttk.Label(frame, text=question, wraplength=420, justify="left").pack(anchor="w", pady=(0, 7))
                 area = ttk.Frame(frame)
                 area.pack(fill="both", expand=True)
@@ -7280,11 +7297,22 @@ class AssistantWindow:
                     if self.root.tk.call("tk", "windowingsystem") == "x11":
                         editor.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
                     dialog.feedback.configure(text="记忆正文：1 至 2048 字。回车换行；选“保存”才会提交。")
+                    def body_changed(_event):
+                        if editor.edit_modified():
+                            editor.edit_modified(False)
+                            if dialog.showing_error:
+                                dialog.show_correction(editor.get("1.0", "end-1c"))
+                    editor.edit_modified(False)
+                    editor.bind("<<Modified>>", body_changed)
+                    dialog.show_correction(value)
 
                 if "\n" in initialvalue:
                     open_multiline(initialvalue)
                 else:
-                    entry = dialog.entry = ttk.Entry(area, width=44)
+                    dialog.single_text = self.tk.StringVar(master=dialog)
+                    entry = dialog.entry = ttk.Entry(area, width=44, textvariable=dialog.single_text)
+                    dialog.single_text.trace_add("write", lambda *_: dialog.show_correction(dialog.single_text.get())
+                                                 if dialog.showing_error else None)
                     entry.pack(fill="x", expand=True)
                     entry.insert(0, initialvalue)
                     entry.selection_range(0, "end")
@@ -7354,8 +7382,9 @@ class AssistantWindow:
 
             def validate(dialog):
                 value = (dialog.entry.get("1.0", "end-1c") if dialog.multiline else dialog.entry.get()).strip()
-                if not value or len(value) > 2048 or "\0" in value:
-                    dialog.feedback.configure(text=f"当前 {len(value)} 字。请输入 1 至 2048 字，且不能包含空字符。原输入未丢弃，也未提交。")
+                if not dialog.valid_value(value):
+                    dialog.showing_error = True
+                    dialog.show_correction(value)
                     return False
                 dialog.result = value
                 return True
@@ -7363,7 +7392,7 @@ class AssistantWindow:
             def destroy(dialog):
                 super().destroy()
                 # Drop child/parent cycles before starting the HTTP worker.
-                dialog.entry = dialog.feedback = None
+                dialog.entry = dialog.feedback = dialog.single_text = None
 
         return MemoryTextDialog(self.root, title).result or ""
 

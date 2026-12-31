@@ -54,7 +54,27 @@ def fixture(folder, mode):
                 case.assertIn("2048", dialog.feedback.cget("text"))
                 case.assertEqual(writes, [])
                 checked.append(True)
-                if abandon:
+                if mode == "live":
+                    # Editing one character must update the count before pressing Save.
+                    # The editor must not keep describing an earlier rejected value.
+                    dialog.entry.delete(len(TOO_LONG)-1, "end")
+                    dialog.update()
+                    case.assertIn(f"当前 {len(TOO_LONG)-1} 字", dialog.feedback.cget("text"))
+                    dialog.entry.delete(2048, "end")
+                    dialog.update()
+                    case.assertIn("尚未保存", dialog.feedback.cget("text"))
+                    case.assertNotIn("原输入未丢弃", dialog.feedback.cget("text"))
+                    case.click(dialog, "多行编辑")
+                    editor = dialog.entry
+                    editor.insert("end-1c", "\n𠮷")
+                    dialog.update()
+                    case.assertIn("当前 2050 字", dialog.feedback.cget("text"))
+                    editor.delete("1.end", "end-1c")
+                    dialog.update()
+                    case.assertIn("尚未保存", dialog.feedback.cget("text"))
+                    case.assertEqual(writes, [])
+                    dialog.ok()
+                elif abandon:
                     dialog.cancel()
                 else:
                     dialog.entry.delete(0, "end")
@@ -132,6 +152,9 @@ class NativeMemoryInlineLimit(unittest.TestCase):
 
     def test_invalid_edit_can_correct_without_uncertain_request(self):
         self.check("edit")
+
+    def test_edit_feedback_follows_corrections_across_editor_switch(self):
+        self.check("live")
 
     def test_invalid_edit_can_cancel_without_any_change(self):
         self.check("cancel")

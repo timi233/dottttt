@@ -1,5 +1,6 @@
 """Switch between numerical location and literal find in the verified original."""
-from ctypes import CDLL, c_int, c_void_p
+import json
+from ctypes import CDLL, c_char_p, c_int, c_void_p
 from unittest import TestCase, main
 from unittest.mock import patch
 
@@ -71,6 +72,65 @@ class LocatorHandoff(TestCase):
                 b.expect("el('sourcePreview').hidden&&document.activeElement===src", "escape did not return to original")
                 self.assertEqual([(m,p,s) for m,p,s in traffic if (m,p)!=('GET','/api/tasks')],
                                  [('POST', api.path(key)+f'/sources/{slot}', 200)])
+        self.assertEqual(api.task(key)["result"], original["result"])
+        model.assert_not_called()
+
+    def test_no_shorter_match_for_a_pasted_query(self):
+        model = self.enterContext(patch("server.ask_model", side_effect=AssertionError("no inference")))
+        api = LocalAPI(self.srv.server_port)
+        key = api.create("请核对交接过程并给出建议。", 2)["batch_id"]
+        prefix, exact = "核" * 64, "交" * 63 + "𠮷"
+        rows = ["初始定位", exact, "状态 有效", prefix]
+        for i, (name, data) in enumerate([("原文.txt", "\n".join(rows).encode()),
+                                          ("记录.docx", document(*rows))], 1):
+            api.request(api.path(key) + "/files", item(name, data, i))
+        original = wait_complete(api, key)
+        b = self.b
+        b.navigate(f"http://127.0.0.1:{self.srv.server_port}/#task={key}")
+        b.expect("el('sources').children.length===2", "source cards missing")
+        gtk, gdk = CDLL("libgtk-3.so.0"), CDLL("libgdk-3.so.0")
+        atom = bind(gdk, "gdk_atom_intern_static_string", c_void_p, c_char_p)(b"CLIPBOARD")
+        clip = bind(gtk, "gtk_clipboard_get", c_void_p, c_void_p)(atom)
+        put = bind(gtk, "gtk_clipboard_set_text", None, c_void_p, c_char_p, c_int)
+        edit = bind(CDLL("libwebkit2gtk-4.1.so.0"), "webkit_web_view_execute_editing_command",
+                    None, c_void_p, c_char_p)
+        with self.observe() as traffic:
+            b.act("el('prompt').value='不同的草稿';el('hashes').open=true;"
+                  "el('sources').children[0].querySelector('button').click();")
+            b.expect("!el('sourceFindForm').hidden", "source lookup unavailable")
+            b.act("window.f=el('sourceFindText');window.pastes=0;f.addEventListener('paste',()=>pastes++);"
+                  "window.number=el('sourceLineNumber');number.value='1';number.focus();")
+            keypress(b, 0xff0d)
+            b.expect("el('sourceLineStatus').textContent.includes('1 行')", "prior line unavailable")
+
+            def paste(value, index):
+                b.act("f.focus();f.select()")
+                b.expect("document.activeElement===f", "lookup not focused")
+                put(clip, value.encode(), -1)
+                edit(b.view, b"Paste")
+                b.expect(f"pastes==={index}", "real paste event missing")
+
+            for index, value in enumerate((prefix + "否", "状态\n有效"), 1):
+                with self.subTest(paste=index):
+                    paste(value, index)
+                    keypress(b, 0xff0d)
+                    b.expect("el('sourceFindStatus').textContent.length>0", "no feedback on Enter")
+                    b.expect("f.value===" + json.dumps(value) +
+                             "&&el('sourceBody').querySelector('mark')?.textContent==='初始定位'",
+                             "changed the pasted query or marked a different source line")
+                    b.expect("f.getAttribute('aria-invalid')==='true'&&el('sourceLineStatus').textContent.includes('1 行')",
+                             "invalid draft not flagged or prior location lost")
+            paste(exact, 3)
+            b.act("f.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true}))")
+            b.expect("!el('sourceFindStatus').textContent&&el('sourceLineStatus').textContent.includes('1 行')",
+                     "candidate confirmation searched too soon")
+            keypress(b, 0xff0d)
+            b.expect("el('sourceFindStatus').textContent.includes('原文第 2 行')"
+                     "&&el('sourceBody').querySelector('mark').textContent===" + json.dumps(exact) +
+                     "&&f.getAttribute('aria-invalid')!=='true'&&el('prompt').value==='不同的草稿'",
+                     "corrected literal not found or separate draft disturbed")
+            self.assertEqual([(m,p,s) for m,p,s in traffic if (m,p)!=('GET','/api/tasks')],
+                             [('POST', api.path(key)+'/sources/0', 200)])
         self.assertEqual(api.task(key)["result"], original["result"])
         model.assert_not_called()
 
