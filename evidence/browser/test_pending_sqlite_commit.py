@@ -35,7 +35,8 @@ class PendingCommitTests(TestCase):
             observed.observe(writer, blocked)
         self.assertEqual(err.exception.sqlite_errorcode & 255, sqlite3.SQLITE_BUSY)
         self.assertRegex(observed.after_failure(), r"^commit raised SQLITE_BUSY, commit_ms=\d+$")
-        self.assertRegex(output.getvalue(), r"^create after failed gate: commit raised SQLITE_BUSY, commit_ms=\d+\n$")
+        self.assertRegex(output.getvalue(), r"^create after failed gate: commit raised SQLITE_BUSY, commit_ms=\d+\n"
+                        r"create after failed gate timing: commit worker CPU_us=\d+; cause unknown\n$")
         self.assertEqual(reader.execute("SELECT COUNT(*) FROM records").fetchone(), (0,))
 
     def test_real_create_wait_is_unknown_until_same_request_returns(self):
@@ -57,11 +58,14 @@ class PendingCommitTests(TestCase):
                         sleep(.005)
                     self.assertRegex(probe.after_failure(), r"^inside commit; cause unknown, commit_ms=[0-9]+$")
                     self.assertFalse(create.done())
+                    self.assertEqual(probe.cpu_snapshot(), "commit worker CPU sample unavailable; cause unknown")
                 finally:
                     reader.rollback()
                 status, reply = create.result(3)
             self.assertEqual(status, 200)
-            self.assertRegex(output.getvalue(), r"^create after failed gate: commit returned, commit_ms=[0-9]+\n$")
+            self.assertRegex(output.getvalue(), r"^create after failed gate: commit returned, commit_ms=[0-9]+\n"
+                             r"create after failed gate timing: commit worker CPU_us=[0-9]+; cause unknown\n$")
+            self.assertRegex(probe.cpu_snapshot(), r"^commit worker CPU_us=[0-9]+; cause unknown$")
             self.assertEqual(reader.execute("SELECT id FROM assistant_threads").fetchall(), [(reply["id"],)])
 
     def test_same_service_sample_distinguishes_actual_shared_reader_and_foreign_peer(self):
@@ -162,3 +166,56 @@ class PendingCommitTests(TestCase):
         finally:
             sys.setprofile(original)
         self.assertEqual(observed.after_failure(), "observer unavailable")
+
+    def test_cpu_sample_only_reads_exact_commit_worker_and_never_substitutes_caller(self):
+        # Clock values are controlled, but the observed COMMIT is real on
+        # this separate worker/connection. A foreign connection's COMMIT
+        # must not start or end the selected CPU sample.
+        probe = PendingCommit("create")
+        entered, release = Event(), Event()
+        sampled_threads = []
+
+        def worker_cpu():
+            sampled_threads.append(get_ident())
+            return (1000, 42000)[len(sampled_threads) - 1]
+
+        def worker():
+            with closing(sqlite3.connect(":memory:")) as db, closing(sqlite3.connect(":memory:")) as other:
+                def run():
+                    other.commit()
+                    entered.set()
+                    self.assertTrue(release.wait(3))
+                    db.execute("CREATE TABLE synthetic(id INTEGER)")
+                    db.commit()
+                    other.commit()
+                probe.observe(db, run)
+                return get_ident()
+
+        with (patch("evidence.browser.pending_sqlite_commit.time.thread_time_ns", worker_cpu),
+              ThreadPoolExecutor(max_workers=1) as pool, redirect_stdout(StringIO()) as output):
+            future = pool.submit(worker)
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertEqual(probe.cpu_snapshot(), "commit worker CPU sample unavailable; cause unknown")
+                self.assertEqual(sampled_threads, [])
+                self.assertEqual(probe.after_failure(), "before commit")
+            finally:
+                release.set()
+            worker_id = future.result(3)
+        self.assertEqual(sampled_threads, [worker_id, worker_id])
+        self.assertNotEqual(worker_id, get_ident())
+        self.assertEqual(probe.cpu_snapshot(), "commit worker CPU_us=41; cause unknown")
+        self.assertIn("create after failed gate timing: commit worker CPU_us=41; cause unknown", output.getvalue())
+
+    def test_cpu_clock_unavailable_does_not_change_commit_or_passing_log(self):
+        with closing(sqlite3.connect(":memory:")) as db, redirect_stdout(StringIO()) as output:
+            db.execute("CREATE TABLE synthetic(id INTEGER)")
+            db.execute("INSERT INTO synthetic VALUES(1)")
+            observed = PendingCommit("create")
+            with patch("evidence.browser.pending_sqlite_commit.time.thread_time_ns", side_effect=OSError):
+                self.assertIsNone(observed.observe(db, db.commit))
+            self.assertFalse(db.in_transaction)
+            self.assertEqual(db.execute("SELECT id FROM synthetic").fetchall(), [(1,)])
+            self.assertRegex(observed.snapshot(), r"^commit returned, commit_ms=\d+$")
+            self.assertEqual(observed.cpu_snapshot(), "commit worker CPU sample unavailable; cause unknown")
+        self.assertEqual(output.getvalue(), "")

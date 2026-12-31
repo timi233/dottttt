@@ -124,6 +124,57 @@ class SeparateAttachmentTextTests(TestCase):
                 yield child
                 yield from descendants(child)
 
+        def press_focused_button(window, target):
+            # Tk on Win32 translates native Return from VK_RETURN and the
+            # extended-key bit. event_generate with the keypad keysym may
+            # not generate the intended native keycode there. Deliver one
+            # targeted, synthetic native message pair to this test widget;
+            # never use global input, fall back, or invoke the button.
+            observed = []
+            witness = f"SeparateTextKeyWitness:{target}"
+            target.bindtags((witness,) + target.bindtags())
+            target.bind_class(witness, "<KeyPress>", lambda event: observed.append(
+                (event.keysym, event.keycode, event.widget is target)))
+            try:
+                if window.tk.call("tk", "windowingsystem") == "win32":
+                    import ctypes
+                    from ctypes import wintypes
+                    import os
+                    user32 = ctypes.WinDLL("user32", use_last_error=True)
+                    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+                    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+                    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+                    user32.PostMessageW.restype = wintypes.BOOL
+                    hwnd = target.winfo_id()
+                    pid = wintypes.DWORD()
+                    self.assertTrue(user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)))
+                    self.assertEqual(pid.value, os.getpid())
+                    self.assertIs(window.focus_get(), target)
+                    # VK_RETURN, scan code 0x1c, and bit 24 for keypad Enter.
+                    key_bits = 1 | (0x1c << 16) | ((button_key == "KP_Enter") << 24)
+                    self.assertTrue(user32.PostMessageW(hwnd, 0x0100, 0x0d, key_bits))
+                    self.assertTrue(user32.PostMessageW(hwnd, 0x0101, 0x0d, key_bits | (3 << 30)))
+                    # Unlike event_generate's synchronous delivery, queued
+                    # native messages must be processed by the Tk event loop.
+                    while window.winfo_exists() and monotonic() < deadline:
+                        self.root.update()
+                        if window.winfo_exists():
+                            from time import sleep
+                            sleep(.01)
+                    self.assertLessEqual(monotonic(), deadline, "native key delivery exceeded original dialog deadline")
+                    self.assertEqual(len(observed), 1, f"native {button_key} delivery: {observed!r}")
+                    # Some Win32 Tk releases canonicalize keypad Enter to
+                    # Return. Both are deliberately handled by the product.
+                    self.assertIn(observed[0][0], {"Return", "KP_Enter"} if button_key == "KP_Enter" else {"Return"})
+                else:
+                    target.event_generate("<KeyPress-" + button_key + ">")
+                    self.assertEqual(len(observed), 1, f"synthetic {button_key} delivery: {observed!r}")
+                    self.assertEqual(observed[0][0], button_key)
+                self.assertTrue(observed[0][2], f"wrong key dispatch widget: {observed!r}")
+                self.assertFalse(window.winfo_exists(), f"{button_key} on {button} left the dialog open; {observed!r}")
+            finally:
+                self.root.unbind_class(witness, "<KeyPress>")
+
         def operate():
             windows = [child for child in self.root.winfo_children() if isinstance(child, tk.Toplevel)]
             # The timer can run inside Dialog's wait_visibility, before the
@@ -167,14 +218,14 @@ class SeparateAttachmentTextTests(TestCase):
                     target.focus_force()
                     window.update()
                     self.assertIs(window.focus_get(), target)
-                    target.event_generate("<KeyPress-" + button_key + ">")
-                    self.assertFalse(window.winfo_exists(), f"{button_key} on {button} left the dialog open")
+                    press_focused_button(window, target)
                 else:
                     target.invoke()
                 result.append(True)
             except Exception as exc:
                 result.append(exc)
-                window.destroy()
+                if window.winfo_exists():
+                    window.destroy()
 
         self.root.after(80, operate)
         self.app.chat_only_button.invoke()

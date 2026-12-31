@@ -212,6 +212,7 @@ def trace_first_turn(test):
                 work = self.workbench_worker
                 queue_sample = _stack(work.ident) if work.is_alive() else "worker stopped"
                 error.add_note("First create durable operation: " + create_commit.after_failure())
+                error.add_note("First create timing: " + create_commit.cpu_snapshot())
                 if create_peers is not None:
                     error.add_note("Same-service peers at the two-second create sample: " + create_peers)
                 error.add_note("Same service's queue worker stack at failed assertion: " + queue_sample +

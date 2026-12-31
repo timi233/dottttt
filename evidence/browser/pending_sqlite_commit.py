@@ -1,6 +1,7 @@
 """Bounded failure-only timing of one existing synthetic HTTP worker's actual COMMIT."""
 import sqlite3
 import sys
+import time
 from pathlib import Path
 from threading import Lock
 from time import monotonic_ns
@@ -63,6 +64,14 @@ def service_peer_snapshot(service, *, exclude_ident=None):
             "; peer activity only, not lock ownership")[:3600]
 
 
+def _thread_cpu_ns():
+    """Read only the current worker's CPU clock; never infer an absent sample."""
+    try:
+        return time.thread_time_ns()
+    except (OSError, NotImplementedError, AttributeError):
+        return None
+
+
 class PendingCommit:
     def __init__(self, label):
         if label not in ("create", "explicit link"):
@@ -70,6 +79,7 @@ class PendingCommit:
         self.label = label
         self.guard = Lock()
         self.started = self.ended = None
+        self.cpu_started = self.cpu_ended = None
         self.claimed = self.failed = False
         self.state = "operation not entered"
 
@@ -96,7 +106,9 @@ class PendingCommit:
             with self.guard:
                 if event == "c_call":
                     self.started, self.state = monotonic_ns(), "inside commit; cause unknown"
+                    self.cpu_started = _thread_cpu_ns()
                 else:
+                    self.cpu_ended = _thread_cpu_ns()
                     self.ended = monotonic_ns()
                     self.state = "commit returned" if event == "c_return" else "commit raised"
 
@@ -114,14 +126,32 @@ class PendingCommit:
                 if self.state == "before commit":
                     self.state = "operation exited before commit"
                 report = self._snapshot() if self.failed else None
+                cpu_report = self._cpu_snapshot() if self.failed else None
             if report:
                 print(self.label + " after failed gate: " + report, flush=True)
+                print(self.label + " after failed gate timing: " + cpu_report, flush=True)
 
     def _snapshot(self):
         if self.started is None:
             return self.state
         elapsed = ((self.ended if self.ended is not None else monotonic_ns()) - self.started) // 1000000
         return f"{self.state}, commit_ms={elapsed}"
+
+    def _cpu_snapshot(self):
+        # The observer may be called on the test's main thread while the
+        # create worker is still blocked. Never substitute that thread's CPU
+        # time, or present an inferred split of the pending COMMIT duration.
+        if self.cpu_started is None or self.cpu_ended is None:
+            return "commit worker CPU sample unavailable; cause unknown"
+        delta = self.cpu_ended - self.cpu_started
+        if delta < 0:
+            return "commit worker CPU sample unavailable; cause unknown"
+        return f"commit worker CPU_us={delta // 1000}; cause unknown"
+
+    def cpu_snapshot(self):
+        """CPU interval of the exact completed C commit, if observable."""
+        with self.guard:
+            return self._cpu_snapshot()
 
     def snapshot(self):
         """Read-only observation; don't mark an otherwise passing test failed."""

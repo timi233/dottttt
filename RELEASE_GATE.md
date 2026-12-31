@@ -4,17 +4,17 @@
 
 ## 当前候选：能否交付
 
-**仍不能正式交付。** [R203 候选](https://github.com/timi233/dottttt/commit/cac31e417547a20e8ca89426a4f63287608e7848) 托管验收已结束（北京时间 2027-01-01 05:02）。四平台普通回归零失败；Mac 安装专项出现新错误，不等于所有 CI 或正式交付通过。
+**仍不能正式交付。** [R205 候选](https://github.com/timi233/dottttt/commit/433e43cedcd19a528ae1bbff95510b216ff1c40c) 托管验收已结束（北京时间 2027-01-01 06:02）。双 Linux 开发包通过，Windows 出现两项实际回归，不能认定四平台无失败。
 
 | 平台 | 已核实 | 仍不能据此认定 |
 | --- | --- | --- |
-| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53032736240/job/164212892213) 2566 通过、371 条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53032736240/job/164212892245) 2503 通过、434 条件跳过。两平台实际开发包 A→B→A 各 199/199：[Ubuntu](https://github.com/timi233/dottttt/actions/runs/53032736202/job/164212891615)、[Arch](https://github.com/timi233/dottttt/actions/runs/53032736202/job/164212891971)。 | 两平台普通回归之后的专项取消；无签名发行或实体机验收证明。 |
-| Windows x64 | [普通源码](https://github.com/timi233/dottttt/actions/runs/53032736250/job/164212892128) 1940 通过、1159 条件跳过；[安装组](https://github.com/timi233/dottttt/actions/runs/53032736250/job/164212891779) 成功，源码服务 Edge 32/32、合成手机 34/34、Word 3/3，独立安装 EXE 首发 3405 ms。 | 旧首写候选基线保护仍拒绝执行；workspace_not_proved。托管 Windows Server 管理员不是 Win11 标准用户；单次首发通过不是此前 5 秒超时根因已修复，也不是两构建真实升级回退。 |
-| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53032736240/job/164212891770) 2306 通过、778 条件跳过。后续安装专项 42 项、13 条件跳过、1 错误：验证拒绝外来端口后的测试自连正向检查中，非阻塞 accept 返回 `Errno 35`；此前拒绝和数据库不存在断言已通过，尚不能判断是否为测试时序。 | [冻结包任务](https://github.com/timi233/dottttt/actions/runs/53032736245/job/164212891896) 取消。上一次 R202 实际 Aqua 选择器仍为 `rc=22, posted=0`，本轮无新证据；无签名公证及分发验收。 |
+| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53040475151/job/164238414757) 2571 通过、371 条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53040475151/job/164238414942) 2508 通过、434 条件跳过，后续专项通过。两平台实际开发包 A→B→A 各 199/199：[Ubuntu](https://github.com/timi233/dottttt/actions/runs/53040475173/job/164238414478)、[Arch](https://github.com/timi233/dottttt/actions/runs/53040475173/job/164238414891)。 | Ubuntu 后续专项取消；无签名发行或实体机验收证明。 |
+| Windows x64 | [普通源码](https://github.com/timi233/dottttt/actions/runs/53040475162/job/164238414570) 3104 项、1944 通过、1159 条件跳过、1 失败：附件恢复的独立文字对话框中，小键盘 Enter 未关闭聚焦的取消按钮。[安装组](https://github.com/timi233/dottttt/actions/runs/53040475162/job/164238414761) 源码服务 Edge 31/32，合成手机 34/34、Word 3/3，独立安装 EXE 首发 2234 ms。 | Edge 首次会话创建超过 5 秒，断言失败时仍在 COMMIT（已历时 4484 ms，最终 7078 ms 才返回），尚未进入消息处理；原因未知，独立 EXE 成功不排除该失败。旧首写候选基线保护仍拒绝执行；workspace_not_proved。托管 Windows Server 管理员不是 Win11 标准用户或双构建真实升级回退。 |
+| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53040475151/job/164238414924) 2311 通过、778 条件跳过；真实安装专项 44 项、13 条件跳过、0 失败。[冻结包](https://github.com/timi233/dottttt/actions/runs/53040475118/job/164238414626) 已持句柄 4/4。 | 实际 Aqua 选择器仍为 rc=22, posted=0；无签名公证及分发验收。 |
 
 真实 iPhone Safari 同会话续聊、真实模型附件准确率、Win11 标准用户、已安装 Mac 原生归档以及合法签名发行仍是独立门槛；见[五个未放行项](#五个未放行项)。不以模拟设备、条件跳过或开发包代替成品验收。
 
-上一轮 [R202](https://github.com/timi233/dottttt/commit/d1bbc8c7d1716f168ea6aac0e520e9444728c30a) 普通四平台零失败、Windows 安装与双 Linux 199/199；[Mac 冻结包](https://github.com/timi233/dottttt/actions/runs/53026753569/job/164193039603) 已持句柄 4/4，真实 Aqua 选择器未通过。
+上一轮 [R204](https://github.com/timi233/dottttt/commit/72c25527c7e697efad58b2a4613025a4b1f97453) 四平台普通回归零失败，Windows 安装与双 Linux 199/199，Mac 先前非阻塞自连正向检查已通过真实托管复验，冻结包实际 Aqua 仍未通过。
 
 ### 历史对照：R181
 
