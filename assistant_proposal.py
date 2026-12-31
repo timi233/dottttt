@@ -69,7 +69,9 @@ ADVANCE_AMOUNT = re.compile(
     rf"|(?P<n>半|{NUMBER})\s*(?P<unit>分钟|个?小时))")
 ADVANCE_UNCERTAIN = re.compile(ADVANCE_AMOUNT.pattern + r"\s*(?:或|和|、|还是|至|到(?=[０-９0-9一二两三四五六七八九十半])|左右|[~～–—-])")
 ADVANCE_REMINDER = re.compile(ADVANCE_AMOUNT.pattern + r"\s*提醒(?:我)?")
-DURATION = re.compile(rf"(半|{NUMBER})(分钟|个?小时)后")
+# A single elapsed interval, not two proposed reminders. Use the same
+# bounded compound quantities as explicit advance notices, but require 后.
+DURATION = re.compile(ADVANCE_AMOUNT.pattern + r"\s*后")
 POLITE = re.compile(r"^(?:请(?:你)?(?:帮我)?|麻烦(?:你)?(?:帮我)?|可以(?:帮我)?|能(?:不能)?(?:帮我)?|帮我)s*")
 REMINDER = re.compile(
     r"提醒(?:一下)?我(?:一下)?|(?:给我)?(?:设(?:置|定)?|定|加|建|安排)(?:一个|个)?(?:本机|本地)?提醒")
@@ -330,20 +332,38 @@ def _clock_values(clock, colon, period, implied="", meridiem=""):
     return hour, minutes, None
 
 
+def _quantity_minutes(spec):
+    if spec["hours"] is not None:
+        hours = _number(spec["hours"])
+        remainder = 30 if spec["minutes"] is None else _number(spec["minutes"])
+        if hours < 1 or not 0 < remainder < 60:
+            raise ValueError("invalid compound duration")
+        return 60 * hours + remainder
+    number, unit = spec["n"], spec["unit"]
+    if number == "半":
+        if unit == "分钟":
+            raise ValueError("sub-minute reminders not supported")
+        return 30
+    return _number(number) * (1 if unit == "分钟" else 60)
+
+
 def _time_prefix(text, now, tz):
     """Return (UTC timestamp, remaining text, clarification reason)."""
     text = re.sub(r"^在\s*", "", text.strip(SEP))
     delay = DURATION.match(text)
     if delay:
-        rest, reason = _time_tail(text[delay.end():])
+        raw_tail = text[delay.end():]
+        # “一个半小时后的读数” names a reading, not a definite timer.
+        if raw_tail.lstrip().startswith("的"):
+            return None, "", "date_time_required"
+        rest, reason = _time_tail(raw_tail)
+        other = re.match(r"(?:、|[/／~～–—]|到|至)\s*(.*)", rest)
+        if other and DURATION.match(other[1]):
+            return None, rest, "single_time_required"
         if reason:
             return None, rest, reason
         try:
-            minutes = 30 if delay[1] == "半" else _number(delay[1])
-            if delay[1] == "半" and delay[2] == "分钟":
-                return None, rest, "clock_invalid"
-            if delay[1] != "半" and delay[2] != "分钟":
-                minutes *= 60
+            minutes = _quantity_minutes(delay)
             due = now.astimezone(UTC) + timedelta(minutes=minutes)
         except (OverflowError, ValueError, KeyError):
             return None, rest, "clock_invalid"
@@ -600,6 +620,11 @@ def _reminder(text, now, tz):
     revisions = []
     for change in TIME_REVISION.finditer(task):
         when = change["when"].strip().removesuffix("吧").rstrip()
+        relative_change = DURATION.match(when)
+        if relative_change and not when[relative_change.end():].lstrip().startswith("的"):
+            # “改到一个半小时后” has no explicit anchor (now or the event).
+            # Do not preserve the old alarm with the correction as task text.
+            return _clarify("reminder", "single_time_required")
         dated = DATE.match(when)
         if not dated and not any(p.match(when) for p in (PERIOD, COLON, O_CLOCK)):
             continue  # e.g. “改到二楼会议室” is ordinary task text.
@@ -638,17 +663,7 @@ def _reminder(text, now, tz):
         if not task[:lead.start()].strip(SEP):
             return _clarify("reminder", "reminder_text_required")
         try:
-            if spec["hours"] is not None:
-                hours = _number(spec["hours"])
-                remainder = 30 if spec["minutes"] is None else _number(spec["minutes"])
-                if hours < 1 or not 0 < remainder < 60:
-                    return _clarify("reminder", "advance_time_required")
-                minutes = 60 * hours + remainder
-            else:
-                unit, number = spec["unit"], spec["n"]
-                if number == "半" and unit == "分钟":
-                    return _clarify("reminder", "advance_time_required")
-                minutes = 30 if number == "半" else _number(number) * (1 if unit == "分钟" else 60)
+            minutes = _quantity_minutes(spec)
             if minutes <= 0:
                 return _clarify("reminder", "advance_time_required")
             # Elapsed time before the event, not arithmetic on its wall clock.

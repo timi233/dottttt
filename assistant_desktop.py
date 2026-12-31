@@ -29,7 +29,7 @@ from desktop import (EXTENSIONS, LIMIT, ClientError, LocalAPI, _WordTableCitatio
 from docx_evidence import read_docx
 from inbox import _filename
 from literal_fields import _unsafe
-from record_word_pair import WORD_PAIR_MAX_BYTES, WORD_PAIR_TITLES
+from record_word_pair import WORD_PAIR_MAX_BYTES, WORD_PAIR_TITLES, word_pair_save_name
 
 BASE = "/api/assistant"
 TEXT_SEND_PENDING = "正在等待本机助手回复，可切换标签查看其他内容…"
@@ -4169,7 +4169,8 @@ class AssistantWindow:
         self._refresh_word_save_controls()
         try:
             destination = filedialog.asksaveasfilename(
-                title=f"保存{title} · {self.attachment_choice.get()}", parent=self.root, initialfile=title + ".docx",
+                title=f"保存{title} · {self.attachment_choice.get()}", parent=self.root,
+                initialfile=word_pair_save_name(task, slot),
                 defaultextension=".docx", filetypes=(("Word 文档", "*.docx"),), confirmoverwrite=False)
         finally:
             self.attachment_word_dialog = False
@@ -5818,6 +5819,10 @@ class AssistantWindow:
                 if anchor is not None:
                     box.yview(anchor)
         self.mark_thread(reveal=not browsing)
+        if rows != previous:
+            refresh_finder = getattr(getattr(self, "_finder_window", None), "_refresh_loaded_rows", None)
+            if refresh_finder is not None:
+                refresh_finder()
         # The model review gate depends on the actual selected row, not just
         # chat_id. A fast history reply can run controls before this list.
         entry = getattr(self, "_ordinary_native_text", None)
@@ -5972,12 +5977,10 @@ class AssistantWindow:
             # keep the exact original title, timestamp and conversation ID.
             return unicodedata.normalize("NFKC", text).casefold()
 
-        def fill(*_args):
+        def fill(*_args, overview=False):
             nonlocal painted
-            painted = None
-            hint.configure(text=intro)
             terms = search_text(query.get()).split()
-            matches[:] = []
+            updated = []
             for row in self.thread_rows:
                 key, title, stamp = identity(row)
                 folded = search_text(title)
@@ -5986,14 +5989,36 @@ class AssistantWindow:
                 # ID fragments, and never query unloaded conversations.
                 identifiers = (key[:8], key) if _TASK_ID.fullmatch(key) else ()
                 if key and all(term in folded or term in identifiers for term in terms):
-                    matches.append((key, title, stamp))
+                    updated.append((key, title, stamp))
+            if overview and updated == matches:
+                return  # Changes to other titles must not disturb the reader.
+            # Keep a reviewed identity, not its old position: a new thread
+            # can be inserted ahead of several same-name rows in a live poll.
+            ix = box.curselection()
+            keep = (overview and ix and ix[0] < len(matches)
+                    and matches[ix[0]] == painted and updated.count(painted) == 1)
+            top = matches[box.nearest(0)] if overview and matches else None
+            matches[:] = updated
             box.delete(0, "end")
             if matches:
                 # Keep the distinguishing identity at the visible start of
                 # the row, even when two titles differ beyond the viewport.
                 box.insert("end", *(f"{key[:8]}  ·  {local_stamp(stamp)}  ·  {title}" for key, title, stamp in matches))
+            if top in matches:
+                box.yview(matches.index(top))
+            if keep:
+                pos = matches.index(painted)
+                box.selection_set(pos)
+                box.activate(pos)
+                box.selection_anchor(pos)
+                return  # Do not erase a selection inside the unchanged detail.
+            changed = overview and painted is not None
+            painted = None
+            hint.configure(text="会话列表已更新，请重新选择。" if changed else intro)
             paint_info(summary())
             go.state(["disabled"])
+
+        win._refresh_loaded_rows = lambda: fill(overview=True)
 
         def open_selected(_event=None):
             ix = box.curselection()
@@ -6088,6 +6113,7 @@ class AssistantWindow:
         def cleanup(event):
             if event.widget is win:
                 query.trace_remove("write", trace)
+                del win._refresh_loaded_rows
                 if self._finder_window is win:
                     self._finder_window = None
         win.bind("<Destroy>", cleanup)

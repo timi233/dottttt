@@ -850,12 +850,21 @@ function mountAttachmentPanel() {
       && typeof data.duplicate === 'boolean' && data.state === (count === data.expected ? 'queued' : 'collecting');
   }
 
+  // Local, fixed explanations only. A native file error or an unexpected
+  // exception must not put its message (or any original bytes) into the UI.
+  class FileReviewIssue extends Error {}
   async function materialize(item) {
     const bytes = new Uint8Array(await item.file.arrayBuffer());
-    if (!bytes.length || bytes.length > MAX_FILE || bytes.length !== item.file.size) throw Error();
-    const text = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
-    if (!text.trim() || /\r/.test(text.replace(/\r\n/g, ''))
-        || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text.replace(/[\t\r\n]/g, ''))) throw Error();
+    if (!bytes.length || bytes.length > MAX_FILE || bytes.length !== item.file.size)
+      throw new FileReviewIssue('的实际大小与已选文件不符，请重新选择原文件');
+    let text;
+    try { text = new TextDecoder('utf-8', {fatal: true}).decode(bytes); }
+    catch { throw new FileReviewIssue('不是有效的 UTF-8 文本，请另存为 UTF-8 后重新选择'); }
+    if (!text.trim()) throw new FileReviewIssue('没有正文，请选择含有文字的文件');
+    if (/\r/.test(text.replace(/\r\n/g, '')))
+      throw new FileReviewIssue('包含单独的回车，请将换行另存为 LF 或 CRLF 后重新选择');
+    if (/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text.replace(/[\t\r\n]/g, '')))
+      throw new FileReviewIssue('包含不支持的控制或格式字符，请检查原文件后重新选择');
     let binary = '';
     for (let offset = 0; offset < bytes.length; offset += 8192) {
       binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
@@ -950,14 +959,15 @@ function mountAttachmentPanel() {
             if (current.signal.aborted) return;
             pending.push(item.acknowledged ? null : await materialize(item));
           }
-        } catch {
+        } catch (error) {
           if (current.signal.aborted) return;
           if (started) fail('原文件无法读取，未重新上传。请保留原页面并检查文件。');
           else {
             phase = 'review';
             // Only completed reads were pushed. An ordinal identifies the
             // failed original even when multiple files have the same name.
-            message = '第 ' + (pending.length + 1) + ' 份附件无法按 UTF-8 文本读取，尚未上传。'
+            const reason = error instanceof FileReviewIssue ? error.message : '未能读取，请重新选择原文件';
+            message = '第 ' + (pending.length + 1) + ' 份附件' + reason + '。尚未上传。'
               + (files.length > 1 ? '展开「替换、调整顺序或移除一份」，可在原位替换这份文件。' : '请取消选择后更换。');
             focusCorrection();
           }

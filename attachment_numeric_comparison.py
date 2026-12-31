@@ -55,14 +55,20 @@ def _quantity(value):
     return Decimal(number), units
 
 
+# Use one set of dimensions for ranking AND summing a named cardinality.
+# Identical units across all originals do not make an incompatible unit valid.
+_PEOPLE_UNITS = (None, "人", "个")
+_CARDINAL_UNITS = {"人数": _PEOPLE_UNITS, "headcount": _PEOPLE_UNITS,
+                   "设备数量": (None, "台", "件", "个")}
+
+
 def _count_rank_problem(field, number, units):
     # Only these exact labels denote cardinalities. Generic 数量, 库存 and
     # fields such as 人数变化率 may be fractional, signed or measured by weight.
-    folded = field.casefold()
-    if folded not in ("人数", "headcount", "设备数量"):
+    allowed = _CARDINAL_UNITS.get(field.casefold())
+    if allowed is None:
         return None
     prefix, suffix = units
-    allowed = (None, "台", "件", "个") if folded == "设备数量" else (None, "人", "个")
     if prefix is not None or suffix not in allowed:
         return "原文单位不适用于这个计数字段，不能据此排名。"
     if number < 0 or number != number.to_integral_value():
@@ -95,15 +101,11 @@ _COUNT = re.compile(rf"(?P<count>{_INTEGER})(?: *(?P<unit>台|件|人|个|份))?
 
 
 def _count_unit_conflict(field, unit):
-    # 人数/Headcount explicitly names people. Matching machine, item or
-    # document classifiers across all files still cannot establish headcount.
-    # Generic 个 and absent units are deliberately not interpreted or converted.
-    if field.casefold() in ("人数", "headcount") and unit in ("台", "件", "份"):
-        return f"原文单位「{unit}」与字段含义不符，不能作为人数合计。"
-    # An explicit people classifier cannot count equipment, even if every
-    # original repeats it. Do not apply this to generic 数量 or infer units.
-    if field == "设备数量" and unit == "人":
-        return "原文单位「人」与字段含义不符，不能作为设备数量合计。"
+    folded = field.casefold()
+    allowed = _CARDINAL_UNITS.get(folded)
+    if allowed is not None and unit not in allowed:
+        label = "设备数量" if folded == "设备数量" else "人数"
+        return f"原文单位「{unit}」与字段含义不符，不能作为{label}合计。"
     return None
 
 

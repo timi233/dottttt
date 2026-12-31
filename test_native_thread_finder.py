@@ -352,6 +352,68 @@ class NativeThreadFinder(unittest.TestCase):
         self.assertEqual(self.paths, [])
         self.assertEqual(self.app.compose.get("1.0", "end-1c"), "只留在 A 的草稿")
 
+    def test_open_finder_receives_new_match_from_overview_without_retyping(self):
+        # A second local client created a thread while the owner was looking
+        # for it. The ordinary overview has arrived; search is local only.
+        w, query, rows, go = self.show()
+        query.focus_force()
+        query.insert("end", "两端接续")
+        self.root.update()
+        self.assertEqual(rows.size(), 0)
+        self.assertTrue(go.instate(["disabled"]))
+        peer = AssistantAPI(self.api.port)
+        new = peer.request(BASE + "/threads", {"title": "两端接续：北仓"})["id"]
+        self.app.refresh(False)
+        self.settle(lambda: any(r["id"] == new for r in self.app.thread_rows) and not self.app.active)
+        self.assertEqual(rows.size(), 1, "side rail loaded the thread but the open finder still says no match")
+        self.assertTrue(rows.get(0).startswith(new[:8]))
+        self.assertEqual(query.get(), "两端接续")
+        self.assertIs(w.focus_get(), query)
+        self.assertFalse(rows.curselection())
+        self.assertTrue(go.instate(["disabled"]))
+        self.assertEqual(self.paths, [(BASE, None)])
+        self.assertEqual(self.app.chat_id, self.a)
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), "只留在 A 的草稿")
+        self.paths.clear()
+        query.event_generate("<Down>")
+        self.root.update()
+        rows.event_generate("<Return>")
+        self.settle(lambda: self.app.chat_id == new and not self.app.active)
+        self.assertTrue(self.paths)
+        self.assertTrue(all(path.startswith(thread_path(new)) and data is None for path, data in self.paths))
+
+    def test_new_same_name_match_does_not_replace_reviewed_selection_or_detail_range(self):
+        w, query, rows, go = self.show()
+        query.insert("end", "BETA")
+        self.root.update()
+        first = next(r for r in self.app.thread_rows if r["title"].endswith("BETA"))
+        query.focus_force()
+        query.event_generate("<Down>")
+        self.root.update()
+        rows.event_generate("<Tab>")
+        self.root.update()
+        detail = w.focus_get()
+        self.assertEqual(detail.winfo_class(), "Text")
+        self.assertIn(first["id"], detail.get("1.0", "1.end"))
+        detail.tag_add("sel", "1.5", "1.end")
+        saved = detail.get("sel.first", "sel.last")
+        new = AssistantAPI(self.api.port).request(BASE + "/threads", {"title": first["title"]})["id"]
+        self.app.refresh(False)
+        self.settle(lambda: any(r["id"] == new for r in self.app.thread_rows) and not self.app.active)
+        self.assertEqual(rows.size(), 3)
+        selected, = rows.curselection()
+        self.assertTrue(rows.get(selected).startswith(first["id"][:8]))
+        self.assertTrue(rows.get(0).startswith(new[:8]))
+        self.assertIs(detail, w.focus_get())
+        self.assertEqual(detail.get("sel.first", "sel.last"), saved)
+        self.assertTrue(go.instate(["!disabled"]))
+        self.assertEqual(self.paths, [(BASE, None)])
+        self.paths.clear()
+        w.event_generate("<Escape>")
+        self.settle(lambda: not w.winfo_exists())
+        self.assertEqual(self.paths, [])
+        self.assertEqual(self.app.chat_id, self.a)
+
     def test_mixed_width_nonadjacent_terms_find_loaded_titles_only(self):
         # A Chinese input method can leave full-width Latin letters or spaces.
         # A user remembers a project code and topic, not necessarily their order.

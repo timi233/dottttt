@@ -215,7 +215,9 @@ class NativePairedWord(TestCase):
                     self.wait_for(root, lambda: path.exists() and button.instate(["!disabled"]))
                     self.assertIn(title, choose.call_args.kwargs["title"])
                     self.assertIn(choice, choose.call_args.kwargs["title"])
-                    self.assertEqual(choose.call_args.kwargs["initialfile"], title + ".docx")
+                    digest = sha256(b"workbench-word-pair:v1:" + task.encode("ascii")).hexdigest()
+                    self.assertEqual(choose.call_args.kwargs["initialfile"],
+                                     f"{title}-{digest[:8]}-{digest[8:16]}.docx")
                     self.assertIn(basename, app.status.get())
                     self.assertNotIn(str(directory), app.status.get())
                     self.assertEqual(read_docx(path.read_bytes())[0], title)
@@ -231,6 +233,81 @@ class NativePairedWord(TestCase):
                         app.attachment_history_button.invoke()
                     root.update()
                     self.assertNotIn(basename, app.status.get())
+
+    def test_cold_originals_from_two_batches_save_together_using_default_names(self):
+        import tkinter as tk
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("native Tk display required")
+
+        def dispose():
+            for timer in root.tk.splitlist(root.tk.call("after", "info")):
+                root.after_cancel(timer)
+            root.destroy()
+            gc.collect()
+        self.addCleanup(dispose)
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        saved_dir = directory / "exports"
+        saved_dir.mkdir()
+        db = directory / "source.sqlite"
+        # Different tasks deliberately use identical thread, source names,
+        # field values and instruction. A displayed name is not an identity.
+        original = ["负责人：合成甲".encode(), "备注：合成乙".encode()]
+        files = tuple(ChatAttachment(str(i), "同名.txt", raw, sha256(raw).hexdigest())
+                      for i, raw in enumerate(original))
+        outputs = {}
+        provider = self.enterContext(patch("server.ask_model", side_effect=AssertionError("no model")))
+        with running_httpd(db) as httpd:
+            api = AssistantAPI(httpd.server_port)
+            thread = api.request(BASE + "/threads", {"title": "合成同名核对"})["id"]
+            for _ in range(2):
+                task, _receipt = submit_chat_attachments(api, ChatAttachmentBatch(
+                    thread, WORD_PAIR_EXAMPLE, uuid4().hex, files), [])
+                self.wait_for(root, lambda: api.task(task)["state"] == "complete")
+                for slot in (1, 2):
+                    outputs[task, slot] = api.get_chat_word(thread, task, slot)
+        with running_httpd(db) as httpd:
+            api = AssistantAPI(httpd.server_port)
+            app = AssistantWindow(root, api)
+            self.wait_for(root, lambda: app.chat_id == thread and len(app.attachment_history_rows) == 2)
+            app.compose.insert("1.0", "保留草稿")
+            app.attachment_history_button.invoke()
+            names = {}
+            for i, (task, _) in enumerate(app.attachment_history_rows):
+                app.attachment_choice.current(i)
+                app.attachment_choice.event_generate("<<ComboboxSelected>>")
+                root.update()
+                app.attachment_read.invoke()
+                self.wait_for(root, lambda: app.attachment_word_actions.winfo_viewable())
+                for slot in (1, 2):
+                    def accept(**opts):
+                        title = opts["initialfile"]
+                        names[task, slot] = title
+                        return str(saved_dir / title)
+                    with patch("tkinter.filedialog.asksaveasfilename", side_effect=accept):
+                        button = app.attachment_word_buttons[slot - 1]
+                        button.invoke()
+                        self.wait_for(root, lambda: button.instate(["!disabled"]))
+                    self.assertEqual((saved_dir / names[task, slot]).read_bytes(), outputs[task, slot],
+                                     "accepting the default selected another batch's existing file")
+            self.assertEqual(len(set(names.values())), 4)
+            for (task, slot), name in names.items():
+                body = read_docx(outputs[task, slot])
+                code = body[1].split("文档配对码：", 1)[1].split()
+                self.assertEqual(name, f"{body[0]}-{code[0]}-{code[1]}.docx")
+                self.assertNotIn(task, name)
+                self.assertNotIn(thread, name)
+                self.assertNotIn("同名", name)
+            # A repeated save of this exact task/slot still refuses to overwrite.
+            with patch("tkinter.filedialog.asksaveasfilename", side_effect=accept):
+                button.invoke()
+                self.wait_for(root, lambda: button.instate(["!disabled"]))
+            self.assertIn("没有覆盖", app.status.get())
+            self.assertEqual({p.name: p.read_bytes() for p in saved_dir.iterdir()},
+                             {name: outputs[key] for key, name in names.items()})
+            self.assertEqual(app.compose.get("1.0", "end-1c"), "保留草稿")
+        provider.assert_not_called()
 
     @skipUnless(sys.platform == "win32", "Win32 fresh-root placement only")
     def test_fresh_windows_root_initial_placement_and_focus_target(self):
@@ -567,8 +644,10 @@ class NativePairedWord(TestCase):
                     self.wait_for(root, lambda: report.exists() and first.instate(["!disabled"]))
                     second.invoke()
                     self.wait_for(root, lambda: issues.exists() and second.instate(["!disabled"]))
+                    digest = sha256(b"workbench-word-pair:v1:" + task.encode("ascii")).hexdigest()
                     self.assertEqual([x.kwargs["initialfile"] for x in choose.call_args_list],
-                                     [t + ".docx" for t in WORD_PAIR_TITLES])
+                                     [f"{t}-{digest[:8]}-{digest[8:16]}.docx"
+                                      for t in WORD_PAIR_TITLES])
                 self.assertEqual([call.args for call in read.call_args_list], [(owner, task, 1), (owner, task, 2)])
                 original, followup = report.read_bytes(), issues.read_bytes()
                 self.assertNotEqual(original, followup)

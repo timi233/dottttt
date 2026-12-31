@@ -26,6 +26,24 @@ _ACTION = {
 }
 
 
+def _public_pair_code(task_id):
+    if type(task_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", task_id):
+        raise ValueError("invalid task id")
+    digest = sha256(b"workbench-word-pair:v1:" + task_id.encode("ascii")).hexdigest()
+    return " ".join(digest[i:i + 8] for i in range(0, len(digest), 8))
+
+
+def word_pair_save_name(task_id, slot):
+    """Local chooser suggestion only, not a path or a download credential."""
+    if type(slot) is not int or slot not in (1, 2):
+        raise ValueError("invalid document slot")
+    # Use two groups already printed in the documents to match a detached
+    # pair; never use a source name, user text, thread ID, or raw task ID.
+    # A collision or repeat must still go through the no-replacement writer.
+    short_code = "-".join(_public_pair_code(task_id).split()[:2])
+    return f"{WORD_PAIR_TITLES[slot - 1]}-{short_code}.docx"
+
+
 @dataclass(frozen=True)
 class RecordedWordPair:
     # The writer rechecks that the original thread + sealed request still own
@@ -49,10 +67,7 @@ class WordPairRequest(EvidencePacket):
         rows = self.rows(expected=expected)
         # A detached all-clear checklist otherwise looks identical across tasks.
         # This public comparison label is not a task handle or a source proof.
-        if type(task_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", task_id):
-            raise ValueError("invalid task id")
-        digest = sha256(b"workbench-word-pair:v1:" + task_id.encode("ascii")).hexdigest()
-        pair_code = " ".join(digest[i:i + 8] for i in range(0, len(digest), 8))
+        pair_code = _public_pair_code(task_id)
         identity = f"原件 {len(rows)} 份；文档配对码：{pair_code}"
         report = [f"逐份核对字段「{self.field}」。仅报告原文，不推断事实。{identity}"]
         followup = [f"以下仅列「{self.field}」待人工复核的项，不是新建待办。{identity}"]

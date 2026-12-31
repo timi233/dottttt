@@ -117,6 +117,41 @@ class UploadCorrection(unittest.TestCase):
             b.expect("document.activeElement===option&&q('attachment-correction').open&&q('attachment-status').firstChild===reason&&reads==="
                      +str(read_count)+"&&d.value==='留给同一对话的草稿'",
                      "same selection, no extra read, loss of focus or cleared draft")
+            if not duplicate:
+                # These originals all decode as UTF-8. Re-encoding cannot fix
+                # them. Show an exact, actionable reason using no file text;
+                # keep the same three slots, the chat selection and 0 writes.
+                for width, name, payload, cause in (
+                        (320, "空白.txt", b" \t\r\n", "没有正文"),
+                        (390, "旧换行.txt", b"A\rB", "LF 或 CRLF"),
+                        (320, "格式.txt", "甲\u200e乙".encode(), "控制或格式字符")):
+                    b.size(width,568)
+                    bad = root/name
+                    bad.write_bytes(payload)
+                    target = "#attachment-replace-options button:nth-child(2)"
+                    b.pending=[bad]; b.activate(target)
+                    b.expect("q('attachment-status').innerText.includes('已替换第 2 份')&&"
+                             "!q('attachment-correction').open&&!q('attachment-upload').hidden",
+                             "new selection retired the previous error, without removing siblings")
+                    self.assertEqual(ui.read("reads","local replacement unopened"),read_count)
+                    b.activate("#attachment-upload")
+                    read_count += 2
+                    b.expect("reads==="+str(read_count)+"&&!q('attachment-upload').hidden&&"
+                             "document.activeElement===q('attachment-correction').querySelector('summary')",
+                             "local review returned to the single-file correction")
+                    notice=ui.read("q('attachment-status').innerText","valid UTF-8 rejection reason")
+                    self.assertIn(cause,notice,"This is valid UTF-8. Give a correction that can actually fix it.")
+                    self.assertIn("第 2 份",notice)
+                    self.assertIn("尚未上传",notice)
+                    self.assertNotIn("无法按 UTF-8",notice)
+                    self.assertNotIn("甲\u200e乙",notice)
+                    b.enter()
+                    b.expect("q('attachment-correction').open&&q('attachment-files').children.length===3&&"
+                             "q('attachment-status').scrollWidth<=q('attachment-status').clientWidth&&"
+                             "d.value==='留给同一对话的草稿'&&d.selectionStart===2&&d.selectionEnd===5&&"
+                             "d.selectionDirection==='backward'","wrap and preserve the independent selected draft")
+                    self.assertFalse(any(route in (ATTACHMENT_UPLOAD_ROUTE,SEND_ROUTE) for route,_ in wire))
+                    self.assertEqual(self.counts(task),(0,0,1,0))
             b.activate("#attachment-remove-options button:nth-child(2)")
             b.expect("!q('attachment-status').innerText.includes('UTF-8')&&"
                      "!q('attachment-status').innerText.includes('修改时间')", "old slot warning ends with that selection")
