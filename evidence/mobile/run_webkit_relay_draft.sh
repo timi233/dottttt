@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname -- "$0")/../.."
 fixture_python=python3
 case "${1:-relay-draft}" in
+  attachment-followup-excerpt) module=evidence.browser.check_attachment_followup_excerpt_webkit ;;
   enrolled-history) module=evidence.mobile.test_enrolled_history_reader_webkit ;;
   enrolled-readiness) module=evidence.mobile.test_enrolled_readiness_presenter_webkit ;;
   enrolled-native-browser) module=evidence.mobile.test_enrolled_native_browser_webkit ;;

@@ -51,7 +51,9 @@ def _word(c):
 # Conservative token joins. Prefer withholding a potentially legitimate span to
 # showing a changed identifier, signed/qualified amount, date or measurement.
 _JOIN = frozenset("-‐‑'’/\\·／")
-_NUM_JOIN = frozenset(".,:．，：")
+# French-style digit grouping uses nonbreaking spaces. Between digits these
+# are internal separators, not permissible cuts at a whole-token boundary.
+_NUM_JOIN = frozenset(".,:．，：\u00a0\u202f")
 _SIGNS = frozenset("+-−±＋－≈≃~<>≤≥")
 _QUALIFIERS = frozenset("%‰‱％°")
 
