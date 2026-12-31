@@ -47,6 +47,13 @@ O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)(半|整|一刻(?:钟)?|三刻(?:�
 SECOND_CLOCK = re.compile(
     rf"(?:—{{1,2}}|[–−/／])\s*(?:(?:{DATE.pattern})\s*)?"
     rf"(?:(?:{PERIOD.pattern})\s*)?(?:{COLON.pattern}|{O_CLOCK.pattern})")
+# A fixed local timer cannot observe weather, completion, etc. Match only
+# clauses that govern delivery; a condition about the user's task remains
+# literal, e.g. “若已登记就跳过该条目”.
+CONDITIONAL_DELIVERY = re.compile(
+    r"(?:^|[,，;；。])\s*(?:但(?:是)?\s*)?(?:如果|若是?|要是|只要|只有|只在|仅在|仅当)"
+    r"[^,，;；。]+?(?:(?:[,，]\s*)?(?:才|再|就|则|时|时候|的情况下)|[,，])\s*"
+    r"(?:不?提醒(?:我)?(?:一下)?|跳过(?:这次提醒|本次提醒|该提醒)?)\s*(?=[,，;；。]|$)")
 # In-turn corrections are separate clauses, not an edit to an existing reminder.
 TIME_REVISION = re.compile(
     r"[,，;；]\s*(?:还是\s*)?(?P<verb>改到|改为|改成|推迟[至到]|顺延[至到]|提前[至到]|调整[至到])"
@@ -174,6 +181,7 @@ REASONS = {
     "recurring_not_supported": "这条消息未安排提醒。要设置每天或每周某一天的提醒，请打开网页工作区的「周期提醒」，或在桌面端选「提醒 → 周期提醒」，核对时区和时刻后启用。其他频率不能在这里直接设置；只想设一次，请单独给出日期和时间。",
     "recurrence_preview_format": "可预览每天、周一到周五、每周某天、每月指定日期或每月最后一天的明确时刻；不含节假日规则。例如「预览每周一 09:00 的提醒日期」。未安排提醒。",
     "timezone_not_supported": "请用当前工作台时区给出明确时刻；不会自行换算其它时区。",
+    "conditional_delivery_not_supported": "这条提醒有触发条件，本机定时提醒不会检查条件是否成立，因此未安排。如需无条件定时提醒，请重新给出时间和事项。",
     "advance_time_required": "请明确一个实际提醒时刻，或在事项后写「，提前30分钟提醒」。不会按事项原定时间代为安排。",
     "single_time_required": "请选择一个明确时刻，不使用时间范围或备选时间。",
     "reminder_text_required": "请告诉我要提醒你做什么。",
@@ -584,6 +592,8 @@ def _reminder(text, now, tz):
         return _clarify("reminder", reason)
     if not task:
         return _clarify("reminder", "reminder_text_required")
+    if CONDITIONAL_DELIVERY.search(task):
+        return _clarify("reminder", "conditional_delivery_not_supported")
     revisions = []
     for change in TIME_REVISION.finditer(task):
         when = change["when"].strip().removesuffix("吧").rstrip()

@@ -3384,11 +3384,15 @@ class AssistantWindow:
                     and (not draft or left[4] == right[4]))
 
     def _replace_selected_chat_paste(self, event):
+        return self._replace_selected_text_paste(
+            event, lambda: (self.chat_id, self._attachment_selection_revision))
+
+    def _replace_selected_text_paste(self, event, context):
         # Stock X11 Text inserts CLIPBOARD beside the selected old instruction.
         # Keep native behavior for no selection and for middle-button PRIMARY.
         editor = event.widget
         def target():
-            return (self.chat_id, self._attachment_selection_revision, editor.index("insert"),
+            return (context(), editor.index("insert"),
                     tuple(map(str, editor.tag_ranges("sel"))), editor.get("1.0", "end-1c"))
         if not editor.tag_ranges("sel"):
             return
@@ -3401,7 +3405,7 @@ class AssistantWindow:
         # different conversation, draft, or selection. Empty data is not Cut.
         if not value or not editor.winfo_exists() or target() != before:
             return "break"
-        first, last = before[3]
+        first, last = before[2]
         editor.edit_separator()
         editor.mark_set("insert", first)
         editor.replace(first, last, value)
@@ -7369,6 +7373,8 @@ class AssistantWindow:
                     editor.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
                     if self.root.tk.call("tk", "windowingsystem") == "x11":
                         editor.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
+                        editor.bind("<<Paste>>", lambda event: self._replace_selected_text_paste(
+                            event, lambda: dialog.grab_current() is dialog and dialog.entry is editor))
                     dialog.feedback.configure(text=f"{label}：1 至 {limit} 字。回车换行；选“保存”才会提交。")
                     def body_changed(_event):
                         if editor.edit_modified():

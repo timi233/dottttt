@@ -155,6 +155,7 @@ class EvidenceRow:
     occurrences: int = 0
     conflict_lines: tuple[int, int] | None = None
     incomplete_line: int | None = None
+    incomplete_kind: str | None = None
 
     def summary(self):
         if self.witness is not None:
@@ -212,9 +213,20 @@ def _row(field, entry, position):
     if not hits.count:
         return EvidenceRow(*source, "missing")
     if hits.conflict or hits.incomplete:
+        # Retain only the cause of the first withheld line, never its text.
+        # The strict parser omits original on oversize, and withholds either
+        # a blank or a recognized placeholder on a complete matching line.
+        incomplete = hits.incomplete
+        kind = None
+        if incomplete:
+            if incomplete.original is None:
+                kind = "oversize"
+            else:
+                content = re.split(r"[:：]", incomplete.original, maxsplit=1)[1]
+                kind = "placeholder" if content.strip(" \t") else "blank"
         return EvidenceRow(*source, "conflict" if hits.conflict else "incomplete",
                            conflict_lines=(hits.first.line, hits.second.line) if hits.conflict else None,
-                           incomplete_line=hits.incomplete.line if hits.incomplete else None)
+                           incomplete_line=incomplete.line if incomplete else None, incomplete_kind=kind)
     hit = hits.first
     if raw[hit.left:hit.right] != hit.original.encode("utf-8"):
         raise ValueError(f"附件 {position} 引用范围与原件不符，请重新核对原文件。")

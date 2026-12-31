@@ -1,0 +1,59 @@
+"""A detached Word review checklist must tell an empty field from an overlong row."""
+from base64 import b64encode
+from unittest import TestCase
+from unittest.mock import patch
+
+from docx_evidence import read_docx
+from record_word_pair import WordPairRequest
+from test_task_alerts import running_service
+from test_word_pair_workbench import RID, SAME_NAME, WordPairWorkbench as _Workbench
+
+
+class WordReviewReasons(TestCase):
+    setUp, call, thread = _Workbench.setUp, _Workbench.call, _Workbench.thread
+    scope, batch, slot, result = staticmethod(_Workbench.scope), _Workbench.batch, _Workbench.slot, _Workbench.result
+
+    def test_download_distinguishes_empty_placeholder_and_oversize_and_survives_restart(self):
+        prefix = "负责人："
+        limit = 2048
+        # Exactly 2048 UTF-8 bytes remains fully quotable; one more byte must
+        # not cause an instruction to fill in an already overlong original.
+        at_limit = "q" * (limit - len(prefix.encode()))
+        over = "z" + at_limit
+        docs = [text.encode() for text in (
+            prefix + " \t ", "备注：x\r\n" + prefix + "【待确认】",
+            prefix + over, prefix + "合成甲\n" + prefix + "合成乙\n" + prefix + over,
+            prefix + at_limit,
+        )]
+        with running_service(self.db) as port:
+            owner = self.thread(port)
+            key, manifest = self.batch(port, owner, docs=docs)
+            for i, raw in enumerate(docs):
+                self.assertEqual(self.call(port, f"/api/tasks/{key}/files", {
+                    "event_id": f"{RID}:{i}", "filename": SAME_NAME, "data": b64encode(raw).decode(),
+                })[0], 200)
+            self.assertEqual(self.result(port, key)["result"]["files"], manifest)
+            saved = []
+            for slot in (1, 2):
+                status, doc, _ = self.slot(port, owner, key, slot)
+                self.assertEqual(status, 200)
+                saved.append(doc)
+            report, review = map(read_docx, saved)
+            self.assertTrue(any("原文字段值：" + at_limit in p for p in report))
+            for i, message in enumerate(("第 1 行的字段值为空", "第 2 行仍是占位内容",
+                                         "第 1 行超过单行核对上限", "第 3 行超过单行核对上限"), 1):
+                paragraph = next(p for p in review if p.startswith(f"附件 {i} · {SAME_NAME}："))
+                self.assertIn(message, paragraph)
+                self.assertEqual(review[review.index(paragraph)+1], "原件 SHA-256：" + manifest[i-1]["sha256"])
+                self.assertNotIn("需要补全", paragraph)
+                if i == 4:
+                    self.assertIn("冲突位于第 1 行和第 2 行", paragraph)
+            for withheld in (over, "【待确认】", "合成甲", "合成乙"):
+                self.assertNotIn(withheld, "".join(report + review))
+        with patch.object(WordPairRequest, "outputs", side_effect=AssertionError("unexpected rerender")), running_service(self.db) as port:
+            for i, doc in enumerate(saved, 1):
+                self.assertEqual(self.slot(port, owner, key, i)[:2], (200, doc))
+        self.inference.assert_not_called()
+
+
+del _Workbench

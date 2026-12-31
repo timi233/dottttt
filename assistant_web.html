@@ -5300,6 +5300,12 @@ async function act(path,payload,success,after){
 let firstOfflinePending=null;
 const firstRoute='/first-offline-turn';
 const firstOfflineText='当前未配置本机模型。这条消息已保存在本对话中，但没有生成模型回答。你仍可手动管理记忆、提醒和草稿。';
+// Check visibility without removing joiners, variation selectors or bidi marks
+// from real multilingual text. This must happen before creating any thread.
+function rejectFormatOnlyPrompt(text){
+ if(!text||/[^\s\p{Default_Ignorable_Code_Point}]/u.test(text))return false;
+ say('消息只有空白或不可见字符。请补充可见文字后再发送。');$('prompt').focus();return true;
+}
 function firstOfflineAvailable(){
  return active===null&&state.ready&&state.first_offline_turn_enabled===true&&state.model_enabled===false&&
   isTaskId(state.memory_create_epoch)&&state.turn_resume_enabled===true&&state.chat_proposals_enabled===true&&
@@ -5386,6 +5392,7 @@ function acceptFirstReceipt(doc,w,start){
 $('firstOfflineSend').onclick=async()=>{
  if(!firstOfflineAvailable()||firstOfflinePending||sending||threadBusy)return;
  const raw=$('prompt').value,text=raw.trim(),title=Array.from(text).slice(0,36).join('').trim();
+ if(rejectFormatOnlyPrompt(text))return;
  if(!text||raw.length>8000||text.includes('\0')){say('请先输入 1 到 8000 字的普通文字。');$('prompt').focus();return}
  const id=crypto.randomUUID();if(!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id))return;
  const compact=id.replaceAll('-',''),thread=compact.slice(0,12)+'8'+compact.slice(13);
@@ -5661,6 +5668,7 @@ async function sendMessage(proposeFirst){
  if(!active&&state.firstCreateUnsubmitted){say('请先处理本页未发送的原稿，或手动选择、新建会话。');return}
  if(unacknowledgedTurns.get(active)?.separate){say('请先核对独立文字，或重试同一条文字。');return}
  const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}
+ if(rejectFormatOnlyPrompt(text))return;
  const sendFocus=document.activeElement, promptDraft={edited:false};
  submittingPromptDraft=promptDraft;
  // Page-memory-only snapshot for the actual initial create wait. It is not

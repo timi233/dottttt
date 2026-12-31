@@ -438,7 +438,7 @@ const MARKUP = `
         <label class="mc-label" data-el="label">想接着说点什么？</label>
         <p class="mc-help" data-el="help" aria-live="polite">这一条会发到桌面已授权的对话。</p>
         <p class="mc-help" data-el="trimNote" hidden></p>
-        <textarea data-el="draft" rows="4" placeholder="例如：继续刚才的讨论，先告诉我最重要的下一步。"
+        <textarea data-el="draft" dir="auto" rows="4" placeholder="例如：继续刚才的讨论，先告诉我最重要的下一步。"
           autocomplete="off" spellcheck="false" autocapitalize="off" disabled></textarea>
         <div class="mc-controls" data-el="controls">
           <p class="mc-shortcut">Ctrl / ⌘ + Enter 发送</p>

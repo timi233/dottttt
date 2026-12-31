@@ -43,6 +43,15 @@ def _quoted(value):
     return json.dumps(value, ensure_ascii=_unsafe(value))
 
 
+def _projected(value, kind, mixed):
+    # Preserve the original byte budget even for old receipts near the cap.
+    # Parser-validated booleans have exactly the two raw lexemes below.
+    if kind == "boolean":
+        return {"1": "布尔真(1)", "0": "布尔假(0)"}[value]
+    label = {"number": "数值", "date": "日期", "text": "文本" if mixed else "原值"}[kind]
+    return f"{label}：{_quoted(value)}"
+
+
 def _stop(why):
     return f"未给出 Excel 筛选结果：{why}。未调用模型。"
 
@@ -123,15 +132,16 @@ class XlsxQuery:
         if len(matches) > _MAX_MATCHES:
             return {}, _stop(f"符合条件的行超过 {_MAX_MATCHES} 行，未截取发布部分结果")
         records, cited = [], {}
-        for index, where_cell in enumerate(matches, 1):
-            show_cell = self.show + _CELL.fullmatch(where_cell)[2]
+        outputs = [self.show + _CELL.fullmatch(addr)[2] for addr in matches]
+        mixed = len({types[a] for a in outputs if a in cells}) > 1
+        for index, (where_cell, show_cell) in enumerate(zip(matches, outputs), 1):
             if show_cell not in cells:
                 reason = "含公式或错误" if show_cell in nonliteral else "没有可核对的常量值"
                 return {}, _stop(f"匹配行的输出单元格{reason}：{cite_sheet}!{show_cell}")
             cited[show_cell] = cells[show_cell]
             cited[where_cell] = cells[where_cell]
             records.append(
-                f"{index}. {cite_sheet}!{show_cell} 原值：{_quoted(cells[show_cell])}"
+                f"{index}. {cite_sheet}!{show_cell} {_projected(cells[show_cell], types[show_cell], mixed)}"
                 f"；筛选依据 {cite_sheet}!{where_cell} 原值：{_quoted(cells[where_cell])}"
             )
         lines = [

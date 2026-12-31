@@ -13,9 +13,14 @@ _PREFIX = re.compile(r"生成两份[ \u3000]*(?ai:word)")
 _COMMAND = re.compile(_PREFIX.pattern + r"[ \u3000]*[：:][ \u3000]*核对「([^「」]{1,48})」[。]?")
 WORD_PAIR_TITLES = ("原文核对报告", "待复核清单")
 WORD_PAIR_MAX_BYTES = 128 * 1024  # paired_docx has the tighter input bounds.
+_INCOMPLETE = {
+    "blank": "第 {line} 行的字段值为空",
+    "placeholder": "第 {line} 行仍是占位内容，未作为实值",
+    "oversize": "第 {line} 行超过单行核对上限，未截取作答",
+}
 _ACTION = {
     "missing": "请补齐原件中的字段。",
-    "incomplete": "请核对空值、占位或过长内容。",
+    "incomplete": "请回到原件核对。",
     "conflict": "请复核原件内冲突；本次未代选。",
     "empty_source": "请补交有正文的原件。",
     "unsupported": "请提供普通正文 UTF-8 TXT、LOG 或 MD，再核对。",
@@ -71,7 +76,7 @@ class WordPairRequest(EvidencePacket):
                     a, b = row.conflict_lines
                     where.append(f"冲突位于第 {a} 行和第 {b} 行")
                 if row.incomplete_line:
-                    where.append(f"第 {row.incomplete_line} 行需要补全")
+                    where.append(_INCOMPLETE[row.incomplete_kind].format(line=row.incomplete_line))
                 locator = ("（" + "；".join(where) + "）") if where else ""
                 followup_keep.append(len(followup))
                 followup.append(f"{label}：{action}{locator}")

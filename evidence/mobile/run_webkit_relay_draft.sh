@@ -26,6 +26,7 @@ case "${1:-relay-draft}" in
   phone-blank-paste) module=evidence.mobile.test_phone_blank_paste_webkit ;;
   phone-ime-budget) module=evidence.mobile.test_phone_ime_budget_webkit ;;
   draft-excess-selection) module=evidence.mobile.test_phone_draft_excess_selection_webkit ;;
+  phone-draft-direction) module=evidence.mobile.test_phone_draft_direction_webkit ;;
   phone-bidi-paragraphs) module=evidence.mobile.test_phone_bidi_paragraphs_webkit ;;
   phone-preferred-text-size) module=evidence.mobile.test_phone_preferred_text_size_webkit ;;
   recent-history-position) module=evidence.mobile.test_phone_recent_history_position_webkit ;;
@@ -185,6 +186,7 @@ case "${1:-relay-draft}" in
   native-long-proposal) module=evidence.desktop.check_native_long_proposal_layout ;;
   current-ordinary-boundary) module=evidence.desktop.check_current_ordinary_storage_boundary ;;
   supplied-text-reader) module=test_macos_archive_supplied_text_view_candidate ;;
+  chat-invisible-first) module=evidence.browser.check_chat_invisible_first_webkit ;;
   direct-chat-receipt) module=evidence.browser.check_direct_chat_receipt_webkit ;;
   pending-offline-receipt) module=evidence.browser.check_pending_offline_receipt_webkit ;;
   new-draft-range) module=evidence.browser.check_new_draft_range_webkit ;;
