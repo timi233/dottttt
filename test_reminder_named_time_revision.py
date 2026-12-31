@@ -79,3 +79,76 @@ class NamedTimeRevision(TestCase):
                 self.assertEqual(store.tick(target), [])
                 alert, = store.thread_alerts(tid)
                 self.assertEqual((alert["reminder_id"], alert["text"]), (rid, "核对报表"))
+
+    def test_named_elapsed_shift_is_relative_to_the_old_alarm_not_to_now(self):
+        lead = "提醒我明天09:00核对报表，"
+        def parse(tail):
+            return propose(lead + tail, now=self.now, tz=self.zone)
+        for clause, local in (
+            ("把提醒时间推迟半小时", "2095-04-12T09:30:00+08:00"),
+            ("将提醒时刻提前十个小时", "2095-04-11T23:00:00+08:00"),
+            ("提醒时间顺延一小时二十分钟", "2095-04-12T10:20:00+08:00"),
+            ("请把提醒时间延后到11:30", "2095-04-12T11:30:00+08:00"),
+        ):
+            with self.subTest(clause=clause):
+                row = parse(clause)
+                self.assertEqual((row.get("preview_local_time"), row.get("payload", {}).get("text")),
+                                 (local, "核对报表"))
+                self.assertTrue(row["requires_confirmation"])
+        for clause in ("把提醒时间推迟一会儿", "提醒时间提前半小时或一小时", "提醒时间延后零分钟",
+                       "把提醒时间推迟半小时后", "把提醒时间推迟半小时，改到11:00",
+                       "提醒时间提前半小时，提醒时间推迟十分钟"):
+            with self.subTest(clause=clause):
+                row = parse(clause)
+                self.assertEqual(row["status"], "clarify")
+                self.assertNotIn("payload", row)
+        # These shifts describe the task, not a change to the alarm.
+        for literal in ("确认报告延期半小时的原因", "核对提醒时间推迟半小时的记录", "推迟半小时的会议记录"):
+            with self.subTest(literal=literal):
+                p = parse(literal)
+                self.assertEqual((p["preview_local_time"], p["payload"]["text"]),
+                                 ("2095-04-12T09:00:00+08:00", "核对报表，" + literal))
+
+    def test_named_shift_elapsed_reference_never_authorizes_a_past_result(self):
+        for clause, expected in (("提醒时间推迟四小时", "2095-04-11T11:00:00+08:00"),
+                                 ("提醒时间推迟半小时", None), ("提醒时间提前半小时", None)):
+            with self.subTest(clause=clause):
+                p = propose("提醒我今天07:00核对报表，" + clause, now=self.now, tz=self.zone)
+                if expected:
+                    self.assertEqual((p["preview_local_time"], p["requires_confirmation"]), (expected, True))
+                else:
+                    self.assertEqual((p["status"], p.get("reason")), ("clarify", "future_time_required"))
+                    self.assertNotIn("payload", p)
+
+    def test_http_named_shift_requires_explicit_approval_and_fires_only_once(self):
+        def call(port, route, data=None):
+            code, obj = request(port, route, data)
+            self.assertEqual(code, 200, obj)
+            return obj
+        orig = datetime(2095, 4, 11, 23, 50, tzinfo=self.zone)
+        new = orig + timedelta(minutes=30)
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "named-shift.sqlite"
+            with local_app(db) as port:
+                tid = call(port, BASE + "/threads", {"title": "合成交班"})["id"]
+                route = f"{BASE}/threads/{tid}/proposals"
+                def ask(tail):
+                    return call(port, route, {"text": "2095-04-11 23:50提醒我交班，把提醒时间推迟" + tail,
+                                              "timezone": "+08:00"})
+                self.assertEqual(ask("15或30分钟")["status"], "clarify")
+                self.assertEqual(call(port, route)["proposals"], [])
+                self.assertEqual(call(port, BASE)["reminders"], [])
+                plan = ask("半小时")["proposal"]
+                self.assertEqual((plan["preview_local_time"], plan["payload"]["text"]), (new.isoformat(), "交班"))
+                self.assertEqual(call(port, BASE)["reminders"], [])
+                rid = call(port, route, {"id": plan["id"], "decision": "approve"})["proposal"]["receipt"]["reminder_id"]
+            with local_app(db) as port:
+                row, = call(port, BASE)["reminders"]
+                self.assertEqual((row["id"], row["due_at"], row["text"]), (rid, utc(new), "交班"))
+            with closing(AssistantStore(db)) as store:
+                self.assertEqual(store.tick(orig), [])
+                self.assertEqual(store.tick(new - timedelta(microseconds=1)), [])
+                self.assertEqual(len(store.tick(new)), 1)
+                self.assertEqual(store.tick(new), [])
+                alert, = store.thread_alerts(tid)
+                self.assertEqual((alert["reminder_id"], alert["text"]), (rid, "交班"))

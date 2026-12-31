@@ -400,13 +400,51 @@ class NativePairedWord(TestCase):
                 self.assertNotIn(task, name)
                 self.assertNotIn(thread, name)
                 self.assertNotIn("同名", name)
-            # A repeated save of this exact task/slot still refuses to overwrite.
-            with patch("tkinter.filedialog.asksaveasfilename", side_effect=accept):
-                button.invoke()
-                self.wait_for(root, lambda: button.instate(["!disabled"]))
-            self.assertIn("没有覆盖", app.status.get())
+            # Refuse an already occupied destination before downloading or staging.
+            # The second slot is a separate document even if the user chooses a
+            # name previously used for the first slot.
+            chosen = saved_dir / names[task, 1]
+            with patch.object(api, "get_chat_word", wraps=api.get_chat_word) as get, patch(
+                    "assistant_desktop._save_word_without_replacing", wraps=_save_word_without_replacing) as write:
+                for occupied in (saved_dir / names[task, slot], chosen):
+                    with patch("tkinter.filedialog.asksaveasfilename", return_value=str(occupied)):
+                        button.invoke()
+                        self.wait_for(root, lambda: button.instate(["!disabled"]))
+                    self.assertIn("没有覆盖", app.status.get())
+                    self.assertNotIn(str(saved_dir), app.status.get())
+                    get.assert_not_called()
+                    write.assert_not_called()
+                # A new explicit click with a free name retrieves precisely the
+                # still-selected slot, never the document at the colliding name.
+                corrected = saved_dir / "人工复核的新名称.docx"
+                with patch("tkinter.filedialog.asksaveasfilename", return_value=str(corrected)):
+                    button.invoke()
+                    self.wait_for(root, lambda: button.instate(["!disabled"]))
+                get.assert_called_once_with(thread, task, slot)
+                write.assert_called_once_with(corrected, outputs[task, slot])
+                self.assertEqual(corrected.read_bytes(), outputs[task, slot])
+                # Dismissing the selected card during the filesystem check
+                # must not allow the subsequent background GET to start.
+                entered, proceed = Event(), Event()
+                def slow_check(path):
+                    self.assertEqual(path, saved_dir / "已取消.docx")
+                    entered.set()
+                    if not proceed.wait(8):
+                        raise AssertionError("test did not release the preflight")
+                with patch("assistant_desktop._check_new_word_name", side_effect=slow_check), patch(
+                        "tkinter.filedialog.asksaveasfilename", return_value=str(saved_dir / "已取消.docx")):
+                    button.invoke()
+                    try:
+                        self.wait_for(root, entered.is_set)
+                        app.attachment_history_button.invoke()
+                        root.update()
+                    finally:
+                        proceed.set()
+                    self.wait_for(root, lambda: not app.active)
+                get.assert_called_once_with(thread, task, slot)
+                write.assert_called_once_with(corrected, outputs[task, slot])
             self.assertEqual({p.name: p.read_bytes() for p in saved_dir.iterdir()},
-                             {name: outputs[key] for key, name in names.items()})
+                             {**{name: outputs[key] for key, name in names.items()}, corrected.name: outputs[task, slot]})
             self.assertEqual(app.compose.get("1.0", "end-1c"), "保留草稿")
         provider.assert_not_called()
 

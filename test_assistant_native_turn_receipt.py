@@ -229,7 +229,20 @@ class NativeTurnReceiptTests(unittest.TestCase):
     def test_late_exact_receipt_preserves_the_changed_editor(self):
         self.exercise("changed-draft", saved=True, edited=True)
 
-    def manual_check(self, *, switch=False, edit=False):
+    def replace_with_identical_clipboard(self, widget):
+        # These two explicit desktop editing gestures create new unsent input
+        # even though its code points equal the earlier submission.
+        original = widget.get("1.0", "end-1c")
+        widget.focus_force()
+        widget.update()
+        widget.tag_add("sel", "1.0", "end-1c")
+        widget.event_generate("<<Cut>>")
+        self.assertEqual(widget.get("1.0", "end-1c"), "")
+        self.assertEqual(widget.clipboard_get(), original)
+        widget.event_generate("<<Paste>>")
+        self.assertEqual(widget.get("1.0", "end-1c"), original)
+
+    def manual_check(self, *, switch=False, edit=False, identical=False):
         import tkinter as tk
         tmp = self.enterContext(TemporaryDirectory(prefix="native-turn-manual-"))
         port = self.enterContext(running_service(Path(tmp) / "assistant.sqlite"))
@@ -259,7 +272,9 @@ class NativeTurnReceiptTests(unittest.TestCase):
         self.assertTrue(button.instate(["disabled"]))
         app.check_turn_receipt()
         self.assertTrue(app.send_button.instate(["!disabled"]))
-        if edit:
+        if identical:
+            self.replace_with_identical_clipboard(app.compose)
+        elif edit:
             app.compose.insert("end-1c", "  ")
         if switch:
             app.activate(other)
@@ -278,7 +293,7 @@ class NativeTurnReceiptTests(unittest.TestCase):
             button.invoke()
             self.wait_tk(root, lambda: len(api.lookups) == 3 and not app.active)
         self.assertFalse(button.winfo_ismapped())
-        self.assertEqual(app.compose.get("1.0", "end-1c"), PROMPT + "  " if edit else "")
+        self.assertEqual(app.compose.get("1.0", "end-1c"), PROMPT if identical else PROMPT + "  " if edit else "")
         self.assertIn(SAVED, app.status.get())
         self.assertEqual(app.history.get("1.0", "end-1c").count(PROMPT), 1)
         self.assertEqual(len(api.writes), 1)
@@ -296,7 +311,10 @@ class NativeTurnReceiptTests(unittest.TestCase):
     def test_manual_receipt_read_does_not_apply_across_thread_switch_and_return(self):
         self.manual_check(switch=True)
 
-    def direct_draft(self, *, switch=False, preview=False, edit=True):
+    def test_manual_receipt_preserves_identical_new_input(self):
+        self.manual_check(identical=True)
+
+    def direct_draft(self, *, switch=False, preview=False, edit=True, identical=False):
         """A returned success settles the submitted text, not subsequent editor input."""
         import tkinter as tk
         tmp = self.enterContext(TemporaryDirectory(prefix="native-direct-draft-"))
@@ -346,7 +364,9 @@ class NativeTurnReceiptTests(unittest.TestCase):
         app.compose.insert("1.0", raw)
         app.send_button.invoke()
         self.wait_tk(root, held.is_set)
-        if edit:
+        if identical:
+            self.replace_with_identical_clipboard(app.compose)
+        elif edit:
             app.compose.insert("end-1c", "\n    ")
             self.assertEqual(app.compose.get("1.0", "end-1c"), revised)
         if switch:
@@ -357,7 +377,7 @@ class NativeTurnReceiptTests(unittest.TestCase):
         if switch:
             self.assertEqual(app.compose.get("1.0", "end-1c"), "另一条尚未发送的文字")
             select(original)
-        self.assertEqual(app.compose.get("1.0", "end-1c"), revised if edit else "")
+        self.assertEqual(app.compose.get("1.0", "end-1c"), raw if identical else revised if edit else "")
         self.wait_tk(root, lambda: not app.active)
         messages = client.request(ident)["messages"]
         self.assertEqual([row["text"] for row in messages if row["role"] == "user"], [prompt])
@@ -376,6 +396,12 @@ class NativeTurnReceiptTests(unittest.TestCase):
 
     def test_direct_proposal_receipt_preserves_newline_and_indent(self):
         self.direct_draft(preview=True)
+
+    def test_direct_send_preserves_identical_new_input_parked_in_original_thread(self):
+        self.direct_draft(identical=True, switch=True)
+
+    def test_direct_proposal_preserves_identical_new_input(self):
+        self.direct_draft(identical=True, preview=True)
 
     def test_direct_send_receipt_still_clears_original_exact_raw_draft(self):
         self.direct_draft(edit=False)

@@ -498,7 +498,7 @@ function mountAttachmentPanel() {
 
   ui.correction.addEventListener('toggle', () => {
     // Rebuilt or closed controls cannot receive a delayed replacement picker.
-    if (pendingPicker?.replacement) pendingPicker = null;
+    if (pendingPicker?.replacement && !pendingPicker.replacement.single) pendingPicker = null;
     const options = ui['remove-options'], moves = ui['move-options'];
     options.replaceChildren();
     moves.replaceChildren();
@@ -594,11 +594,14 @@ function mountAttachmentPanel() {
     }
     const {expected, received} = access;
     const editing = !started && (phase === 'idle' || phase === 'review');
-    const maySelect = editing && files.length < expected;
+    const replaceSingle = editing && expected === 1 && files.length === 1;
+    const maySelect = editing && (files.length < expected || replaceSingle);
     ui.count.textContent = received + ' / ' + expected + ' 已收到';
     ui.progress.max = expected;
     ui.progress.value = received;
     ui.choose.hidden = !maySelect;
+    const chooseLabel = replaceSingle ? '更换这份附件' : '选择附件';
+    if (ui.choose.textContent !== chooseLabel) ui.choose.textContent = chooseLabel;
     ui.cancel.hidden = !editing || files.length === 0;
     ui.upload.hidden = !editing || files.length !== expected;
     ui.retry.hidden = phase !== 'stalled';
@@ -789,7 +792,8 @@ function mountAttachmentPanel() {
     }
     pendingPicker = null;
     if (!liveAccess() || access.scope !== scope || started || !['idle', 'review'].includes(phase) || !picked?.length
-        || (replacement && (!ui.correction.open || files[replacement.at]?.id !== replacement.id))) {
+        || (replacement && (files[replacement.at]?.id !== replacement.id ||
+            (replacement.single ? access.expected !== 1 || files.length !== 1 || replacement.at !== 0 : !ui.correction.open)))) {
       picker.value = '';
       return;
     }
@@ -828,18 +832,19 @@ function mountAttachmentPanel() {
       const entries = chosen.map(file => ({file, id: crypto.randomUUID(), acknowledged: false}));
       if (replacement) {
         files[replacement.at] = entries[0];
-        message = '已替换第 ' + (replacement.at + 1) + ' 份，其他顺序不变，尚未上传。';
+        message = replacement.single ? '已更换本次附件，尚未上传。'
+          : '已替换第 ' + (replacement.at + 1) + ' 份，其他顺序不变，尚未上传。';
       } else {
         files.push(...entries);
         message = '';
       }
       phase = 'review';
     }
-    const choice = replacement && ui['replace-options'].children[replacement.at];
+    const choice = replacement && (replacement.single ? ui.choose : ui['replace-options'].children[replacement.at]);
     const follow = choice && (document.activeElement === choice || document.activeElement === document.body);
     render();
     if (replacement) {
-      if (follow) (invalid < 0 ? ui.correction.querySelector('summary') : choice).focus();
+      if (follow) (invalid >= 0 ? choice : replacement.single ? ui.upload : ui.correction.querySelector('summary')).focus();
     } else if (!ui.upload.hidden) ui.upload.focus();
     else ui.choose.focus();
   }
@@ -920,9 +925,9 @@ function mountAttachmentPanel() {
     // "cancel selection", which clears every original. Follow only the
     // original user's focus; do not steal it from an unrelated chat edit.
     function focusCorrection() {
-      const next = files.length > 1 ? ui.correction.querySelector('summary') : ui.cancel;
+      const next = files.length > 1 ? ui.correction.querySelector('summary') : ui.choose;
       feedback(next);
-      if (anchor === next && files.length > 1) next.scrollIntoView({block: 'nearest'});
+      if (anchor === next) next.scrollIntoView({block: 'nearest'});
     }
     function fail(text = STOPPED) {
       phase = 'stalled';
@@ -968,7 +973,7 @@ function mountAttachmentPanel() {
             // failed original even when multiple files have the same name.
             const reason = error instanceof FileReviewIssue ? error.message : '未能读取，请重新选择原文件';
             message = '第 ' + (pending.length + 1) + ' 份附件' + reason + '。尚未上传。'
-              + (files.length > 1 ? '展开「替换、调整顺序或移除一份」，可在原位替换这份文件。' : '请取消选择后更换。');
+              + (files.length > 1 ? '展开「替换、调整顺序或移除一份」，可在原位替换这份文件。' : '点「更换这份附件」可另选；取消更换仍保留原文件。');
             focusCorrection();
           }
           return;
@@ -1034,7 +1039,14 @@ function mountAttachmentPanel() {
     }
   }
 
-  ui.choose.addEventListener('click', () => select());
+  ui.choose.addEventListener('click', () => {
+    // Reuse the existing scoped, single-result replacement ticket. Cancelling
+    // the native chooser leaves the existing file in place until a valid new
+    // selection is returned. Never turn a late event into a new batch.
+    if (ui.choose.hidden || transfer) return;
+    const single = access?.expected === 1 && files.length === 1;
+    select(single ? {at: 0, id: files[0].id, single: true} : null);
+  });
   ui.cancel.addEventListener('click', () => {
     if (started || transfer) return;
     clearFiles();

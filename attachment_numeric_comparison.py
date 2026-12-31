@@ -62,7 +62,19 @@ _CARDINAL_UNITS = {"人数": _PEOPLE_UNITS, "headcount": _PEOPLE_UNITS,
                    "设备数量": (None, "台", "件", "个")}
 
 
-def _count_rank_problem(field, number, units):
+# Exact field names only. Do not mistake a rate/weight derived from a
+# monetary value (e.g. 金额增长率) for a monetary value itself.
+_MONEY_FIELDS = frozenset(("金额", "总金额", "合同金额", "发票金额", "含税金额",
+                           "未税金额", "付款金额", "应付金额", "实付金额"))
+_MONEY_SUFFIXES = frozenset((None, "元", "万元", "RMB", *_ISO_CODES))
+
+
+def _rank_dimension_problem(field, number, units):
+    # The parser already accepts only supported currency prefixes. Preserve
+    # bare values as bare; never infer a currency or exchange rate.
+    if field in _MONEY_FIELDS and units[1] not in _MONEY_SUFFIXES:
+        return "原文标注的单位不是金额单位，不能据此排名。"
+
     # Only these exact labels denote cardinalities. Generic 数量, 库存 and
     # fields such as 人数变化率 may be fractional, signed or measured by weight.
     allowed = _CARDINAL_UNITS.get(field.casefold())
@@ -222,7 +234,7 @@ class NumericComparison(EvidencePacket):
                 problems.append(f"数值或单位格式不支持 · {hit.reference()}\nSHA-256：{hit.digest}")
                 continue
             number, units = parsed
-            if reason := _count_rank_problem(self.field, number, units):
+            if reason := _rank_dimension_problem(self.field, number, units):
                 problems.append(f"{hit.reference()}：{reason}\nSHA-256：{row.sha256}")
             records.append((row, number, units))
 

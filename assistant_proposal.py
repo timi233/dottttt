@@ -57,7 +57,8 @@ CONDITIONAL_DELIVERY = re.compile(
 # In-turn corrections are separate clauses, not an edit to an existing reminder.
 TIME_REVISION = re.compile(
     r"[,，;；]\s*(?:还是\s*)?(?P<alarm>(?:请\s*)?(?:把|将)?\s*提醒(?:时间|时刻)\s*)?"
-    r"(?P<verb>改到|改为|改成|推迟[至到]|顺延[至到]|提前[至到]|调整[至到])"
+    r"(?:(?P<verb>改到|改为|改成|推迟[至到]|顺延[至到]|延后[至到]|提前[至到]|调整[至到])"
+    r"|(?P<shift>推迟|顺延|延后|提前))"
     r"\s*(?P<when>[^,，;；]*)")
 # Only a separately delimited lead-time instruction changes a one-off
 # reminder. Embedded text like “核对提前30分钟的读数” remains the task.
@@ -619,6 +620,23 @@ def _reminder(text, now, tz):
     revisions = []
     for change in TIME_REVISION.finditer(task):
         when = change["when"].strip().removesuffix("吧").rstrip()
+        if change["shift"]:
+            # Only an explicitly named alarm is the reference instant. A
+            # bare “推迟半小时的会议记录” describes the task; don't shift it.
+            if not change["alarm"]:
+                continue
+            amount = ADVANCE_AMOUNT.fullmatch(when)
+            try:
+                minutes = _quantity_minutes(amount) if amount else 0
+                if minutes <= 0:
+                    return _clarify("reminder", "single_time_required")
+                delta = timedelta(minutes=minutes)
+                revised = due - delta if change["shift"] == "提前" else due + delta
+                revised.astimezone(tz)  # Reject an out-of-range local preview.
+            except (ValueError, KeyError, OverflowError):
+                return _clarify("reminder", "clock_invalid")
+            revisions.append((change, revised, "", "future_time_required" if revised <= now.astimezone(UTC) else None))
+            continue
         relative_change = DURATION.match(when)
         if relative_change and not when[relative_change.end():].lstrip().startswith("的"):
             # “改到一个半小时后” has no explicit anchor (now or the event).
@@ -644,8 +662,9 @@ def _reminder(text, now, tz):
             return _clarify("reminder", "single_time_required")
         if error or rest:
             return _clarify("reminder", error or "single_time_required")
-        if ((change["verb"].startswith(("推迟", "顺延")) and revised <= due)
-                or (change["verb"].startswith("提前") and revised >= due)):
+        verb = change["verb"] or change["shift"]
+        if ((verb.startswith(("推迟", "顺延", "延后")) and revised <= due)
+                or (verb.startswith("提前") and revised >= due)):
             return _clarify("reminder", "single_time_required")
         task = task[:change.start()].rstrip()
         if not task:

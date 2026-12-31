@@ -66,7 +66,7 @@
 <body><header><div><h1>小蛙 · 本地任务工作台</h1><span class="badge" id="modeBadge">仅限本机</span><a href="/assistant" id="mobileAssistantLink">返回对话</a></div></header>
 <main><aside><div class="bar"><h2 id="taskRecordsHeading" tabindex="-1">任务记录</h2><button type="button" id="new" class="secondary">＋ 新任务</button></div>
 <p class="muted"><a href="/assistant">返回个人助理</a>；选择任务可继续添加附件或查看结果，最近 100 条。</p><label for="taskFind">查找已载入的任务</label>
-<div class="bar task-find"><input id="taskFind" type="search" maxlength="128" autocomplete="off" placeholder="任务要求、文件名、状态或编号" aria-controls="list"><button id="taskFindClear" type="button" class="secondary" hidden>清除筛选</button></div>
+<div class="bar task-find"><input id="taskFind" type="search" aria-describedby="taskFindStatus" autocomplete="off" placeholder="任务要求、文件名、状态或编号" aria-controls="list"><button id="taskFindClear" type="button" class="secondary" hidden>清除筛选</button></div>
 <p id="taskFindStatus" class="muted" role="status" aria-live="polite"></p><ul id="list" class="tasks"></ul></aside>
 <article><section id="compose"><h2>新建一个任务</h2><p class="muted">同一批文件可分次添加。</p>
 <details><summary>只想从附件里找原文字段？</summary><p class="muted">输入「查原文字段：负责人、截止日期」，支持 TXT、LOG 和只含普通字段行的 MD。逐行核对确切的“字段：值”；同值合并，冲突时给出两处文件名和行号。多处匹配不猜，不调用模型。</p>
@@ -838,10 +838,15 @@ function drawTaskList(){
  const existing=new Map(Array.from(list.children,row=>[row.dataset.taskId,row]));
  // Only filter the rows already loaded by this page. Use the same disambiguators
  // before and after filtering so selecting a narrower view never renames a task.
- const query=el('taskFind').value.normalize('NFKC').toLowerCase().trim();
- const words=query?query.split(/\s+/):[];
+ // A pasted title may differ only at the end. Never search a truncated
+ // prefix; keep an overlong input editable without scanning loaded records.
+ const finder=el('taskFind'),raw=finder.value,
+  tooLong=raw.length>16384||(raw.length>8192&&Array.from(raw).length>8192);
+ const query=tooLong?'':raw.normalize('NFKC').toLowerCase().trim();
+ const words=query?[...new Set(query.split(/\s+/))]:[];
+ if(tooLong)finder.setAttribute('aria-invalid','true');else finder.removeAttribute('aria-invalid');
  const groups=new Map(),suffixes=new Map();
- const rows=items.map(t=>{
+ const rows=tooLong?[]:items.map(t=>{
   // In history a finished job need not mean an answer was returned. Use the
   // saved disposition, not the filename mix or words found in the question.
   const state=taskResultLabel(t),
@@ -902,13 +907,13 @@ function drawTaskList(){
   cursor=row.nextElementSibling;
  }
  while(cursor){const next=cursor.nextElementSibling;cursor.remove();cursor=next}
- if(!items.length)line(list,'还没有任务。');
- const message=words.length?'当前已载入 '+items.length+' 条，匹配 '+matches+' 条。':'';
+ if(!items.length&&!tooLong)line(list,'还没有任务。');
+ const message=tooLong?'未筛选：已保留完整输入，请缩短到 8192 字以内。':words.length?'当前已载入 '+items.length+' 条，匹配 '+matches+' 条。':'';
  if(el('taskFindStatus').textContent!==message)el('taskFindStatus').textContent=message;
  el('taskFindClear').hidden=!el('taskFind').value;
  if(focused&&!busy){
   if(!list.contains(focused)){
-   if(words.length){el('taskFind').focus();}else{el('new').focus();notice('这条任务已不在最近的记录中。');}
+   if(words.length||tooLong){el('taskFind').focus();}else{el('new').focus();notice('这条任务已不在最近的记录中。');}
   }else if(document.activeElement!==focused)focused.focus({preventScroll:true});
  }
 }

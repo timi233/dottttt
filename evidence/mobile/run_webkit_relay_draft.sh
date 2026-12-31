@@ -90,6 +90,7 @@ case "${1:-relay-draft}" in
   mobile-task-record) module=evidence.browser.check_workbench_mobile_record_webkit ;;
   workbench-filter-churn) module=evidence.browser.check_workbench_filter_churn_webkit ;;
   workbench-task-finder) module=evidence.browser.check_workbench_task_finder_webkit ;;
+  workbench-search-paste) module=evidence.browser.check_workbench_search_paste_webkit ;;
   workbench-filename-finder) module=evidence.browser.check_workbench_filename_finder_webkit ;;
   workbench-matched-names) module=evidence.browser.check_workbench_matched_names_webkit ;;
   workbench-current-record) module=evidence.browser.check_workbench_current_record_webkit ;;

@@ -941,6 +941,21 @@ def _word_save_destination(path):
     return destination
 
 
+def _check_new_word_name(destination):
+    """Inspect only the chosen entry, not any existing document contents.
+
+    This is an early refusal, not a reservation: the writer must still
+    publish without replacement if the name becomes occupied after this.
+    """
+    try:
+        destination.lstat()  # An occupied directory or dangling link also counts.
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise ClientError("未保存。无法检查所选文件名，请更换文件夹或文件名。") from None
+    raise ClientError("该文件名已存在，没有覆盖。请换一个新文件名。")
+
+
 def _save_word_without_replacing(path, body):
     """Publish a closed, complete file at the user-picked name or leave it unchanged."""
     destination = _word_save_destination(path)
@@ -1078,6 +1093,7 @@ class _PendingChatTurn:
     operation: str
     raw: str
     separate: bool = False
+    draft_claim: object = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -2374,6 +2390,7 @@ class AssistantWindow:
         self.tracked_turn_version = 0
         self.tracked_turn = None
         self.unacknowledged_turns = {}
+        self._ordinary_draft_claims = {}  # ephemeral, only outstanding submissions
         self.tracked_frame = ttk.LabelFrame(conv, text="未完成的回复", padding=8)
         self.tracked_text = tk.StringVar()
         ttk.Label(self.tracked_frame, textvariable=self.tracked_text, wraplength=460).pack(anchor="w")
@@ -3453,11 +3470,14 @@ class AssistantWindow:
     def _relation_editor_changed(self, invocation, _op):
         pending_unbound = (self._first_offline_pending is not None and self.chat_id is None
                            and not self._restoring_chat_draft)
-        if self._relation_plan_window is None and not pending_unbound:
+        claimed = not self._restoring_chat_draft and self.chat_id in self._ordinary_draft_claims
+        if self._relation_plan_window is None and not pending_unbound and not claimed:
             return
         command = self.root.tk.call("lindex", invocation, 1)
         if command in ("insert", "delete", "replace") or (
                 command == "edit" and self.root.tk.call("lindex", invocation, 2) in ("undo", "redo")):
+            if claimed:
+                self._ordinary_draft_claims.pop(self.chat_id, None)
             if pending_unbound:
                 self._first_offline_draft_edited = True
             if self._relation_plan_window is not None:
@@ -4220,8 +4240,13 @@ class AssistantWindow:
             if self._current_word_card(context):
                 self.status.set(message)
 
-        self.run(key, lambda: self.api.get_chat_word(thread, task, slot), got, on_error=failed,
-                 notice=f"正在核对{title}…")
+        def ready(_):
+            if self._current_word_card(context):
+                self.run(key, lambda: self.api.get_chat_word(thread, task, slot), got, on_error=failed,
+                         notice=f"正在核对{title}…")
+
+        self.run(key, lambda: _check_new_word_name(destination), ready, on_error=failed,
+                 notice="正在检查所选文件名…")
 
     def _current_table_card(self, context):
         if context is None or self.attachment_table_context is not context:
@@ -6855,6 +6880,12 @@ class AssistantWindow:
         if pending:
             self._check_turn_receipt(pending, manual=True)
 
+    def _take_ordinary_draft_claim(self, slot, claim):
+        if claim is None or self._ordinary_draft_claims.get(slot) is not claim:
+            return False
+        del self._ordinary_draft_claims[slot]
+        return True
+
     def _check_turn_receipt(self, pending, *, manual=False):
         identifier, op = pending.thread, pending.operation
         selection, history = self._attachment_selection_revision, self.history_number
@@ -6875,7 +6906,8 @@ class AssistantWindow:
                 unknown()
                 return
             del self.unacknowledged_turns[identifier]
-            if (not pending.separate and not self.attachment_drafts.get(identifier)
+            if (not pending.separate and self._take_ordinary_draft_claim(identifier, pending.draft_claim)
+                    and not self.attachment_drafts.get(identifier)
                     and self.compose.get("1.0", "end-1c") == pending.raw):
                 self.compose.delete("1.0", "end")
             had_focus = self.root.focus_get() == self.turn_receipt_button
@@ -7239,7 +7271,14 @@ class AssistantWindow:
                     raise ClientError("未能核对这条消息的保存回执。")
                 return identifier, response
             return identifier, self.api.chat(identifier, text)
+        # The value sent to the service is not the identity of a draft. A
+        # delayed receipt may retire this exact submission, not newly pasted
+        # identical text, even when its conversation has since been parked.
+        claim = object()
+        self._ordinary_draft_claims[initial] = claim
         def received(pair):
+            unchanged = self._take_ordinary_draft_claim(initial, claim)
+            visible_submission = unchanged and self.chat_id == initial
             self._ordinary_send_owner = None
             identifier, doc = pair
             # The service receives trimmed text; only the exact editor snapshot
@@ -7250,16 +7289,18 @@ class AssistantWindow:
             if proposal_state in ("clarify", "proposal"):
                 if self.chat_id not in (initial, identifier):
                     row = doc.get("proposal")
-                    if (created and proposal_state == "proposal" and self.typed.get(None) == raw
+                    if (unchanged and created and proposal_state == "proposal" and self.typed.get(None) == raw
                             and _proposal_record(row, identifier) and row["state"] == "pending"):
                         # Only the detached, unchanged first draft needs this check.
                         # A clarification has no saved source. A title, payload or
                         # unrelated message in the new thread is not this receipt.
+                        self._ordinary_draft_claims[initial] = claim
                         def checked(history):
                             self._ordinary_send_owner = None
                             messages = history.get("messages") if isinstance(history, dict) else None
                             rows = _history_rows(messages, identifier)
-                            if (rows and self.typed.get(None) == raw and any(
+                            if (self._take_ordinary_draft_claim(initial, claim) and rows
+                                    and self.typed.get(None) == raw and any(
                                     m[:4] == (row["message_id"], identifier, "user", text) for m in rows)):
                                 self.typed.pop(None, None)
                         self._ordinary_send_owner = (None,)
@@ -7272,7 +7313,7 @@ class AssistantWindow:
                         self.write_history([])  # A first clarification created a conversation, not a message.
                     self.status.set(doc.get("message") or "请补充时间或下一步。")
                 else:
-                    if self.compose.get("1.0", "end-1c") == raw:
+                    if visible_submission and self.compose.get("1.0", "end-1c") == raw:
                         self.compose.delete("1.0", "end")
                     self.chat_proposals = [doc["proposal"]]
                     self.proposal_index = 0
@@ -7285,10 +7326,10 @@ class AssistantWindow:
             if self.chat_id == initial or self.chat_id == identifier:
                 self.chat_id = identifier
                 self.history_number += 1
-                if self.compose.get("1.0", "end-1c") == raw:
+                if visible_submission and self.compose.get("1.0", "end-1c") == raw:
                     self.compose.delete("1.0", "end")
                 self.write_history(doc.get("messages", []))
-            elif self.typed.get(initial) == raw:
+            elif unchanged and self.typed.get(initial) == raw:
                 self.typed.pop(initial, None)
             if self.chat_id == identifier:
                 result_state = (doc.get("turn") or {}).get("state", "complete")
@@ -7297,6 +7338,8 @@ class AssistantWindow:
                 self.load_tracked_turn(identifier)
             self.refresh()
         def failed(msg):
+            unchanged = self._take_ordinary_draft_claim(initial, claim)
+            same_editor = self.chat_id == initial
             self._ordinary_send_owner = None
             if initial is None and not created:
                 # The create may have committed, but neither proposal nor
@@ -7313,7 +7356,9 @@ class AssistantWindow:
                 self.write_history([], empty="消息状态尚未确认。请先核对本机会话。")
             if tracked:
                 identifier, op = tracked[0]
-                awaiting = _PendingChatTurn(identifier, text, op, raw)
+                if unchanged and (identifier == initial or same_editor):
+                    self._ordinary_draft_claims[identifier] = claim
+                awaiting = _PendingChatTurn(identifier, text, op, raw, draft_claim=claim)
                 self.unacknowledged_turns[identifier] = awaiting
                 if self.chat_id != identifier:
                     self.refresh()
