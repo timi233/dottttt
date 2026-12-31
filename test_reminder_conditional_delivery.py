@@ -1,6 +1,6 @@
 """A one-off timer cannot promise to evaluate a delivery condition."""
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -11,9 +11,12 @@ from test_proposal_http import BASE, local_app, request
 
 
 class ConditionalDelivery(TestCase):
+    # These cases exercise wording at UTC+08:00, not regional clock rules.
+    zone = timezone(timedelta(hours=8))
+
     def preview(self, task):
         return propose("2095-04-12 09:30提醒我" + task,
-                       now=datetime(2095, 4, 11, tzinfo=timezone.utc), tz="Asia/Shanghai")
+                       now=datetime(2095, 4, 11, tzinfo=timezone.utc), tz=self.zone)
 
     def test_condition_is_not_a_fixed_time_alarm(self):
         for task in (
