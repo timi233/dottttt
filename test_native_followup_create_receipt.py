@@ -191,8 +191,8 @@ class NativeFollowupReceipt(unittest.TestCase):
             app.tabs.select(frame)
             if phase==0:
                 real(app.api,BASE+"/reminders",{"text":f"跟进：{TEXT} · {STEP}","due_at":due})
-                with patch.object(app,"prompt_text",side_effect=[TEXT,STEP]),patch(
-                        "tkinter.simpledialog.askstring",return_value=when):
+                with patch.object(app,"prompt_text",side_effect=[TEXT,STEP]),patch.object(
+                        app,"prompt_reminder_time",return_value=when):
                     case.click(frame,"新建跟进")
             elif phase==1:
                 state=real(app.api,BASE)

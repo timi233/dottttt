@@ -115,8 +115,8 @@ class NativeFollowupEpoch(unittest.TestCase):
                         hold_get=True
                         # Normal button and actual create API; only synthetic
                         # input is supplied to the three native text dialogs.
-                        with patch.object(app,"prompt_text",side_effect=[text,step]),patch(
-                                "tkinter.simpledialog.askstring",return_value=when):
+                        with patch.object(app,"prompt_text",side_effect=[text,step]),patch.object(
+                                app,"prompt_reminder_time",return_value=when):
                             click("新建跟进")
                         until(lambda:old_read.is_set() and "create-followup" not in app.active)
                         target,=[r for r in original.store.followups() if r["id"]!=sibling["id"]]

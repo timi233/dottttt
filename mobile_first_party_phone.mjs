@@ -675,9 +675,11 @@ function mountAttachmentPanel() {
   function adopt(view) {
     const changed = rememberedScope !== null && rememberedScope !== view.scope;
     const pickerChanged = changed && pendingPicker !== null;
-    // A metadata refresh did not correct a locally rejected original. Keep
-    // the slot-specific instruction while the same selection remains in review.
-    const localReview = !changed && phase === 'review' ? message : '';
+    // A same-batch refresh did not fix a rejected selection, even when
+    // the first chooser left zero staged rows. Do not carry a scope-change
+    // notice (or an earlier batch's correction) into a fresh idle view.
+    const localReview = !changed && (phase === 'review' || (phase === 'idle' && message !== PICKER_CHANGED))
+      ? message : '';
     if (changed) { clearFiles(); clearResult(); }
     rememberedScope = view.scope;
     access = view;
@@ -696,7 +698,7 @@ function mountAttachmentPanel() {
     } else {
       phase = files.length ? 'review' : 'idle';
       if (pickerChanged) message = PICKER_CHANGED;
-      else if (phase === 'review') message = localReview;
+      else message = localReview;
     }
     render();
     arm();

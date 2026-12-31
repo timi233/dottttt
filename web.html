@@ -164,7 +164,7 @@
 <h3 id="wordCheckTitle">用这批 Word 原件核对一个字段</h3>
 <p class="muted wrap" id="wordCheckExplanation">保留原问题与结果。只核对一个原文字段，不调用模型，无需重传。</p>
 <label for="wordCheckField">原文字段名</label>
-<input id="wordCheckField" maxlength="64" autocomplete="off" placeholder="例如：负责人" aria-describedby="wordCheckExplanation wordCheckPreview">
+<textarea id="wordCheckField" rows="2" autocomplete="off" placeholder="例如：负责人" aria-describedby="wordCheckExplanation wordCheckPreview"></textarea>
 <p id="wordCheckPreview" class="muted wrap"></p>
 <button type="button" id="wordCheckSubmit">确认新建核对</button>
 <div id="wordCheckRecovery" hidden>
@@ -945,10 +945,19 @@ function drawResult(task,withheld){
  }
 }
 const wordCheckPrompt=field=>'逐份查 Word 原文字段：「'+field+'」';
+function wordCheckFieldProblem(field){
+ // Preserve the exact pasted label: a text input folds line breaks, and native
+ // maxlength counts UTF-16 units instead of the service's Unicode code points.
+ if(/[\r\n]/.test(field))return '尚未核对：字段名不能跨行。请保留一个完整的原文字段名。';
+ if(field.length>128||(field.length>64&&Array.from(field).length>64))return '尚未核对：字段名最多 64 字。原输入已保留，请修改后再确认。';
+ if(field!==field.trim())return '尚未核对：请去掉字段名开头和末尾的空白，再确认原文。';
+ return '';
+}
 function updateWordCheckPrompt(){
- const field=el('wordCheckField').value.trim();
- el('wordCheckPreview').textContent=field?'新任务将核对：'+wordCheckPrompt(field):'请输入原文上写的字段名。';
- el('wordCheckSubmit').disabled=busy||!field||wordCheckPending.has(selected);
+ const input=el('wordCheckField'),field=input.value,problem=wordCheckFieldProblem(field);
+ if(problem)input.setAttribute('aria-invalid','true');else input.removeAttribute('aria-invalid');
+ el('wordCheckPreview').textContent=problem||(field?'新任务将核对：'+wordCheckPrompt(field):'请输入原文上写的字段名。');
+ el('wordCheckSubmit').disabled=busy||!field||!!problem||wordCheckPending.has(selected);
 }
 el('wordCheckField').oninput=()=>{
  const field=el('wordCheckField').value;
@@ -1347,8 +1356,8 @@ el('wordCheckForget').onclick=()=>{
  notice('已放下本页的回执提示。任务记录未改动。');draw();el('wordCheckField').focus();
 };
 el('wordCheckSubmit').onclick=()=>action(async()=>{
- const source=items.find(item=>item.batch_id===selected),field=el('wordCheckField').value.trim();
- if(source?.state!=='complete'||source?.word_check_available!==true||!field)
+ const source=items.find(item=>item.batch_id===selected),field=el('wordCheckField').value;
+ if(source?.state!=='complete'||source?.word_check_available!==true||!field||wordCheckFieldProblem(field))
   throw Error('请返回原任务，并填写一个准确的字段名。');
  if(wordCheckPending.has(source.batch_id))return true;
  const files=wordCheckFiles(source),tag=await wordCheckTag(source.batch_id,wordCheckPrompt(field),files);

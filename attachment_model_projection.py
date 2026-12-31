@@ -56,6 +56,21 @@ _JOIN = frozenset("-‐‑'’/\\·／")
 _NUM_JOIN = frozenset(".,:．，：\u00a0\u202f")
 _SIGNS = frozenset("+-−±＋－≈≃~<>≤≥")
 _QUALIFIERS = frozenset("%‰‱％°")
+_NUMERIC_START = re.compile(r"[+＋\-−－]?(?:\d|[.．]\d)")
+_COMPARE = frozenset("<>≤≥≠≈≃~＜＞")
+
+
+def _omits_comparison(text, start, end):
+    # In e.g. "差值：≤ -3.2", whitespace after ≤ is typography, not a
+    # license to turn a bound into an unqualified measurement. Bare "="
+    # can introduce an actual reading; only pair it with a comparison sign.
+    if not _NUMERIC_START.match(text, start, end):
+        return False
+    i = start
+    while i and text[i - 1].isspace():
+        i -= 1
+    return bool(i and (text[i - 1] in _COMPARE or (
+        i >= 2 and text[i - 1] in "=＝" and text[i - 2] in "<>!＜＞！")))
 
 
 # Additional delimiters beyond whitespace for a candidate embedded in prose.
@@ -103,7 +118,8 @@ def _whole(text, start, end):
         return ((right.isdecimal() and (left in _SIGNS or unicodedata.category(left) == "Sc")) or
                 (left.isdecimal() and right in _QUALIFIERS))
     left, right = at(start - 1), at(end)
-    if joined(start) or joined(end) or unicodedata.category(at(start)).startswith("M"):
+    if (joined(start) or joined(end) or unicodedata.category(at(start)).startswith("M")
+            or _omits_comparison(text, start, end)):
         return False
     if ((not left or left.isspace() or left in _LEFT_DELIMS)
             and (not right or right.isspace() or right in _RIGHT_DELIMS)):

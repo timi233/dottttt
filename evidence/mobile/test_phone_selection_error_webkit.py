@@ -65,7 +65,24 @@ class SelectionError(unittest.TestCase):
             ui=Input(stack,b)
             b.act("window.q=id=>document.getElementById(id);window.reads=0;const read=File.prototype.arrayBuffer;"
                   "File.prototype.arrayBuffer=function(...args){++reads;return read.apply(this,args)}")
+            # A rejected *first* chooser has no staged rows. Wait for the real
+            # same-batch poll: it doesn't mean the operator fixed the file.
+            b.pending=[empty]
+            b.activate("#attachment-choose")
+            b.expect("q('attachment-status').textContent.includes('空文件')","first chooser returned the empty file")
+            self.assertIsNone(b.pending,"the native chooser returned exactly once")
+            reason=ui.read("q('attachment-status').innerText","first empty original rejection")
+            self.assertIn("第 1 个文件是空文件（0 字节）",reason)
+            boot="/api/mobile/attachments/bootstrap"
+            previous=sum(route==boot for route,_ in wire)
+            b.spin(9.5)
+            self.assertGreater(sum(route==boot for route,_ in wire),previous)
+            self.assertEqual(ui.read("q('attachment-status').innerText","feedback after same-scope poll"),
+                             reason,"same-batch metadata cannot erase why nothing was staged")
+            b.expect("q('attachment-files').hidden&&q('attachment-upload').hidden&&"
+                     "!q('attachment-choose').hidden&&reads===0","no local or remote file was accepted")
             b.pick([saved])
+            b.expect("!q('attachment-status').textContent.includes('空文件')","a genuine correction clears the reason")
             b.expect("q('attachment-files').children.length===1","first local original")
             b.act("window.original=q('attachment-files').firstElementChild")
             for width,choices,reason in (

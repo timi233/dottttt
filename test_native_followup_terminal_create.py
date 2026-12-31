@@ -61,8 +61,8 @@ def lifetime(folder, mode):
             fix.assertFalse(app.snapshot["model_enabled"])
             records["epoch"] = app.snapshot["memory_create_epoch"]
             # Same label, same next step, same due time: only the target id may be affected.
-            with patch.object(app, "prompt_text", side_effect=["同名跟进", "核对合成资料"]), patch(
-                    "tkinter.simpledialog.askstring", return_value=WHEN if linked else ""):
+            with patch.object(app, "prompt_text", side_effect=["同名跟进", "核对合成资料"]), patch.object(
+                    app,"prompt_reminder_time", return_value=WHEN if linked else ""):
                 app.tabs.select(app.panels["followups"][0])
                 fix.click(app.panels["followups"][0], "新建跟进")
         elif step == 1:

@@ -7901,13 +7901,15 @@ class AssistantWindow:
             self._recurring_rules_view = _NativeRecurringRules(self)
         self._recurring_rules_view.open()
 
-    def prompt_reminder_time(self, start):
-        """Keep the unfinished one-off reminder editable on a local-time error."""
+    def prompt_reminder_time(self, start, *, followup=False):
+        """The final keyboard action belongs to the focused button, not always Save."""
         from tkinter import simpledialog, ttk
 
         class ReminderTimeDialog(simpledialog.Dialog):
             def body(dialog, frame):
-                ttk.Label(frame, text="什么时候提醒你？（本机时间）").pack(anchor="w", pady=(0, 6))
+                question = ("跟进提醒时间（本机时间）；留空则只保存跟进。" if followup
+                            else "什么时候提醒你？（本机时间）")
+                ttk.Label(frame, text=question).pack(anchor="w", pady=(0, 6))
                 dialog.entry = ttk.Entry(frame, width=30)
                 dialog.entry.pack(fill="x")
                 dialog.entry.insert(0, start)
@@ -7919,7 +7921,7 @@ class AssistantWindow:
 
             def buttonbox(dialog):
                 bar = ttk.Frame(dialog, padding=(8, 4))
-                save = ttk.Button(bar, text="保存提醒", command=dialog.ok, default="active")
+                save = ttk.Button(bar, text="保存跟进" if followup else "保存提醒", command=dialog.ok, default="active")
                 cancel = ttk.Button(bar, text="取消", command=dialog.cancel)
                 save.pack(side="left", padx=4)
                 cancel.pack(side="right", padx=4)
@@ -7941,6 +7943,11 @@ class AssistantWindow:
 
             def validate(dialog):
                 raw = dialog.entry.get()
+                if followup:
+                    # add_followup handles the optional time together with both
+                    # preceding fields and retains the original form for correction.
+                    dialog.result = raw
+                    return True
                 try:
                     local_to_utc(raw)
                 except ValueError as exc:
@@ -8342,7 +8349,6 @@ class AssistantWindow:
         return PendingReview(self.root, title="未确认的跟进").result
 
     def add_followup(self):
-        from tkinter import simpledialog
         if "create-followup" in self.active:
             return
         pending = self._pending_followup_create
@@ -8406,8 +8412,7 @@ class AssistantWindow:
                      correction[2] if correction else None)
         if not step:
             return
-        when = simpledialog.askstring("提醒时间", "本机时间（年-月-日 时:分），不提醒就留空：",
-                                      parent=self.root, initialvalue=correction[3] if correction else None)
+        when = self.prompt_reminder_time(correction[3] if correction else "", followup=True)
         if when is None or self._pending_followup_create is not None or "create-followup" in self.active:
             return
         if scope != self._followup_receipt_scope():
