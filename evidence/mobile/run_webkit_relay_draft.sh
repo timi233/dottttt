@@ -19,6 +19,7 @@ case "${1:-relay-draft}" in
   phone-connection-layout) module=evidence.mobile.test_phone_connection_layout_webkit ;;
   pair-text-size) module=evidence.mobile.test_pair_text_size_webkit ;;
   phone-attachment-selection-error) module=evidence.mobile.test_phone_selection_error_webkit ;;
+  phone-invalid-character) module=evidence.mobile.test_phone_invalid_character_webkit ;;
   phone-blank-paste) module=evidence.mobile.test_phone_blank_paste_webkit ;;
   phone-ime-budget) module=evidence.mobile.test_phone_ime_budget_webkit ;;
   draft-excess-selection) module=evidence.mobile.test_phone_draft_excess_selection_webkit ;;
@@ -39,6 +40,7 @@ case "${1:-relay-draft}" in
   recurring-keep-focus) module=evidence.browser.check_recurring_keep_focus_webkit ;;
   recurring-resume-cue) module=evidence.browser.check_recurring_resume_cue_webkit ;;
   recurring-exact-text) module=evidence.browser.check_recurring_exact_text_webkit ;;
+  recurring-multiline-correction) module=evidence.browser.check_recurring_multiline_correction_webkit ;;
   recurring-readability) module=evidence.browser.check_recurring_readability_webkit ;;
   recurring-status-uncertain) module=evidence.browser.check_recurring_status_uncertain_webkit ;;
   combined-reminder-independence) module=evidence.browser.check_combined_reminder_independence_webkit ;;
@@ -91,6 +93,7 @@ case "${1:-relay-draft}" in
   memory-create-exact-paste) module=evidence.browser.check_memory_create_exact_paste_webkit ;;
   memory-lookup-exact-input) module=evidence.browser.check_memory_lookup_exact_input_webkit ;;
   memory-line-search) module=evidence.browser.check_memory_line_search_webkit ;;
+  memory-new-filter-position) module=evidence.browser.check_memory_new_filter_position_webkit ;;
   alert-list-reader) module=evidence.browser.check_alert_list_reader_webkit ;;
   alert-twin-targets) module=evidence.browser.check_alert_twin_targets_webkit ;;
   alert-record-return) module=evidence.browser.check_alert_record_return_webkit ;;

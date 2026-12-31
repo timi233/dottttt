@@ -5323,7 +5323,9 @@ class AssistantWindow:
             self._invalid_visible_attachment_card(self._attachment_card_context)
             self._refresh_empty_intro()
             self._close_alert_reader()
-            self.connection.set(f"未连上 127.0.0.1:{self.api.port}  ·  请先运行 server.py")
+            # An overview read can fail even while the launcher-owned service
+            # is running. Retry the same workspace, not a second server.
+            self.connection.set(f"状态未确认 · 127.0.0.1:{self.api.port} · 点「刷新」重试，无需配置模型。")
             if (reminder_revision != self._reminder_revision or followup_revision != self._followup_revision
                     or memory_revision != self._memory_revision
                     or alert_revision != self._alert_revision

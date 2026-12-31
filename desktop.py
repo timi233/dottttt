@@ -591,6 +591,7 @@ class Desktop:
 
         self.win, self.tk, self.api = root, tk, api
         self.events, self.busy = queue.Queue(), False
+        self._picking_for = None
         self.items, self.selected = {}, None
         self.xlsx_available = False
         root.title("Dottttt · 本地工作台")
@@ -1097,6 +1098,9 @@ class Desktop:
 
     def choose(self, _=None):
         selection = self.tree.selection()
+        if self._picking_for and selection != (self._picking_for,):
+            # Even switching away and back breaks this particular file choice.
+            self._picking_for = None
         if selection:
             self.selected = selection[0]
         self._show_find_count()
@@ -1332,9 +1336,25 @@ class Desktop:
             office.append(("Word 正文", "*.docx"))
         if office:
             filetypes = [("支持的文件", (*text_patterns, *(pattern for _, pattern in office))), *office, *filetypes]
-        paths = filedialog.askopenfilenames(parent=self.win, title="添加到当前任务（每份最多 256 KiB）",
-                                             filetypes=filetypes)
-        if not paths or not batch:
+        if self.busy or not batch or self._visible_task() != batch:
+            return
+        # The native picker runs a nested event loop. Reserve the same work
+        # slot *before* opening it, so a revisit/poll cannot silently consume
+        # the one explicit selection when it returns. No upload is queued.
+        self.busy, self._picking_for = True, batch
+        try:
+            self.paint()
+            paths = filedialog.askopenfilenames(parent=self.win, title="添加到当前任务（每份最多 256 KiB）",
+                                                 filetypes=filetypes)
+            same = (self._picking_for == batch and self._visible_task() == batch
+                    and self.win.winfo_viewable())
+        finally:
+            self.busy, self._picking_for = False, None
+            self.paint()
+        if not paths:
+            return
+        if not same:
+            self.status.set("当前任务已改变，未添加任何附件。请在目标任务重新选择。")
             return
         # Chooser filters are hints, not validation. Check every name before
         # uploading even the first file: a valid prefix could fill the last

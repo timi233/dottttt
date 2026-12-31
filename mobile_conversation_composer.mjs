@@ -404,6 +404,7 @@ const MARKUP = `
         <div class="mc-controls" data-el="controls">
           <p class="mc-shortcut">Ctrl / ⌘ + Enter 发送</p>
           <span class="mc-count" data-el="count"></span>
+          <button type="button" class="mc-button mc-secondary" data-el="selectInvalid" hidden>选中首个无效字符</button>
           <button type="button" class="mc-button mc-secondary" data-el="selectExcess" hidden>选中超出部分</button>
           <button type="submit" class="mc-button mc-primary" data-el="send"
             aria-keyshortcuts="Control+Enter Meta+Enter" disabled><span>发送</span><span aria-hidden="true">↗</span></button>
@@ -446,6 +447,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
   elements.questionToggle.setAttribute('aria-controls', elements.question.id);
   elements.draft.id = prefix + '-draft';
   elements.label.htmlFor = elements.draft.id;
+  elements.selectInvalid.setAttribute('aria-controls', elements.draft.id);
   elements.selectExcess.setAttribute('aria-controls', elements.draft.id);
   elements.help.id = prefix + '-help';
   elements.detail.id = prefix + '-status';
@@ -573,6 +575,17 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     if (!elements.replyJump.hidden && !elements.again.hidden && !elements.again.disabled)
       elements.again.focus();
   });
+  elements.selectInvalid.addEventListener('click', () => {
+    const editor = elements.draft;
+    if (elements.selectInvalid.hidden || composing || editor.disabled || editor.readOnly ||
+        machine.getView().draftIssue !== 'invalid' || editor.value.length > MAX_INPUT * 2) return;
+    // Unicode mode skips valid surrogate pairs. The match index, like DOM
+    // selections, is in UTF-16 units. Select only; never silently sanitize.
+    const at = editor.value.search(/[\u0000\uD800-\uDFFF]/u);
+    if (at < 0) return;
+    editor.focus();
+    editor.setSelectionRange(at, at + 1);
+  });
   elements.selectExcess.addEventListener('click', () => {
     const editor = elements.draft;
     if (elements.selectExcess.hidden || composing || editor.disabled || editor.readOnly ||
@@ -679,6 +692,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
       ? countScalars(elements.draft.value, MAX_INPUT * 2) : null;
     const trim = overSize !== null && overSize > MAX_INPUT ? '还需删减 ' + (overSize - MAX_INPUT) + ' 字。' : '';
     elements.trimNote.hidden = !trim;
+    elements.selectInvalid.hidden = !writable || visibleIssue !== 'invalid';
     elements.selectExcess.hidden = !trim;
     if (elements.trimNote.textContent !== trim) elements.trimNote.textContent = trim;
     const budgetId = !elements.count.hidden ? elements.count.id : trim ? elements.trimNote.id : '';

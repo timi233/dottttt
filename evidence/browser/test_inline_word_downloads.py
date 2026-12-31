@@ -10,10 +10,11 @@ from unittest.mock import patch
 
 from desktop import LocalAPI
 from docx_evidence import read_docx
+from evidence.browser.inline_word_upload_phases import InlineWordUploadPhases
 from evidence.browser.run_inline_word_browser import browser_binary
 from record_word_pair import RecordedWordPair
 from server import Workbench
-from test_task_alerts import running_service
+from test_task_alerts import running_httpd
 
 
 THREAD_TITLE = "合成同名会话"
@@ -97,7 +98,8 @@ class InlineWordDownloads(unittest.TestCase):
 
         db = Path(self.enterContext(TemporaryDirectory())) / "inline-word-downloads.sqlite"
         provider = self.enterContext(patch("server.ask_model", side_effect=AssertionError("no model")))
-        api = LocalAPI(self.enterContext(running_service(db, model=None)))
+        service = self.enterContext(running_httpd(db, model=None))
+        api = LocalAPI(service.server_port)
         route_prefix = "/api/assistant/threads"
         thread, other = [api.request(route_prefix, {"title": THREAD_TITLE})["id"] for _ in range(2)]
         self.assertNotEqual(thread, other)
@@ -121,6 +123,12 @@ class InlineWordDownloads(unittest.TestCase):
             return route.continue_()
 
         sends = []
+        phases = InlineWordUploadPhases(origin)
+        self.enterContext(phases.observe_upload(service.workbench))
+        for name, handler in (("request", phases.request), ("requestfinished", phases.finished),
+                              ("requestfailed", phases.failed)):
+            page.on(name, handler)
+            self.addCleanup(page.remove_listener, name, handler)
 
         def observe_reply(response):
             if response.request.method == "POST" and response.url.startswith(origin + "/"):
@@ -166,6 +174,7 @@ class InlineWordDownloads(unittest.TestCase):
         try:
             expect(downloads.first).to_be_visible()
         except AssertionError as failure:
+            failure.add_note(phases.report(task))
             failure.add_note(f"Word race stages: HTTP={sends}; preterminal/commit/returned={early.observation()}")
             raise
         state, committed, returned_after_commit = early.observation()
