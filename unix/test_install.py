@@ -19,7 +19,7 @@ import sys
 from time import monotonic
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +51,65 @@ def query(port, path, data=None):
         if status != 200:
             raise AssertionError(f"unexpected response {status}")
         return body if not path.startswith(BASE) else json.loads(body)
+
+
+def confirm_own_loopback_connection(foreign):
+    # Only the fixture's positive self-connection gets a bounded wait.
+    # connect() may finish before the listener's accept queue is readable.
+    deadline = monotonic() + 2
+    with socket.create_connection((HOST, foreign.getsockname()[1]), timeout=2) as witness:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("positive loopback witness exhausted its two-second budget")
+        foreign.settimeout(remaining)
+        peer, address = foreign.accept()
+        with peer:
+            if address != witness.getsockname():
+                raise AssertionError("accepted peer was not the fixture's own connection")
+
+
+class ForeignListenerFixtureTests(unittest.TestCase):
+    def test_positive_probe_waits_with_remaining_budget_and_checks_peer(self):
+        # Script a listener that cannot accept immediately after connect;
+        # the same old nonblocking accept would raise BlockingIOError.
+        for address in ((HOST, 31245), (HOST, 31246)):
+            with self.subTest(address=address):
+                foreign = MagicMock(spec=socket.socket)
+                foreign.getsockname.return_value = (HOST, 31244)
+                peer = MagicMock(spec=socket.socket)
+                peer_address = (HOST, 31245)
+                delay = []
+
+                def accept():
+                    if delay != [1.5]:
+                        raise BlockingIOError("fixture queue not ready for nonblocking accept")
+                    return peer, address
+
+                foreign.settimeout.side_effect = delay.append
+                foreign.accept.side_effect = accept
+                with patch.object(socket, "create_connection") as connect, patch(
+                        __name__ + ".monotonic", side_effect=(10.0, 10.5)):
+                    connect.return_value.__enter__.return_value.getsockname.return_value = peer_address
+                    if address == peer_address:
+                        confirm_own_loopback_connection(foreign)
+                    else:
+                        with self.assertRaisesRegex(AssertionError, "not the fixture's own connection"):
+                            confirm_own_loopback_connection(foreign)
+                    connect.assert_called_once_with((HOST, 31244), timeout=2)
+                    foreign.accept.assert_called_once_with()
+                    foreign.settimeout.assert_called_once_with(1.5)
+                    peer.__exit__.assert_called_once()
+
+    def test_positive_probe_does_not_renew_exhausted_budget(self):
+        foreign = MagicMock(spec=socket.socket)
+        foreign.getsockname.return_value = (HOST, 31244)
+        with patch.object(socket, "create_connection") as connect, patch(
+                __name__ + ".monotonic", side_effect=(10.0, 12.0)):
+            with self.assertRaisesRegex(TimeoutError, "two-second budget"):
+                confirm_own_loopback_connection(foreign)
+            connect.assert_called_once_with((HOST, 31244), timeout=2)
+            foreign.settimeout.assert_not_called()
+            foreign.accept.assert_not_called()
 
 
 @unittest.skipUnless(sys.platform in ("linux", "darwin"), "Unix distribution")
@@ -1288,9 +1347,7 @@ assert witness.RowWitnessPlan.parse('请逐份核对这两份附件中「姓名�
             self.assertFalse(self.db.exists())
             with self.assertRaises(BlockingIOError):
                 foreign.accept()
-            with socket.create_connection((HOST, port), timeout=2):
-                peer, _ = foreign.accept()
-                peer.close()
+            confirm_own_loopback_connection(foreign)
         self.db.write_bytes(b"not sqlite; keep these synthetic bytes")
         self.check(self.managed("run", "--db", self.db, "--port", "0"), code=1, detail="未重置数据")
         self.assertEqual(self.db.read_bytes(), b"not sqlite; keep these synthetic bytes")
