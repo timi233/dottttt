@@ -52,7 +52,7 @@ class WorkbookExportRecovery(unittest.TestCase):
                     if not app.snapshot or app.active:
                         return False
                     if stage == 0:
-                        native.OrdinaryMemoryNative().click(app.root, "多文件工作台 ↗")
+                        native.OrdinaryMemoryNative().click(app.root, "多文件工作台")
                     else:
                         view = app.files_view
                         if view.busy or not app.files_window.winfo_viewable():

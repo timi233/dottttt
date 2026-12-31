@@ -68,7 +68,7 @@ class OriginalKeyboardAnchor(unittest.TestCase):
                         api.upload(task, f)
                         self.assertEqual(wait_complete(api, task)["state"], "complete")
                         tasks.append((task, label, body))
-                    driver.click(app.root, "多文件工作台 ↗")
+                    driver.click(app.root, "多文件工作台")
                     stages.append("open")
                     return False
                 view = app.files_view

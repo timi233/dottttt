@@ -39,7 +39,7 @@ class WorkbenchTaskKeyboard(unittest.TestCase):
                 if step == 0:
                     app.root.tk.call('font','configure','TkDefaultFont','-size',16)
                     app.root.tk.call('font','configure','TkTextFont','-size',16)
-                    native.OrdinaryMemoryNative().click(app.root,'多文件工作台 ↗')
+                    native.OrdinaryMemoryNative().click(app.root,'多文件工作台')
                     app.files_window.geometry('650x480')
                 else:
                     v = app.files_view

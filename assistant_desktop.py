@@ -2218,7 +2218,10 @@ class AssistantWindow:
         top = ttk.Frame(outer)
         top.pack(fill="x")
         title_label = ttk.Label(top, text="Dottttt   个人助手", font=("TkDefaultFont", 16, "bold"))
-        file_button = ttk.Button(top, text="多文件工作台 ↗", command=self.open_files)
+        # Native font fallback can return unbounded metrics for the decorative
+        # diagonal-arrow glyph in some Tk/Xft builds. Plain text keeps the
+        # actual workbench and refresh hit targets within the same toolbar.
+        file_button = ttk.Button(top, text="多文件工作台", command=self.open_files)
         file_button.pack(side="right")
         refresh_button = ttk.Button(top, text="刷新", command=lambda: self.refresh(True))
         refresh_button.pack(side="right", padx=8)
@@ -2955,7 +2958,8 @@ class AssistantWindow:
 
         bar.bind("<Configure>", fit_first_attachment_hint, add="+")
         self.attach_button.bind("<Configure>", fit_first_attachment_hint, add="+")
-        self.attachment_link = ttk.Button(bar, text="查看附件任务 ↗", command=self.open_chat_attachment_task)
+        # Match the plain-text workbench caption; no glyph-only affordance.
+        self.attachment_link = ttk.Button(bar, text="查看附件任务", command=self.open_chat_attachment_task)
         self.attachment_history_button = ttk.Button(history_before.master if history_before is not None else area,
                                                     text="本会话的附件记录", style=result_button_style,
                                                     command=self.toggle_attachment_history)
@@ -3240,7 +3244,7 @@ class AssistantWindow:
     def _sync_attachment_task_link(self):
         target = self._attachment_task_target()
         self._attachment_task_link_target = target
-        self.attachment_link.configure(text="查看所选任务 ↗" if self.attachment_history_open else "查看附件任务 ↗")
+        self.attachment_link.configure(text="查看所选任务" if self.attachment_history_open else "查看附件任务")
         self._show_attachment_widget(self.attachment_link, target is not None, side="right", padx=(5, 0))
 
     def _update_attachment_summary(self):

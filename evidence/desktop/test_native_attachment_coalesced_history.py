@@ -239,7 +239,7 @@ class CoalescedAttachmentHistory(TestCase):
                     if not app.attachment_link.winfo_viewable():
                         return False
                     self.assertEqual(app.attachment_choice.current(), 0)
-                    self.assertEqual(app.attachment_link.cget("text"), "查看所选任务 ↗")
+                    self.assertEqual(app.attachment_link.cget("text"), "查看所选任务")
                     self.assertIn("所选批次", app.attachment_summary.get())
                     app.attachment_link.invoke()
                 elif step == 9:

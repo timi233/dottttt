@@ -47,7 +47,7 @@ class FirstRunHeader(unittest.TestCase):
             app.compose.insert("1.0", draft)
             root.focus_force(); root.update(); app.compose.focus_set(); root.update()
             actions = [w for w in phone.master.winfo_children() if w.winfo_class() == "TButton"]
-            self.assertTrue({"多文件工作台 ↗", "刷新", phone["text"]} <= {w["text"] for w in actions})
+            self.assertTrue({"多文件工作台", "刷新", phone["text"]} <= {w["text"] for w in actions})
             for width in (1024, 700, 1024, 700):
                 root.geometry(f"{width}x500"); root.update_idletasks()
                 self.assertEqual(root.winfo_width(), width)

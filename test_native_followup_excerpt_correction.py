@@ -102,7 +102,7 @@ class ExcerptCorrection(unittest.TestCase):
                     task = wait_complete(control, batch)
                     self.assertEqual(task["result"]["mode"], "literal-fields")
                     state["batch"] = batch
-                    driver.click(app.root, "多文件工作台 ↗")
+                    driver.click(app.root, "多文件工作台")
                     return False
                 if "excerpt" not in state:
                     view = app.files_view

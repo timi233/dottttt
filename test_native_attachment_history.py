@@ -158,7 +158,7 @@ class AttachmentHistory(TestCase):
                 self.assertNotIn("新批甲", app.attachment_card.get("1.0", "end-1c"))
                 self.assertEqual(app.attachment_history_rows[app.attachment_choice.current()], (old, "complete"))
                 self.assertTrue(app.attachment_link.winfo_viewable())
-                self.assertEqual(app.attachment_link.cget("text"), "查看所选任务 ↗")
+                self.assertEqual(app.attachment_link.cget("text"), "查看所选任务")
                 self.assertIn("所选批次", app.attachment_summary.get())
                 # Linux-only physical keyboard evidence needs /proc and an
                 # authenticated isolated X11 display. Other platforms still

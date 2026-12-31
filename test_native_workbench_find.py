@@ -36,7 +36,7 @@ class TaskFinder(unittest.TestCase):
                 if "ids" not in state:
                     control = LocalAPI(app.api.port)
                     state["ids"] = [control.create(title, 1)["batch_id"] for title in labels]
-                    driver.click(app.root, "多文件工作台 ↗")
+                    driver.click(app.root, "多文件工作台")
                     return False
                 view = app.files_view
                 if view.busy or len(view.items) != 3:
@@ -158,7 +158,7 @@ class TaskFinder(unittest.TestCase):
                         app.threads.event_generate("<<ListboxSelect>>")
                         return False
                     app.compose.insert("end", "合成会话草稿")
-                    driver.click(app.root, "多文件工作台 ↗")
+                    driver.click(app.root, "多文件工作台")
                     app.files_window.geometry("650x480")
                     phase.append(app.chat_id)
                     return False

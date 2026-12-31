@@ -45,7 +45,7 @@ class WithheldTaskFinder(unittest.TestCase):
                         self.assertEqual((saved["state"], saved["result"]["mode"]), ("complete", mode))
                         state[tag] = tid
                     state["before"] = ctl.task(state["held"])
-                    driver.click(app.root, "多文件工作台 ↗")
+                    driver.click(app.root, "多文件工作台")
                     return False
                 view = app.files_view
                 if view.busy or len(view.items) != 2:

@@ -46,7 +46,7 @@ class WorkbenchQueueProgress(unittest.TestCase):
                         if name != "empty":
                             ctl.upload(ids[name], source)
                     self.assertEqual(wait_complete(ctl, ids["done"])["state"], "complete")
-                    driver.click(app.root, "多文件工作台 ↗")
+                    driver.click(app.root, "多文件工作台")
                     app.files_window.geometry("700x500")
                     return False
                 view = app.files_view

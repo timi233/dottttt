@@ -61,7 +61,7 @@ class WorkbenchResultReading(unittest.TestCase):
                     ctl.upload(task, sample)
                     self.assertEqual(wait_complete(ctl, task)["state"], "complete")
                     state["task"] = task
-                    driver.click(app.root, "多文件工作台 ↗")
+                    driver.click(app.root, "多文件工作台")
                     app.files_window.geometry("700x500")
                     return False
                 view = app.files_view
@@ -139,7 +139,7 @@ class WorkbenchResultReading(unittest.TestCase):
                         self.assertEqual((row["state"], row["result"]["mode"]), ("complete", "offline"))
                         rows.append((ident, row["result"]["text"]))
                     before.extend(snapshot())
-                    driver.click(app.root, "多文件工作台 ↗")
+                    driver.click(app.root, "多文件工作台")
                     app.files_window.geometry("700x500" if compact else "720x520")
                     phase.append("open")
                     return False

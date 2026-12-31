@@ -50,7 +50,7 @@ class WorkbenchPickerContinuity(unittest.TestCase):
                     ctl = LocalAPI(app.api.port)
                     a, b = [ctl.create("同名交接任务", 3)["batch_id"] for _ in range(2)]
                     state.update(ctl=ctl, a=a, b=b, stage="prepare")
-                    driver.click(app.root, "多文件工作台 ↗")
+                    driver.click(app.root, "多文件工作台")
                     return False
                 view = app.files_view
                 if view.busy or set(view.items) != {state["a"], state["b"]}:

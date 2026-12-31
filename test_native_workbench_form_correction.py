@@ -42,7 +42,7 @@ class WorkbenchCorrection(unittest.TestCase):
                 if not app.snapshot:
                     return False
                 if not state:
-                    driver.click(app.root, "多文件工作台 ↗")
+                    driver.click(app.root, "多文件工作台")
                     app.files_window.geometry("650x500")
                     state["stage"] = "open"
                     return False

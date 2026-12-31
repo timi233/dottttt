@@ -82,7 +82,7 @@ class WorkbenchRevisit(unittest.TestCase):
                 app.root.update_idletasks()
                 self.assertFalse(app.files_window.winfo_viewable())
             def reopen(app):
-                driver.click(app.root,"多文件工作台 ↗")
+                driver.click(app.root,"多文件工作台")
                 app.root.update_idletasks()
                 self.assertTrue(app.files_window.winfo_viewable())
 
@@ -97,7 +97,7 @@ class WorkbenchRevisit(unittest.TestCase):
                 if stages[-1]=="seed_a":
                     if state(owner["control"],owner["a"])!="complete":
                         return False
-                    driver.click(app.root,"多文件工作台 ↗")
+                    driver.click(app.root,"多文件工作台")
                     owner["api"]=app.files_view.api
                     stages.append("opened")
                     return False

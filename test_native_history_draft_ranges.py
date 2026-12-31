@@ -73,7 +73,7 @@ class HistoryDraftRanges(unittest.TestCase):
                     key(app.compose, "<<Copy>>")
                     self.assertEqual(app.compose.clipboard_get(), "甲乙")
                     were.update(thread=app.chat_id, stored=rows())
-                    driver.click(app.root, "多文件工作台 ↗")
+                    driver.click(app.root, "多文件工作台")
                     return False
                 view = app.files_view
                 if view.busy or set(view.items) != set(ids.values()):
