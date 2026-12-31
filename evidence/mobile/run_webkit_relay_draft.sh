@@ -156,6 +156,7 @@ case "${1:-relay-draft}" in
   alert-plan-epoch) module=evidence.browser.check_alert_plan_epoch_webkit ;;
   first-create-binding) module=evidence.browser.check_first_create_binding_webkit ;;
   first-draft-destination) module=evidence.browser.check_first_draft_destination_webkit ;;
+  review-title-correction) module=evidence.browser.check_review_title_correction_webkit ;;
   review-body-paste) module=evidence.browser.check_review_body_paste_webkit ;;
   review-create-receipt) module=evidence.browser.check_create_review_receipt_webkit ;;
   review-create-epoch) module=evidence.browser.check_review_create_epoch_webkit ;;

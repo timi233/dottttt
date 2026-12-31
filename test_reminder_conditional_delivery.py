@@ -63,3 +63,59 @@ class ConditionalDelivery(TestCase):
             with closing(AssistantStore(db)) as store:
                 self.assertEqual(store.tick(datetime(2095, 4, 13, tzinfo=timezone.utc)), [])
                 self.assertEqual(store.thread_alerts(thread), [])
+
+    def test_calendar_exception_is_a_delivery_constraint_only_at_clause_boundaries(self):
+        for extra in (
+            "仅在工作日提醒", "只在周末才提醒我", "遇到周末，就跳过本次提醒",
+            "非工作日不提醒", "法定节假日除外", "若遇节假日顺延到下一个工作日",
+            "逢节假日顺延", "周末顺延至下周一", "遇到周末就不提醒，备注蓝色封面",
+        ):
+            with self.subTest(extra=extra):
+                raw = "核对报表，" + extra
+                result = self.preview(raw)
+                self.assertEqual((result["status"], result.get("reason")),
+                                 ("clarify", "conditional_delivery_not_supported"))
+                self.assertNotIn("payload", result)
+        for extra in ("核对节假日顺延规则", "只在工作日核对台账", "周末照常提醒",
+                      "周末跳过该条目", "查看仅在工作日提醒的规则",
+                      "节假日顺延后的排班", "法定节假日除外的记录"):
+            with self.subTest(literal=extra):
+                raw = "核对报表，" + extra
+                result = self.preview(raw)
+                self.assertEqual((result["payload"]["text"], result["preview_local_time"]),
+                                 (raw, "2095-04-12T09:30:00+08:00"))
+
+    def test_http_weekend_exception_waits_for_an_explicit_replacement_date(self):
+        def call(port, path, body=None):
+            code, result = request(port, path, body)
+            self.assertEqual(code, 200, result)
+            return result
+
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "calendar.sqlite"
+            sat = datetime(2095, 4, 16, 9, tzinfo=self.zone)
+            selected = datetime(2095, 4, 18, 9, tzinfo=self.zone)
+            with local_app(db) as port:
+                tid = call(port, BASE + "/threads", {"title": "合成台账"})["id"]
+                route = f"{BASE}/threads/{tid}/proposals"
+                for suffix in ("仅在工作日提醒", "若遇节假日顺延到下一个工作日"):
+                    result = call(port, route, {"text": "提醒我2095-04-16 09:00检查台账，" + suffix,
+                                                "timezone": "+08:00"})
+                    self.assertEqual(result["status"], "clarify")
+                self.assertEqual(call(port, route)["proposals"], [])
+                self.assertEqual(call(port, BASE)["reminders"], [])
+                p = call(port, route, {"text": "提醒我2095-04-18 09:00检查台账", "timezone": "+08:00"})["proposal"]
+                self.assertEqual(p["preview_local_time"], selected.isoformat())
+                self.assertEqual(call(port, BASE)["reminders"], [])
+                accepted = call(port, route, {"id": p["id"], "decision": "approve"})
+                rid = accepted["proposal"]["receipt"]["reminder_id"]
+            with local_app(db) as port:
+                row, = call(port, BASE)["reminders"]
+                self.assertEqual((row["id"], row["text"]), (rid, "检查台账"))
+            with closing(AssistantStore(db)) as st:
+                self.assertEqual(st.tick(sat), [])
+                self.assertEqual(st.tick(selected - timedelta(microseconds=1)), [])
+                self.assertEqual(len(st.tick(selected)), 1)
+                self.assertEqual(st.tick(selected), [])
+                alert, = st.thread_alerts(tid)
+                self.assertEqual((alert["reminder_id"], alert["text"]), (rid, "检查台账"))

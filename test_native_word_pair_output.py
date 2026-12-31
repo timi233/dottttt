@@ -325,13 +325,52 @@ class NativePairedWord(TestCase):
                     self.assertEqual(get.call_args.args, (thread, task, slot))
                     self.assertEqual(get.call_count, index + 1)
                     self.assertEqual(app.compose.get("1.0", "end-1c"), "未发的草稿")
+                    if index == 1:
+                        # A cancelled (or unavailable) chooser for the OTHER slot
+                        # must not leave this successful save receipt on screen.
+                        other = app.attachment_word_buttons[2 - slot]
+                        other_title = WORD_PAIR_TITLES[2 - slot]
+                        original = path.read_bytes()
+                        app.root.report_callback_exception = Mock()
+                        with patch("assistant_desktop._save_word_without_replacing") as write:
+                            for outcome in ("cancel", "unavailable"):
+                                options = ({"return_value": ""} if outcome == "cancel" else
+                                           {"side_effect": tk.TclError("private/chooser/detail")})
+                                with patch("tkinter.filedialog.asksaveasfilename", **options):
+                                    other.invoke()
+                                    root.update()
+                                app.root.report_callback_exception.assert_not_called()
+                                self.assertIn(other_title, app.status.get())
+                                self.assertIn("未写入", app.status.get())
+                                self.assertIn("取消" if outcome == "cancel" else "重试", app.status.get())
+                                self.assertNotIn(basename, app.status.get())
+                                self.assertNotIn("private", app.status.get())
+                                self.assertEqual(get.call_count, index + 1)
+                                write.assert_not_called()
+                                self.assertTrue(all(b.instate(["!disabled"]) for b in app.attachment_word_buttons))
+                                self.assertEqual(app.attachment_choice.get(), choice)
+                                self.assertEqual(app.compose.get("1.0", "end-1c"), "未发的草稿")
+                                self.assertEqual(path.read_bytes(), original)
                     # Neither switching cards nor dismissing the last one should
                     # leave an adopted local filename in the global status.
                     if index == 0:
                         app.attachment_choice.current(1)
                         app.attachment_choice.event_generate("<<ComboboxSelected>>")
                     else:
-                        app.attachment_history_button.invoke()
+                        # A native chooser can pump Tk events. If the result
+                        # is dismissed meanwhile, neither cancellation nor
+                        # the preceding chooser error belongs to the new view.
+                        after_dismiss = []
+                        def dismiss(**_opts):
+                            app.attachment_history_button.invoke()
+                            root.update()
+                            after_dismiss.append(app.status.get())
+                            return ""
+                        with patch("tkinter.filedialog.asksaveasfilename", side_effect=dismiss):
+                            button.invoke()
+                        self.assertEqual(after_dismiss, [app.status.get()])
+                        self.assertNotIn("Word 未保存：", app.status.get())
+                        self.assertEqual(get.call_count, index + 1)
                     root.update()
                     self.assertNotIn(basename, app.status.get())
 

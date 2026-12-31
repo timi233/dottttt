@@ -695,6 +695,18 @@ def _unit_location(where, prefix, suffix):
     return f"{where}：{label}。"
 
 
+def _duplicate_original_groups(sources):
+    # Only call after packing against the sealed manifest. Slots identify
+    # the owner's uploads even when filenames and field literals coincide.
+    # Preserve manifest order, including third and later copies.
+    by_digest = {}
+    for source in sources:
+        by_digest.setdefault(source.sha256, []).append(source.slot)
+    return ["重复原件：" + "、".join(f"附件 {slot}" for slot in slots)
+            + f"（SHA-256：{digest}）。"
+            for digest, slots in by_digest.items() if len(slots) > 1]
+
+
 def check_mixed_count(request, originals, *, sealed_manifest):
     """Sum only explicitly requested counts; never coerce an Office cell or partial batch."""
     from attachment_numeric_comparison import CountTotal, _COUNT, _COUNT_FIELDS, _count_unit_conflict
@@ -713,8 +725,8 @@ def check_mixed_count(request, originals, *, sealed_manifest):
     if any(kind == "unsupported" for kind, _ in issues):
         return FieldCheck("unsupported", "")
     problems = [message for _, message in issues]
-    if len({s.sha256 for s in sources}) != len(sources):
-        problems.append("有原件内容完全相同，请核对是否重复提交。")
+    if duplicate_groups := _duplicate_original_groups(sources):
+        problems.extend(["有原件内容完全相同，请核对是否重复提交。", *duplicate_groups])
     counts = []
     for value, where, _, kind in confirmed:
         # A stored number is inspected as its exact XML literal, not as its
@@ -759,8 +771,8 @@ def check_mixed_numeric(request, originals, *, sealed_manifest):
     if any(kind == "unsupported" for kind, _ in issues):
         return FieldCheck("unsupported", "")
     problems = [message for _, message in issues]
-    if len({s.sha256 for s in sources}) != len(sources):
-        problems.append("有原件内容完全相同，请核对是否重复提交。")
+    if duplicate_groups := _duplicate_original_groups(sources):
+        problems.extend(["有原件内容完全相同，请核对是否重复提交。", *duplicate_groups])
     records = []
     for value, where, (slot, _), kind in confirmed:
         # The numeric cell must itself have a plain signed decimal literal.
@@ -815,8 +827,10 @@ def check_mixed_field_values(request, originals, *, sealed_manifest):
         return FieldCheck("unavailable", "")
     if len({src.format for src in sources}) < 2:
         return FieldCheck("unsupported", "")
-    if len({src.sha256 for src in sources}) != len(sources):
-        return FieldCheck("field-values", f"未完成字段请求 · 完整字段 0/{len(request.keys)}。有原件内容完全相同，请核对是否重复提交；未显示任何原值。未调用模型。")
+    if duplicate_groups := _duplicate_original_groups(sources):
+        return FieldCheck("field-values", "\n".join([
+            f"未完成字段请求 · 完整字段 0/{len(request.keys)}。有原件内容完全相同，请核对是否重复提交；未显示任何原值。未调用模型。",
+            *duplicate_groups]))
     sections, complete, field_cells, field_word_rows = [], 0, [], []
     for index, field in enumerate(request.keys, 1):
         issues, confirmed = _scan_field(field, sources, allow_typed=True,

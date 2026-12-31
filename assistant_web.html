@@ -245,7 +245,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <button id="memFilterClear" type="button" class="quiet" disabled>清除筛选</button></div>
 <small id="memFilterHint">可用空格连接跨行的词；英数和常用符号不分全半角。只筛选本页已载入的记忆，不查聊天，也不发送关键词。</small>
 <small id="memFilterCount" role="status" aria-live="polite"></small></div><ul id="memory" class="recordlist" aria-label="已保存的本机记忆" tabindex="-1"></ul></details>
-<details id="actionPanel"><summary>本机文件写入 <span id="actionCount" class="count"></span></summary><p class="meta">只会在本工作区的交付目录新建 UTF-8 Markdown 文件。先生成预览，批准后才写入；不会发送、打开或覆盖文件。</p><form id="actionForm" class="stack"><label for="actionTitle">标题</label><input id="actionTitle" maxlength="120" required><label for="actionText">Markdown 正文</label><textarea id="actionText" aria-describedby="actionPasteStatus" maxlength="8192" rows="3" required></textarea><p id="actionPasteStatus" role="status" class="mutestatus"></p><button class="quiet" type="submit">生成写入预览</button></form><section id="actionReviewPending" class="proposal-help" hidden><p id="actionReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="actionReviewId"></code></p><div class="line"><button type="button" id="actionReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="actionReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="actions" class="recordlist"></ul></details>
+<details id="actionPanel"><summary>本机文件写入 <span id="actionCount" class="count"></span></summary><p class="meta">只会在本工作区的交付目录新建 UTF-8 Markdown 文件。先生成预览，批准后才写入；不会发送、打开或覆盖文件。</p><form id="actionForm" class="stack"><label for="actionTitle">标题</label><input id="actionTitle" aria-describedby="actionTitleError" required><small id="actionTitleError" role="status" hidden></small><label for="actionText">Markdown 正文</label><textarea id="actionText" aria-describedby="actionPasteStatus" maxlength="8192" rows="3" required></textarea><p id="actionPasteStatus" role="status" class="mutestatus"></p><button class="quiet" type="submit">生成写入预览</button></form><section id="actionReviewPending" class="proposal-help" hidden><p id="actionReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="actionReviewId"></code></p><div class="line"><button type="button" id="actionReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="actionReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="actions" class="recordlist"></ul></details>
 <details id="draftPanel"><summary>草稿审批 <span id="draftCount" class="count"></span></summary><p class="meta">先看正文，再批准或拒绝。这里记录本机决策，批准不等于对外发送。</p><form id="draftForm" class="stack"><label for="draftText" class="fieldlabel">草稿内容</label><textarea id="draftText" aria-describedby="draftPasteStatus" maxlength="4000" required rows="2" placeholder="写下需要审核的草稿"></textarea><p id="draftPasteStatus" role="status" class="mutestatus"></p><button type="submit" class="quiet">加入审批</button></form><section id="draftReviewPending" class="proposal-help" hidden><p id="draftReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="draftReviewId"></code></p><div class="line"><button type="button" id="draftReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="draftReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="drafts" class="recordlist"></ul></details>
 </aside></main><p class="foot meta">提醒在本机服务运行时检查；浏览器页面只显示已记录的通知，不会向手机推送。</p>
 <script>
@@ -5892,7 +5892,14 @@ for(const prefix of ['action','draft']){
  // Submitting the unchanged original is a separate, explicit choice.
  $(prefix+'Form').addEventListener('submit',clear);
 }
+// The service counts Unicode code points, not the UTF-16 units counted by
+// native maxlength. Keep a long draft editable; never preview a shorter title.
+const reviewTitleFits=title=>title.length<=240&&Array.from(title).length<=120;
+$('actionTitle').addEventListener('input',e=>{
+ if(e.target.hasAttribute('aria-invalid')&&reviewTitleFits(e.target.value))formFieldError('actionTitle');
+});
 $('actionForm').onsubmit=e=>{e.preventDefault();const title=$('actionTitle').value,text=$('actionText').value;
+ if(!reviewTitleFits(title)){formFieldError('actionTitle','标题最多 120 个字符。已保留完整标题，缩短后可重新生成预览。');return}
  if(title.trim()&&text.trim())void createReview(e.currentTarget,'actions',{title,text})};
 $('draftForm').onsubmit=e=>{e.preventDefault();const text=$('draftText').value.trim();
  if(text)void createReview(e.currentTarget,'drafts',{text})};

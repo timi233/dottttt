@@ -171,7 +171,21 @@ class ReplaceSlot(unittest.TestCase):
             b.expect("document.querySelector('[data-el=draft]:not(:disabled)')","paired chat editor available")
             b.act("window.d=document.querySelector('[data-el=draft]');d.value='留给同一对话的草稿';"
                   "d.dispatchEvent(new Event('input',{bubbles:true}))")
-            b.pick(paths[:3])
+            # A native picker may deliver after focus has returned to the editor.
+            # Finishing a partial or full batch must not redirect the next key.
+            for width, start, end in ((320,0,1),(390,1,3)):
+                b.size(width,568)
+                b.defer_picker=True
+                b.activate("#attachment-choose")
+                self.assertTrue(b.held_chooser)
+                b.act("d.focus();d.setSelectionRange(2,5,'backward')")
+                b.finish_picker(paths[start:end])
+                b.defer_picker=False
+                b.expect(f"q('attachment-files').children.length==={end}", "chooser returned to this batch")
+                self.assertEqual(ui.read("[document.activeElement===d,d.value,d.selectionStart,d.selectionEnd,"
+                                         "d.selectionDirection,reads,q('attachment-upload').hidden]", "editing stays put"),
+                                 [True,"留给同一对话的草稿",2,5,"backward",0,end<3])
+            self.assertFalse(any(route in (ATTACHMENT_UPLOAD_ROUTE,SEND_ROUTE) for route,_ in wire))
             b.expect("!q('attachment-upload').hidden&&q('attachment-files').children.length===3", "three originals selected")
             b.expect("q('attachment-correction')?.getClientRects().length", "a user can correct just one of three files without starting over")
             b.act("d.setSelectionRange(2,5,'backward')")

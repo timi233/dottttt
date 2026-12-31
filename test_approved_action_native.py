@@ -168,6 +168,58 @@ class NativeApprovalSelection(TestCase):
         self.root.update()
         self.assertEqual(self.app.selected_record("actions")["id"], identifier)
 
+    def test_review_lists_keep_keyboard_row_and_browsing_position_on_refresh(self):
+        # These are only pending previews/drafts in a temporary ordinary
+        # database. Space selects a row; it must never decide or write it.
+        for key, route, payload in (("drafts", DRAFTS, {"text": NEW}),
+                                    ("actions", ACTIONS, {"title": TITLE, "text": OTHER})):
+            with self.subTest(panel=key):
+                for _ in range(12):
+                    self.local.request(route, payload)
+                self.app.refresh()
+                self.pump(lambda: not self.app.active and len(self.app.snapshot[key]) >= 13)
+                self.panel(key)
+                box = self.app.panels[key][2]
+                rows = self.app.snapshot[key]
+                index = len(rows) - 3
+                target, following = rows[index]["id"], rows[index + 1]["id"]
+                box.see(index)
+                self.root.update_idletasks()
+                _, y, _, h = box.bbox(index)
+                box.focus_force()
+                box.event_generate("<ButtonPress-1>", x=6, y=y+h//2)
+                box.event_generate("<ButtonRelease-1>", x=6, y=y+h//2)
+                self.root.update()
+                self.assertEqual(self.app.selected_record(key)["id"], target)
+                incoming = self.local.request(route, payload)["id"]
+                self.app.refresh()
+                self.pump(lambda: not self.app.active and self.app.snapshot[key][0]["id"] == incoming)
+                self.assertEqual(self.app.selected_record(key)["id"], target)
+                box.event_generate("<KeyPress-space>")
+                self.root.update()
+                self.assertEqual(self.app.selected_record(key)["id"], target, "Space changed reviewed identity after poll")
+                self.assertEqual(box.index("anchor"), box.index("active"))
+                box.event_generate("<KeyPress-Down>")
+                self.root.update()
+                self.assertEqual(self.app.selected_record(key)["id"], following)
+                self.assertIsNotNone(box.bbox(box.curselection()[0]))
+                # Scroll away without selecting: a subsequent refresh must
+                # not pull the viewport back to the still-selected record.
+                box.yview(2)
+                self.root.update_idletasks()
+                top = self.app.snapshot[key][box.nearest(0)]["id"]
+                self.assertIsNone(box.bbox(box.curselection()[0]))
+                self.app.refresh()
+                self.pump(lambda: not self.app.active)
+                self.assertEqual(self.app.snapshot[key][box.nearest(0)]["id"], top)
+                self.assertEqual(self.app.selected_record(key)["id"], following)
+                self.assertIs(self.root.focus_get(), box)
+                self.assertEqual(self.api.decisions, [])
+                self.assertEqual(self.api.draft_decisions, [])
+                self.assertEqual(self.api.creates, [])
+                self.assertEqual(self.api.exact_reads, [])
+                self.assertFalse(Path(self.old["destination"]).parent.exists())
+
     def control_rows(self):
         return {row["id"]:row for row in self.app.snapshot.get("actions", [])}
 

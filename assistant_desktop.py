@@ -4192,7 +4192,7 @@ class AssistantWindow:
             button.configure(state="disabled" if busy else "normal")
 
     def save_attachment_word(self, slot):
-        from tkinter import filedialog
+        from tkinter import TclError, filedialog
 
         context = self.attachment_word_context
         if slot not in (1, 2) or not self._current_word_card(context):
@@ -4209,10 +4209,17 @@ class AssistantWindow:
                 title=f"保存{title} · {self.attachment_choice.get()}", parent=self.root,
                 initialfile=word_pair_save_name(task, slot),
                 defaultextension=".docx", filetypes=(("Word 文档", "*.docx"),), confirmoverwrite=False)
+        except TclError:
+            if self._current_word_card(context):
+                self.status.set(f"Word 未保存：无法打开{title}的保存窗口，本次未写入文件。请重试。")
+            return
         finally:
             self.attachment_word_dialog = False
             self._refresh_word_save_controls()
-        if not destination or not self._current_word_card(context):
+        if not self._current_word_card(context):
+            return
+        if not destination:
+            self.status.set(f"Word 未保存：已取消保存{title}，本次未写入文件。")
             return
         try:
             destination = _word_save_destination(destination)
@@ -4694,7 +4701,7 @@ class AssistantWindow:
             dialog.close()
 
     def reset_attachment_card(self):
-        if self.attachment_word_context is not None and self.status.get().startswith("已保存 Word："):
+        if self.attachment_word_context is not None and self.status.get().startswith(("已保存 Word：", "Word 未保存：")):
             self.status.set("已收起上一份 Word 的保存提示。")
         self._dismiss_relation_followup()
         self._retire_private_attachment_dialog()
@@ -5525,7 +5532,7 @@ class AssistantWindow:
                     box._memory_copy_labels[row_id(row)] = f"同文记忆 {seen[body]} / {totals[body]}"
             self._memory_rows = rows = [r for r in rows if query in memory_search_key(row_text(r))] if searching else rows
             self._memory_count.configure(text=f"找到 {len(rows)} / {total} 条" if searching else "")
-        anchored = key in ("alerts", "reminders", "memory", "followups")
+        anchored = key in ("alerts", "reminders", "memory", "followups", "drafts", "actions")
         top_row, selected_visible = None, False
         if anchored:
             # Rebuilding a Tk Listbox resets both its viewport and its active

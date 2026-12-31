@@ -840,11 +840,14 @@ function mountAttachmentPanel() {
       }
       phase = 'review';
     }
-    const choice = replacement && (replacement.single ? ui.choose : ui['replace-options'].children[replacement.at]);
+    // A delayed native chooser must not pull focus back from a chat draft
+    // (or another reader). Only advance focus if the chooser still owns it.
+    const choice = !replacement || replacement.single ? ui.choose : ui['replace-options'].children[replacement.at];
     const follow = choice && (document.activeElement === choice || document.activeElement === document.body);
     render();
+    if (!follow) return;
     if (replacement) {
-      if (follow) (invalid >= 0 ? choice : replacement.single ? ui.upload : ui.correction.querySelector('summary')).focus();
+      (invalid >= 0 ? choice : replacement.single ? ui.upload : ui.correction.querySelector('summary')).focus();
     } else if (!ui.upload.hidden) ui.upload.focus();
     else ui.choose.focus();
   }

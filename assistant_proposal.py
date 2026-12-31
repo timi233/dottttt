@@ -54,6 +54,17 @@ CONDITIONAL_DELIVERY = re.compile(
     r"(?:^|[,，;；。])\s*(?:但(?:是)?\s*)?(?:如果|若是?|要是|只要|只有|只在|仅在|仅当)"
     r"[^,，;；。]+?(?:(?:[,，]\s*)?(?:才|再|就|则|时|时候|的情况下)|[,，])\s*"
     r"(?:不?提醒(?:我)?(?:一下)?|跳过(?:这次提醒|本次提醒|该提醒)?)\s*(?=[,，;；。]|$)")
+# One-off alerts store a single instant; no holiday/workday calendar is
+# consulted when they fire. A separate delivery qualifier cannot be saved
+# as harmless reminder text, even when the proposed date is a weekday.
+_CALENDAR_DAY = r"(?:非工作日|工作日|法定节假日|节假日|休息日|周末)"
+CALENDAR_DELIVERY = re.compile(
+    r"(?:^|[,，;；。])\s*(?:但(?:是)?\s*)?(?:"
+    rf"(?:只在|仅在|仅限|仅)\s*{_CALENDAR_DAY}\s*(?:才\s*)?提醒(?:我)?"
+    rf"|(?:(?:如果|若)?\s*(?:遇到|遇|逢))?\s*{_CALENDAR_DAY}\s*(?:[,，]\s*)?(?:就|则)?\s*"
+    r"(?:不提醒(?:我)?|跳过(?:这次|本次|该)?提醒|除外|"
+    r"顺延(?:[到至]\s*(?:下(?:一个|个)工作日|下周[一二三四五六日天]))?)"
+    r")\s*(?=[,，;；。]|$)")
 # In-turn corrections are separate clauses, not an edit to an existing reminder.
 TIME_REVISION = re.compile(
     r"[,，;；]\s*(?:还是\s*)?(?P<alarm>(?:请\s*)?(?:把|将)?\s*提醒(?:时间|时刻)\s*)?"
@@ -615,7 +626,7 @@ def _reminder(text, now, tz):
         return _clarify("reminder", reason)
     if not task:
         return _clarify("reminder", "reminder_text_required")
-    if CONDITIONAL_DELIVERY.search(task):
+    if CONDITIONAL_DELIVERY.search(task) or CALENDAR_DELIVERY.search(task):
         return _clarify("reminder", "conditional_delivery_not_supported")
     revisions = []
     for change in TIME_REVISION.finditer(task):
