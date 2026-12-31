@@ -115,7 +115,8 @@
 <div class="group"><h3>附件 <span id="counts" class="muted"></span></h3><ul id="files"></ul>
 <div id="add"><label for="picker">选择一份或多份，可分几次添加</label><input id="picker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log">
 <p class="muted">支持 UTF-8 文本（TXT、MD、CSV、TSV、JSON、LOG）<span id="canPickWorkbook" hidden>、.xlsx 原始表格</span><span id="canPickWord" hidden>、.docx 普通正文</span>，每份最多 256 KiB。</p>
-<div class="bar"><button type="button" id="upload">添加所选文件</button><button type="button" id="start" class="secondary">一起处理</button></div></div></div>
+<div class="bar"><button type="button" id="upload">添加所选文件</button><button type="button" id="dropUnadded" class="secondary" hidden>清除本次选择</button><button type="button" id="start" class="secondary" aria-describedby="pickBeforeStart">一起处理</button></div>
+<p id="pickBeforeStart" class="muted" role="status" hidden></p></div></div>
 <div class="group" id="resultGroup"><h3 id="resultHeading" tabindex="-1">处理结果</h3><p class="muted" id="hint"></p>
 <p class="muted" id="withheldNote" hidden>这次没有给出结论：尚不能核实附件能否支持这个问题。可打开原文核对，或指定需要逐份核对的原文字段。</p>
 <p class="muted wrap" id="withheldNextStep" hidden>这不代表原件里没有答案。可在下方的「原始附件」查看或下载原件。若要核对按「字段：值」书写的 TXT、LOG 或 MD，可点「＋ 新任务」，例如问：<strong>每份附件的负责人是谁？</strong>只核对原文，不作推断。</p>
@@ -1141,7 +1142,15 @@ function draw(){
  const resuming=picked.some(file=>uploadAttempts.has(file));
  const uploadLabel=resuming?'核对并补齐所选文件':'添加所选文件';
  if(el('upload').textContent!==uploadLabel)el('upload').textContent=uploadLabel;
- el('start').disabled=busy||!task.ready||(task.expected!==null&&task.ready<task.expected);
+ // A manual batch seals the received files only. A selected but unadded
+ // File is not an acknowledged original (including after a lost receipt).
+ const pendingPick=!el('add').hidden&&task.expected===null&&picked.length>0;
+ const pickHint=el('pickBeforeStart'),pickText=!pendingPick?'':resuming?
+  '这批选择的收件状态还没核对。请先点「核对并补齐所选文件」，不会自动开始处理。':
+  '已选 '+picked.length+' 份文件，尚未添加。先添加，或清除本次选择后只处理已收到的文件。';
+ pickHint.hidden=!pendingPick;if(pickHint.textContent!==pickText)pickHint.textContent=pickText;
+ el('dropUnadded').hidden=!pendingPick||resuming;el('dropUnadded').disabled=busy;
+ el('start').disabled=busy||pendingPick||!task.ready||(task.expected!==null&&task.ready<task.expected);
  const hasSources=task.state==='complete'&&Array.isArray(r?.files)&&r.files.length>0;
  const mixedHelp=withheldMixedTrio(task),wordHelp=!el('wordCheck').hidden;
  el('withheldNote').hidden=!withheld;el('withheldNextStep').hidden=!withheld||mixedHelp||wordHelp;
@@ -1491,9 +1500,15 @@ el('upload').onclick=()=>action(async()=>{
  startQueuedUploadRead(items.find(task=>task.batch_id===t.batch_id));
  return true;
 });
+el('dropUnadded').onclick=()=>{
+ if(busy||el('dropUnadded').hidden||uploadAttempts.size)return;
+ clearUploadSelection();draw();el('picker').focus();
+ notice('本次未添加的选择已清除，已收到的文件未改动。');
+};
 el('start').onclick=()=>action(async()=>{
  const task=items.find(row=>row.batch_id===selected);
  if(task?.state!=='collecting'||task.inline_collecting)throw Error('这条任务当前不能开始处理。');
+ if(el('picker').files.length)throw Error('请先处理当前选择，再开始任务。');
  const receipt=await api('/'+task.batch_id+'/start',{},200);
  acceptTaskReceipt(task,receipt,['queued','running','complete','failed'].includes(receipt?.state));
  return true;

@@ -388,7 +388,9 @@ def _time_prefix(text, now, tz):
     if due is None:
         return None, tail, "local_clock_gap_or_fold"
     if due <= now.astimezone(UTC):
-        return None, tail, "future_time_required"
+        # Retain a valid, unambiguous reference timestamp for an explicit
+        # in-turn correction. The reason still prohibits scheduling it.
+        return due, tail, "future_time_required"
     return due, tail, None
 
 
@@ -588,7 +590,8 @@ def _reminder(text, now, tz):
                 return _clarify("reminder", reason or "single_time_required")
             return {"status": "abstain", "reason": "not_supported"}
         task = POLITE.sub("", rest, count=1)[after.end():].strip(SEP)
-    if reason:
+    elapsed_reference = reason == "future_time_required" and due is not None
+    if reason and not (elapsed_reference and TIME_REVISION.search(task)):
         return _clarify("reminder", reason)
     if not task:
         return _clarify("reminder", "reminder_text_required")
@@ -620,6 +623,10 @@ def _reminder(text, now, tz):
         if not task:
             return _clarify("reminder", "reminder_text_required")
         due = revised
+    elif elapsed_reference:
+        # A location revision or a clock in a document title is not a new
+        # alarm. Never use the past reference as the approved due time.
+        return _clarify("reminder", "future_time_required")
     offsets = [m for m in ADVANCE_CLAUSE.finditer(task)
                if ("提醒" in m["body"] or ADVANCE_AMOUNT.fullmatch(m["body"].strip())
                    or ADVANCE_UNCERTAIN.match(m["body"].strip()))]

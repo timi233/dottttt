@@ -808,12 +808,17 @@ function mountAttachmentPanel() {
     }
     const chosen = Array.from(picked);
     picker.value = '';
-    const safeName = name => typeof name === 'string' && name.length >= 1 && name.length <= 255
+    // The desktop treats the whole basename ".txt" / ".log" as a dotfile
+    // without a suffix. Reject it while selecting: once a sibling has been
+    // received, this page cannot replace the rejected item in that batch.
+    const extensionOnly = name => /^\.(txt|log)$/i.test(name);
+    const safeName = name => typeof name === 'string' && name.length >= 1 && name.length <= 255 && !extensionOnly(name)
       && name.trim() === name && /\.(txt|log)$/i.test(name) && !/[:/\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name);
     const invalid = chosen.findIndex(file => !safeName(file.name) || file.size < 1 || file.size > MAX_FILE);
     if (invalid !== -1) {
       const file = chosen[invalid];
-      const reason = !safeName(file.name) ? '的名称或扩展名不符合要求，请选择名称有效的 .txt 或 .log'
+      const reason = extensionOnly(file.name) ? '只有扩展名，请先改为完整文件名（如「笔记.txt」）'
+        : !safeName(file.name) ? '的名称或扩展名不符合要求，请选择名称有效的 .txt 或 .log'
         : file.size < 1 ? '是空文件（0 字节）' : '超过 256 KiB';
       message = replacement ? '第 ' + (replacement.at + 1) + ' 份的新文件' + reason + '，原文件仍保留。'
         : '第 ' + (invalid + 1) + ' 个文件' + reason + unchanged;

@@ -4,7 +4,7 @@ from hashlib import sha256
 import re
 
 from attachment_evidence_packet import EvidencePacket
-from paired_docx import WordSection, render_word_pair
+from paired_docx import WORD_PAIR_MAX_BYTES, WordSection, _render_literal_review_pair
 
 WORD_PAIR_EXAMPLE = "生成两份 Word：核对「负责人」"
 # Vary typography around the ASCII product name only. The literal field,
@@ -12,7 +12,6 @@ WORD_PAIR_EXAMPLE = "生成两份 Word：核对「负责人」"
 _PREFIX = re.compile(r"生成两份[ \u3000]*(?ai:word)")
 _COMMAND = re.compile(_PREFIX.pattern + r"[ \u3000]*[：:][ \u3000]*核对「([^「」]{1,48})」[。]?")
 WORD_PAIR_TITLES = ("原文核对报告", "待复核清单")
-WORD_PAIR_MAX_BYTES = 128 * 1024  # paired_docx has the tighter input bounds.
 _INCOMPLETE = {
     "blank": "第 {line} 行的字段值为空",
     "placeholder": "第 {line} 行仍是占位内容，未作为实值",
@@ -102,4 +101,4 @@ class WordPairRequest(EvidencePacket):
             followup.append("本次没有发现需复核的项；这不代表已核实原文所述事实。")
         sections = (WordSection(task_id, WORD_PAIR_TITLES[0], tuple(report), tuple(keep_with_next)),
                     WordSection(task_id, WORD_PAIR_TITLES[1], tuple(followup), tuple(followup_keep)))
-        return render_word_pair(task_id, sections), sum(row.witness is None for row in rows)
+        return _render_literal_review_pair(task_id, sections), sum(row.witness is None for row in rows)

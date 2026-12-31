@@ -180,6 +180,57 @@ class SeparateAttachmentTextTests(TestCase):
         self.assertEqual(self.control.task(self.task)["ready"], 3)
         self.assertEqual(self.texts(self.owner), [self.original_text.strip()])
 
+    def test_x11_replacing_selection_sends_only_corrected_independent_text(self):
+        if self.root.tk.call("tk", "windowingsystem") != "x11":
+            self.skipTest("X11 native Text selection semantics")
+        old = "先到旧会议室"
+        revised = "新地点：二楼。\n改到 14:30"
+        initial = "计划：" + old + "。"
+        expected = "计划：" + revised + "。"
+
+        def replace(editor):
+            editor.focus_force()
+            editor.tag_add("sel", "1.3", "1.3+%dc" % len(old))
+            editor.mark_set("insert", "sel.last")
+            editor.clipboard_clear()
+            editor.clipboard_append(revised)
+            editor.event_generate("<Control-v>")
+            self.assertEqual(editor.get("1.0", "end-1c"), expected)
+            self.assertEqual(self.api.text_writes, [])
+
+        self.dialog(text=initial, check=replace)
+        self.pump(lambda: not self.app.active)
+        self.assertEqual(self.texts(self.owner), [expected])
+        self.assertEqual(self.texts(self.other), [])
+        self.assertEqual(len(self.api.text_writes), 1)
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), self.original_text)
+        self.batch_untouched()
+
+    def test_x11_select_all_paste_undo_then_cancel_never_sends(self):
+        if self.root.tk.call("tk", "windowingsystem") != "x11":
+            self.skipTest("X11 native Text selection semantics")
+        initial = "不是这条。\n也不是这一行。"
+        revised = "改为新计划。\n第二行。"
+
+        def revise(editor):
+            editor.focus_force()
+            editor.event_generate("<Control-a>")
+            self.assertEqual(editor.get("sel.first", "sel.last"), initial)
+            editor.clipboard_clear()
+            editor.clipboard_append(revised)
+            editor.event_generate("<Control-v>")
+            self.assertEqual(editor.get("1.0", "end-1c"), revised)
+            editor.edit_undo()
+            self.assertEqual(editor.get("1.0", "end-1c"), initial)
+            editor.edit_redo()
+            self.assertEqual(editor.get("1.0", "end-1c"), revised)
+
+        self.dialog(text=initial, check=revise, button="取消")
+        self.assertFalse(self.api.text_writes)
+        self.assertEqual(self.texts(self.owner), [])
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), self.original_text)
+        self.batch_untouched()
+
     def test_lost_receipt_does_not_clear_same_attachment_text_or_post_again(self):
         self.api.lose_text = "after"
         self.api.miss_text_receipt = True

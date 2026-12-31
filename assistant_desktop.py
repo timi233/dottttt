@@ -2401,16 +2401,7 @@ class AssistantWindow:
             # On X11 the Text class maps Ctrl+A to beginning-of-line. A
             # desktop select-all followed by typing should replace the draft,
             # not leave its earlier instructions in the composer.
-            def select_draft(_event):
-                editor = self.compose
-                end = editor.index("end-1c")
-                editor.tag_remove("sel", "1.0", "end")
-                editor.tag_add("sel", "1.0", end)
-                editor.mark_set("insert", end)
-                if editor.tk.call("info", "commands", "::tk::TextAnchor"):
-                    editor.mark_set(editor.tk.call("::tk::TextAnchor", editor), "1.0")
-                return "break"
-            self.compose.bind("<Control-a>", select_draft)
+            self.compose.bind("<Control-a>", self._select_all_chat_text)
         self.compose.bind("<Control-Return>", lambda e: self.send_key())
         self.compose.bind("<KeyRelease>", lambda _: self._sync_mixed_field_example(), add="+")
         # Repaint callbacks alone cannot fence edit-then-undo or a late
@@ -3382,6 +3373,17 @@ class AssistantWindow:
                     and len(left[3]) == len(right[3])
                     and all(a is b for a, b in zip(left[3], right[3]))
                     and (not draft or left[4] == right[4]))
+
+    @staticmethod
+    def _select_all_chat_text(event):
+        editor = event.widget
+        end = editor.index("end-1c")
+        editor.tag_remove("sel", "1.0", "end")
+        editor.tag_add("sel", "1.0", end)
+        editor.mark_set("insert", end)
+        if editor.tk.call("info", "commands", "::tk::TextAnchor"):
+            editor.mark_set(editor.tk.call("::tk::TextAnchor", editor), "1.0")
+        return "break"
 
     def _replace_selected_chat_paste(self, event):
         return self._replace_selected_text_paste(
@@ -6855,7 +6857,8 @@ class AssistantWindow:
                          if previous else "只发送这里输入的文字，不使用附件、也不清空原来的草稿。")
                 self.ttk.Label(frame, text=thread_label, wraplength=375).pack(anchor="w")
                 self.ttk.Label(frame, text=label, wraplength=375).pack(anchor="w", pady=(4, 8))
-                dialog.entry = self.tk.Text(frame, width=45, height=5, wrap="word", padx=6, pady=6)
+                dialog.entry = self.tk.Text(frame, width=45, height=5, wrap="word", padx=6, pady=6,
+                                            undo=not previous, exportselection=False)
                 dialog.entry.pack(fill="both", expand=True)
                 dialog.hint = self.ttk.Label(frame, text="最多 8000 字")
                 dialog.hint.pack(anchor="w", pady=(3, 0))
@@ -6866,6 +6869,12 @@ class AssistantWindow:
                 dialog.entry.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
                 if self.root.tk.call("tk", "windowingsystem") == "x11":
                     dialog.entry.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
+                    dialog.entry.bind("<Control-a>", self._select_all_chat_text)
+                    if not previous:
+                        # This modal sends its own message, never the locked attachment draft.
+                        dialog.entry.bind("<<Paste>>", lambda event: self._replace_selected_text_paste(
+                            event, lambda: (self.chat_id, self._attachment_selection_revision,
+                                            self.root.grab_current())), add="+")
                 # No dialog-level Return binding: on the editor it makes a newline.
                 return dialog.entry
 

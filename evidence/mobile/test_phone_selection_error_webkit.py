@@ -8,6 +8,7 @@ from ctypes import CDLL, c_uint, c_void_p
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 import unittest
 from unittest.mock import patch
 
@@ -29,9 +30,12 @@ class SelectionError(unittest.TestCase):
         self.work.link_chat_task(self.shared,{"task_id":task})
         with ExitStack() as stack:
             root=Path(stack.enter_context(TemporaryDirectory()))
-            saved,good,last,empty,large,bad=(root/n for n in ("已选.txt","下一份.txt","第三份.log","空白.txt","过大.txt","格式错误.csv"))
+            saved,good,last,empty,large,bad=(root/n for n in ("已选.txt",".下一份.TXT","第三份.LOG","空白.txt","过大.txt","格式错误.csv"))
             for f,data in ((saved,b"one"),(good,b"two"),(last,b"three"),(empty,b""),(large,b"x"*(256*1024+1)),(bad,b"not txt")):
                 f.write_bytes(data)
+            suffix_only = [root / ".txt", root / ".LoG"]
+            for f in suffix_only:
+                f.write_bytes(b"would be rejected by the desktop")
             port,calls=stack.enter_context(fixture._synthetic_provider(lambda _:200))
             host=stack.enter_context(open_first_party_mobile_host(enabled=True,assistant=self.app,workbench=self.work,
                 thread_id=self.shared,local_model=LoopbackMobileTextProvider("synthetic",port,enabled=True),
@@ -89,7 +93,9 @@ class SelectionError(unittest.TestCase):
                     (320,[good,empty],"第 2 个文件是空文件（0 字节）"),
                     (390,[large],"第 1 个文件超过 256 KiB"),
                     (320,[bad],"第 1 个文件的名称或扩展名不符合要求"),
-                    (390,[good,last,empty],"本次选了 3 个，还能添加 2 个")):
+                    (390,[good,last,empty],"本次选了 3 个，还能添加 2 个"),
+                    (320,[good,suffix_only[0]],"第 2 个文件只有扩展名"),
+                    (390,[suffix_only[1]],"第 1 个文件只有扩展名")):
                 b.size(width,568);b.pick(choices)
                 status=ui.read("q('attachment-status').innerText","actual correction notice")
                 self.assertIn(reason,status)
@@ -101,13 +107,28 @@ class SelectionError(unittest.TestCase):
                          "unchanged old choice, no partial new choice or original read")
             b.pick([good,last])
             b.expect("q('attachment-files').children.length===3&&"
-                     "[...q('attachment-files').children].map(e=>e.innerText).join('|')==='已选.txt|下一份.txt|第三份.log'&&"
+                     "[...q('attachment-files').children].map(e=>e.innerText).join('|')==='已选.txt|.下一份.TXT|第三份.LOG'&&"
                      "!q('attachment-upload').hidden&&document.activeElement===q('attachment-upload')&&"
                      "!q('attachment-status').innerText.includes('均未加入')&&reads===0","explicit correction, not submission")
             self.assertFalse(any(route in (ATTACHMENT_UPLOAD_ROUTE,SEND_ROUTE) for route,_ in wire))
             self.assertEqual(self.counts(task),(0,0,1,0))
             self.assertEqual(calls(),())
             self.assertEqual(self.app.history(self.shared),[])
+            # A dot-prefixed *real* stem and uppercase suffix are both valid.
+            # The exact three reviewed originals arrive only on explicit upload.
+            b.activate("#attachment-upload")
+            b.expect("q('attachment-status').textContent.includes('电脑已收齐 3 个附件')",
+                     "corrected batch accepted by the desktop")
+            end=monotonic()+5
+            while self.counts(task)!=(3,1,1,1) and monotonic()<end:
+                b.spin(.05)
+            self.assertEqual(self.counts(task),(3,1,1,1))
+            with self.work.lock:
+                rows=self.work.db.execute("SELECT filename,content FROM files WHERE batch_id=? ORDER BY seq",(task,)).fetchall()
+            self.assertEqual([tuple(row) for row in rows],[(p.name,p.read_bytes()) for p in (saved,good,last)])
+            self.assertEqual(sum(route==ATTACHMENT_UPLOAD_ROUTE for route,_ in wire),3)
+            self.assertFalse(any(route==SEND_ROUTE for route,_ in wire))
+            self.assertEqual(calls(),())
 
 
 if __name__=="__main__":

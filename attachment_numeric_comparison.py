@@ -37,9 +37,10 @@ _INTEGER = r"(?:0|[1-9][0-9]{0,14}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})"
 # Only explicit uppercase currency codes used by the existing suffix grammar.
 _ISO_CODES = ("CNY", "USD", "EUR", "GBP")
 _ISO = "|".join(_ISO_CODES)
+# Keep each rate scale literal: no percent/per-mille/basis-point conversion.
 _NUMBER = re.compile(
     rf"(?:(?P<code>{_ISO}) +|(?P<prefix>[¥￥€$])? *)(?P<number>[+−-]?{_INTEGER}(?:\.[0-9]{{1,8}})?)"
-    rf"(?: *(?P<suffix>万元|元|人|台|件|个|份|{_ISO}|RMB|kg|g|mm|cm|m|%|％))?",
+    rf"(?: *(?P<suffix>万元|元|人|台|件|个|份|{_ISO}|RMB|kg|g|mm|cm|m|[%％‰‱]))?",
 )
 
 

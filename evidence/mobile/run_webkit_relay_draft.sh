@@ -165,6 +165,7 @@ case "${1:-relay-draft}" in
   word-delivery-return) module=evidence.browser.check_word_delivery_return_webkit ;;
   word-queue-receipt) module=evidence.browser.check_word_queue_receipt_webkit ;;
   word-table-source) module=evidence.browser.check_word_table_source_webkit ;;
+  workbench-unadded-pick) module=evidence.browser.check_workbench_unadded_pick_webkit ;;
   upload-resume) module=evidence.browser.check_upload_resume_webkit ;;
   upload-pending) module=evidence.browser.check_upload_pending_webkit ;;
   relay-draft) module=evidence.mobile.run_webkit_relay_draft ;;
