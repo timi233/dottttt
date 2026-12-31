@@ -12,6 +12,25 @@ from assistant_desktop import AssistantAPI, BASE, ClientError
 from evidence.desktop import test_ordinary_memory_native as native
 
 
+def _visible_connection_badges(root, labels, port):
+    """Inspect the initial layout, not a retry of the first overview read."""
+    matches = [w for w in labels if str(port) in w.cget("text")]
+    badges = [w for w in matches if w.winfo_viewable()]
+    # The launcher builds these two packed labels while the root is withdrawn.
+    # A timed test poll can see the mapped root before native pack idles run.
+    # Only this exact pending-layout state gets one geometry-idle flush; do
+    # not wait, run a general event loop, or rescue missing/ambiguous labels.
+    if (not badges and len(matches) == 1 and len(labels) == 2
+            and root.winfo_viewable()
+            and all(w.winfo_manager() == "pack" and not w.winfo_ismapped()
+                    and w.winfo_width() == w.winfo_height() == 1
+                    and w.winfo_reqwidth() > 1 and w.winfo_reqheight() > 1
+                    for w in labels)):
+        root.update_idletasks()
+        badges = [w for w in labels if w.winfo_viewable() and str(port) in w.cget("text")]
+    return badges
+
+
 @unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY"), "private Linux Tk fixture required")
 class FirstReadRetry(unittest.TestCase):
     def test_lost_first_overview_refreshes_same_offline_workspace(self):
@@ -23,6 +42,65 @@ class FirstReadRetry(unittest.TestCase):
         r = subprocess.run([sys.executable, "-B", "-m", "test_native_first_read_retry",
                             "--font-fallback"], capture_output=True, text=True, timeout=40)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_initial_pack_idle_only_resolves_real_pending_geometry(self):
+        r = subprocess.run([sys.executable, "-B", "-m", "test_native_first_read_retry",
+                            "--initial-layout"], capture_output=True, text=True, timeout=40)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def check_initial_pack_idle_only_resolves_real_pending_geometry(self):
+        import tkinter as tk
+        from tkinter import ttk
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        root.geometry("700x500")
+        root.update()
+        self.assertTrue(root.winfo_viewable())
+        port = 42747
+        message = f"状态未确认 · 127.0.0.1:{port} · 点「刷新」重试，无需配置模型。"
+
+        def labels(*, parent_packed=True, matching_text=message, badge_packed=True):
+            outer = ttk.Frame(root)
+            if parent_packed:
+                outer.pack(fill="both", expand=True)
+            badge, status = ttk.Label(outer, text=matching_text), ttk.Label(outer, text="未收到完整的工作区概览。")
+            if badge_packed:
+                badge.pack()
+            status.pack()
+            return outer, badge, status
+
+        outer, badge, status = labels()
+        pair = [badge, status]
+        # Reproduces the hosted state with real Tk, not mocked visibility:
+        # root mapped; both native labels packed, yet geometry still 1x1.
+        self.assertEqual([(w.winfo_manager(), bool(w.winfo_ismapped()), w.winfo_width(), w.winfo_height())
+                          for w in pair], [("pack", False, 1, 1)] * 2)
+        self.assertEqual([w for w in pair if w.winfo_viewable() and str(port) in w.cget("text")], [])
+        with patch.object(root, "update_idletasks", wraps=root.update_idletasks) as idle:
+            self.assertEqual(_visible_connection_badges(root, pair, port), [badge])
+            idle.assert_called_once_with()
+        self.assertTrue(badge.winfo_viewable())
+        self.assertTrue(status.winfo_viewable())
+        self.assertEqual(badge.cget("text"), message)
+        outer.destroy()
+
+        for kwargs, expected_idle in (({"parent_packed": False}, 1), ({"badge_packed": False}, 0),
+                                      ({"matching_text": "本机未连接"}, 0)):
+            with self.subTest(kwargs=kwargs):
+                outer, badge, status = labels(**kwargs)
+                with patch.object(root, "update_idletasks", wraps=root.update_idletasks) as idle:
+                    self.assertEqual(_visible_connection_badges(root, [badge, status], port), [])
+                    self.assertEqual(idle.call_count, expected_idle)
+                self.assertFalse(badge.winfo_viewable())
+                outer.destroy()
+
+        outer, badge, status = labels(matching_text="本机未连接")
+        root.update_idletasks()
+        self.assertTrue(badge.winfo_viewable())
+        with patch.object(root, "update_idletasks", wraps=root.update_idletasks) as idle:
+            self.assertEqual(_visible_connection_badges(root, [badge, status], port), [])
+            idle.assert_not_called()
+        outer.destroy()
 
     def check_lost_first_overview(self, fallback=False):
         draft = "尚未提交的行程草稿"
@@ -52,10 +130,10 @@ class FirstReadRetry(unittest.TestCase):
                     return False
                 labels = [w for w in app.tabs.master.winfo_children()
                           if w.winfo_class() == "TLabel"]
-                badges = [w for w in labels if w.winfo_viewable() and str(reads[0]) in w.cget("text")]
+                badges = _visible_connection_badges(root, labels, reads[0])
                 if len(badges) != 1:
-                    # Preserve this first failure. Do not run another idle
-                    # cycle, delay the assertion, click or issue another read.
+                    # Preserve failure after the single eligible initial layout
+                    # flush. No further idle, delay, click or overview read.
                     # These are only the disposable fixture's label values.
                     from tkinter import font, ttk
                     self.fail({
@@ -132,11 +210,14 @@ class FirstReadRetry(unittest.TestCase):
             native.OrdinaryMemoryNative().run_app(Path(tmp)/"empty.sqlite", visit, discard_verified_text=True)
 
 
-if __name__ == "__main__" and sys.argv[1:] == ["--font-fallback"]:
+if __name__ == "__main__" and sys.argv[1:] in (["--font-fallback"], ["--initial-layout"]):
     case = FirstReadRetry()
-    # The ordinary fixture uses the same single Refresh and all original
-    # observations; only the initial font and DPI differ.
     try:
-        case.check_lost_first_overview(fallback=True)
+        if sys.argv[1] == "--initial-layout":
+            case.check_initial_pack_idle_only_resolves_real_pending_geometry()
+        else:
+            # Same single Refresh and all original observations; only the
+            # initial font and DPI differ.
+            case.check_lost_first_overview(fallback=True)
     finally:
         case.doCleanups()
