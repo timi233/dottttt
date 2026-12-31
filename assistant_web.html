@@ -288,8 +288,14 @@ const CHAT_FILES_MAX=8, CHAT_RECOVERY_LIMIT=8, CHAT_FILE_BYTES=256*1024;
 let filePickerThread=null, fileWork=null, renderedFiles="", separateEditor=null;
 let rejectedChatSelection=null; // metadata feedback only; never a staged draft
 const chatFileDraft=()=>chatFileDrafts.get(active);
+// Registration checks a basename and a real suffix before accepting the
+// ordered manifest. Reject known-invalid metadata while the draft is still
+// editable, rather than reading every original and offering a futile retry.
+const chatFileExtension=/\.(?:txt|md|csv|tsv|json|log|xlsx|docx)$/i;
+const unsafeChatFileName=name=>/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}/:\\]/u.test(name);
+const suffixOnlyChatFileName=name=>name.lastIndexOf('.')===0&&chatFileExtension.test(name);
 const validChatFileName=name=>typeof name==='string'&&Array.from(name).length<=255&&
- !/[\u0000-\u001f\u007f/:\\]/u.test(name)&&/\.(txt|md|csv|tsv|json|log|xlsx|docx)$/i.test(name);
+ !unsafeChatFileName(name)&&!suffixOnlyChatFileName(name)&&chatFileExtension.test(name);
 const initialAttach=/^#attach=([a-f0-9]{32})$/.exec(location.hash)?.[1]||null;
 // Same-origin, same-tab recovery custody only: no title, instruction, file
 // data or authority to write/rebind is retained. Never infer another workspace.
@@ -1838,8 +1844,9 @@ function stageChatFiles(added,thread){
    if(badName)suggestFormats=true;
    // Do not echo path-like or direction/control-bearing metadata. The slot
    // remains useful even when the basename itself cannot safely be shown.
-   const display=f.name.length<=255&&!/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069/:\\]/u.test(f.name)?'「'+f.name+'」':'';
-   const reasons=[badName?'名称或格式不支持':'',tooLarge?'超过 256 KiB':''].filter(Boolean);
+   const display=Array.from(f.name).length<=255&&!unsafeChatFileName(f.name)?'「'+f.name+'」':'';
+   const reason=suffixOnlyChatFileName(f.name)?'只有扩展名，请先补全文件名（如「笔记.txt」）':'名称或格式不支持';
+   const reasons=[badName?reason:'',tooLarge?'超过 256 KiB':''].filter(Boolean);
    issues.push('第 '+(i+1)+' 份'+display+'：'+reasons.join('，'));
   }
   if(issues.length)note=issues.join('；')+'。本次选择的 '+added.length+' 份均未添加。'

@@ -21,20 +21,20 @@ _EN_FILES = (rf"(?:all )?(?:(?:the|these) )?(?:(?P<count>[0-9]{{1,6}}|{'|'.join(
              r"(?:attachments|(?:attached )?files)")
 # Full questions only. Keep unrelated requests, filters and compound tasks out.
 _QUESTIONS = []
-for _kind, _zh, _en, _high, _last in (
-        ("date", "日期", "date", "(?:最晚|最新)", "latest"),
-        ("version", "版本号?", "version", "最高", "highest")):
+for _kind, _zh, _en, _zh_edge, _en_edge in (
+        ("date", "日期", "date", "最早|最晚|最新", "earliest|latest"),
+        ("version", "版本号?", "version", "最低|最高", "lowest|highest")):
     for _pattern in (
             rf"按{_zh}(?:排序|排列)(?:{_ZH_FILES})?",
             rf"(?:把|将)?{_ZH_FILES}按{_zh}(?:排序|排列)",
             rf"(?:比较|对比){_ZH_FILES}的?{_zh}",
-            rf"(?:{_ZH_FILES}[中里][，, ]*)?哪[份个](?:附件|文件)的?{_zh}{_high}"):
+            rf"(?:{_ZH_FILES}[中里][，, ]*)?哪(?:一)?[份个](?:附件|文件)的?{_zh}(?P<edge>{_zh_edge})"):
         _QUESTIONS.append((_kind, re.compile(rf"(?:请问[，, ]*|请)?{_pattern}[？?。.]?")))
     for _pattern in (
             rf"(?:sort|order) {_EN_FILES} by {_en}",
             rf"compare (?:the )?(?:file|attachment) {_en}s",
             rf"compare (?:the )?{_en}s (?:of|in|across) {_EN_FILES}",
-            rf"which (?:attachment|file) has (?:the )?{_last} {_en}"):
+            rf"which (?:attachment|file) has (?:the )?(?P<edge>{_en_edge}) {_en}"):
         _QUESTIONS.append((_kind, re.compile(rf"(?:please )?{_pattern}[?.]?", re.I | re.ASCII)))
 
 
@@ -161,17 +161,19 @@ class Chronology:
             match = pattern.fullmatch(text)
             if match:
                 try:
-                    return cls(kind, _source_count(match.groupdict().get("count")))
+                    fields = match.groupdict()
+                    minimum = (fields.get("edge") or "").casefold() in {"最早", "最低", "earliest", "lowest"}
+                    return cls(kind, _source_count(fields.get("count")), minimum=minimum)
                 except ValueError:
                     raise ValueError(_HELP) from None
         return None
 
-    def __init__(self, kind, source_count=None):
-        if (type(kind) is not str or kind not in _LABELS
+    def __init__(self, kind, source_count=None, *, minimum=False):
+        if (type(minimum) is not bool or type(kind) is not str or kind not in _LABELS
                 or source_count is not None and (
                     type(source_count) is not int or not 2 <= source_count <= MAX_FILES)):
             raise ValueError(_HELP)
-        self.kind, self.source_count = kind, source_count
+        self.kind, self.source_count, self.minimum = kind, source_count, minimum
         self.admitted = []
 
     def admit(self, filename, raw, digest, position):
@@ -207,8 +209,8 @@ class Chronology:
         if problems:
             return "\n\n".join(["未排序：请先核对以下原件，不对部分附件排序。", *problems, rule]), cue
 
-        heading, highest = (("日期顺序（从早到晚）", "最晚日期") if self.kind == "date"
-                            else ("版本顺序（从低到高）", "最高版本"))
+        heading, lower, upper = (("日期顺序（从早到晚）", "最早日期", "最晚日期") if self.kind == "date"
+                                 else ("版本顺序（从低到高）", "最低版本", "最高版本"))
         # Python's stable sort preserves manifest order within an equal group.
         records.sort(key=lambda r: r.key)
         summary = [f"{heading} · 已核对全部 {expected} 份附件"]
@@ -218,6 +220,7 @@ class Chronology:
             tie = "（并列）" if len(hits) > 1 else ""
             line = f"{hits[0].value}：{names}{tie}"
             summary.append(line)
-        summary.append(f"{highest} · {line}")
+        edge = f"{lower} · {summary[1]}" if self.minimum else f"{upper} · {summary[-1]}"
+        summary.append(edge)
         boundary = rule + "仅按原文字段排序，不判断哪份有效或应以哪份为准。"
         return "\n\n".join(["\n".join(summary), boundary, *(r.render() for r in records)]), None

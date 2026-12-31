@@ -4,6 +4,18 @@
 
 ## 当前候选：能否交付
 
+**仍不能正式交付。** [R202 候选](https://github.com/timi233/dottttt/commit/d1bbc8c7d1716f168ea6aac0e520e9444728c30a) 的托管验收已结束（北京时间 2027-01-01 04:02）。四平台普通回归均为零失败；这不等于所有 CI 或正式交付通过。
+
+| 平台 | 已核实 | 仍不能据此认定 |
+| --- | --- | --- |
+| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53026753685/job/164193040704) 2560 通过、370 条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53026753685/job/164193040312) 2497 通过、433 条件跳过。两平台实际开发包 A→B→A 各 199/199：[Ubuntu](https://github.com/timi233/dottttt/actions/runs/53026753746/job/164193040540)、[Arch](https://github.com/timi233/dottttt/actions/runs/53026753746/job/164193040913)。 | Ubuntu 普通回归之后的专项取消；无签名发行或实体机验收证明。 |
+| Windows x64 | [普通源码](https://github.com/timi233/dottttt/actions/runs/53026753605/job/164193040425) 1934 通过、1158 条件跳过；[安装组](https://github.com/timi233/dottttt/actions/runs/53026753605/job/164193040043) 成功，源码服务 Edge 32/32、合成手机 34/34、Word 3/3，独立安装 EXE 首发 3516 ms。 | 旧首写候选基线保护仍拒绝执行；workspace_not_proved。托管 Windows Server 管理员不是 Win11 标准用户；单次首发通过不是此前 5 秒超时根因已修复，也不是两构建真实升级回退。 |
+| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53026753685/job/164193040744) 2300 通过、777 条件跳过；[冻结包](https://github.com/timi233/dottttt/actions/runs/53026753569/job/164193039603) 已持句柄 4/4。 | 实际 Aqua 选择器仍为 `rc=22, posted=0`，归档目录/文件取得证据不足；无签名公证及分发验收。 |
+
+真实 iPhone Safari 同会话续聊、真实模型附件准确率、Win11 标准用户、已安装 Mac 原生归档以及合法签名发行仍是独立门槛；见[五个未放行项](#五个未放行项)。不以模拟设备、条件跳过或开发包代替成品验收。
+
+### 历史对照：R181
+
 **不能正式交付。** [R181 候选](https://github.com/timi233/dottttt/commit/a2ed134dc6f860d266b67c24366ac78f6f2296dc) 的托管验收已结束。四平台的普通源码测试均有零失败的小结，但不能把它写成“四个平台全部 CI 通过”。以下只列与交付判断有关的差异：
 
 | 平台 | 已核实 | 仍不能据此认定 |

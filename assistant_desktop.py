@@ -7433,6 +7433,9 @@ class AssistantWindow:
                     editor.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
                     if self.root.tk.call("tk", "windowingsystem") == "x11":
                         editor.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
+                        # Match the chat editor: X11's default Ctrl+A only goes
+                        # to the start of a line, leaving old lines in a full rewrite.
+                        editor.bind("<Control-a>", self._select_all_chat_text)
                         editor.bind("<<Paste>>", lambda event: self._replace_selected_text_paste(
                             event, lambda: dialog.grab_current() is dialog and dialog.entry is editor))
                     dialog.feedback.configure(text=f"{label}：1 至 {limit} 字。回车换行；选“保存”才会提交。")

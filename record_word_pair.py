@@ -4,13 +4,14 @@ from hashlib import sha256
 import re
 
 from attachment_evidence_packet import EvidencePacket
+from literal_fields import _NAT_QUOTED
 from paired_docx import WORD_PAIR_MAX_BYTES, WordSection, _render_literal_review_pair
 
 WORD_PAIR_EXAMPLE = "生成两份 Word：核对「负责人」"
-# Vary typography around the ASCII product name only. The literal field,
+# Vary the product typography and matched keyboard quotes only. The literal field,
 # source manifest and sealed instruction remain exactly as the owner sent them.
 _PREFIX = re.compile(r"生成两份[ \u3000]*(?ai:word)")
-_COMMAND = re.compile(_PREFIX.pattern + r"[ \u3000]*[：:][ \u3000]*核对「([^「」]{1,48})」[。]?")
+_COMMAND = re.compile(_PREFIX.pattern + rf"[ \u3000]*[：:][ \u3000]*核对({_NAT_QUOTED.pattern})[。]?")
 WORD_PAIR_TITLES = ("原文核对报告", "待复核清单")
 _INCOMPLETE = {
     "blank": "第 {line} 行的字段值为空",
@@ -58,10 +59,17 @@ class WordPairRequest(EvidencePacket):
         text = instruction.strip()
         if not _PREFIX.match(text):
             return None
+        if expected is not None and (type(expected) is not int or not 2 <= expected <= 8):
+            raise ValueError("请添加 2–8 份文本附件，再核对原文字段。")
+        guide = f"请用一对匹配的引号指定一个完整原文字段，例如：{WORD_PAIR_EXAMPLE}。"
         match = _COMMAND.fullmatch(text)
-        if (match is None or expected is not None and (type(expected) is not int or not 2 <= expected <= 8)):
-            raise ValueError(f"请添加 2–8 份文本附件，输入：{WORD_PAIR_EXAMPLE}。")
-        return cls(match[1], expected)
+        if match is None or not 1 <= len(match[1]) - 2 <= 48:
+            raise ValueError(guide)
+        try:
+            # Strip only the delimiters; never trim or normalize the key.
+            return cls(match[1][1:-1], expected)
+        except ValueError:
+            raise ValueError(guide) from None
 
     def outputs(self, task_id, *, expected):
         rows = self.rows(expected=expected)

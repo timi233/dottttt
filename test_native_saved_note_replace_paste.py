@@ -14,11 +14,17 @@ from evidence.desktop import test_ordinary_memory_native as native
                      "requires an isolated X11 display and loopback")
 class SavedNotePaste(unittest.TestCase):
     def test_reverse_selection_replace_undo_cancel_then_explicit_save(self):
+        self._exercise(whole_note=False)
+
+    def test_ctrl_a_replaces_entire_note_without_keeping_any_old_lines(self):
+        self._exercise(whole_note=True)
+
+    def _exercise(self, *, whole_note):
         from evidence.desktop.frozen_unix_acceptance import loopback_only_linux
         loopback_only_linux()
         old = "接站安排\n周六去旧站\n东门见"
         replacement = "周日去新站\n先打电话"
-        expected = old.replace("周六去旧站", replacement)
+        expected = replacement if whole_note else old.replace("周六去旧站", replacement)
         driver = native.OrdinaryMemoryNative()
         original, accepted, writes = [], [], []
         real = AssistantAPI.request
@@ -39,8 +45,14 @@ class SavedNotePaste(unittest.TestCase):
                     self.assertEqual(value(), old)
                     editor.focus_force()
                     editor.update()
-                    editor.tag_add("sel", "2.0", "2.end")
-                    editor.mark_set("insert", "2.0")  # reverse selection
+                    if whole_note:
+                        editor.mark_set("insert", "2.2")
+                        editor.event_generate("<Control-a>")
+                        self.assertEqual(tuple(map(str, editor.tag_ranges("sel"))),
+                                         ("1.0", editor.index("end-1c")))
+                    else:
+                        editor.tag_add("sel", "2.0", "2.end")
+                        editor.mark_set("insert", "2.0")  # reverse selection
                     editor.clipboard_clear()
                     editor.clipboard_append(replacement)
                     editor.event_generate("<Control-v>")

@@ -511,7 +511,8 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
       top: editor.scrollTop, left: editor.scrollLeft};
   }
   function restorePosition(editor, position) {
-    editor.setSelectionRange(position.start, position.end, position.direction);
+    if (editor.selectionStart !== position.start || editor.selectionEnd !== position.end || editor.selectionDirection !== position.direction)
+      editor.setSelectionRange(position.start, position.end, position.direction);
     editor.scrollTop = position.top;
     editor.scrollLeft = position.left;
   }
@@ -559,7 +560,9 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
       }
       if (phase === 'unsent') {
         const editor = elements.draft;
-        editor.focus();
+        // Preserve the textarea viewport independently of the page's focus.
+        editor.focus({preventScroll: true});
+        editor.scrollIntoView({block: 'nearest', inline: 'nearest'});
         if (position) restorePosition(editor, position);
       }
       else if (CAN_CHECK.has(phase)) elements.check.focus();
@@ -652,7 +655,9 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     const active = writable || held;
     const priorPhase = content.dataset.phase;
     const restore = view.phase === 'unsent' && priorPhase === 'sending' && !doc.hidden ? pendingEdit : null;
-    if (view.phase === 'sending' && WRITABLE.has(priorPhase) && !doc.hidden && !keyboardFocus)
+    // Editing coordinates belong to the draft, not the focus ticket. A reader
+    // may move to help while preflight is pending and still need the same edit.
+    if (view.phase === 'sending' && WRITABLE.has(priorPhase) && !doc.hidden)
       pendingEdit = editingPosition(elements.draft);
     else if (view.phase !== 'sending') pendingEdit = null;
     if (draftActive !== active) replaceDraft(active);
@@ -681,8 +686,8 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     // on background return). Never overwrite that buffer with the previous
     // committed draft. A disconnect still replaces and blanks the editor.
     if (!composing && !view.draftIssue && elements.draft.value !== view.draft) elements.draft.value = view.draft;
-    // Known-unsent only: keep a pointer user's edit in place without
-    // focusing the control or reopening their keyboard.
+    // Known-unsent only: restore the edit without moving the reader away
+    // from another control or reopening their keyboard.
     if (restore) restorePosition(elements.draft, restore);
     // Keep the receipt next to the message, even when the separate
     // connection panel is offscreen on small phones.

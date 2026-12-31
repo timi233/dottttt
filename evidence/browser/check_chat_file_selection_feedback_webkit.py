@@ -69,6 +69,40 @@ class SelectionFeedback(TestCase):
             self.assert_single_batch(a,b,task,files)
         model.assert_not_called()
 
+    def test_manifest_rejects_names_before_read_and_corrected_batch_saves_exactly(self):
+        a,b = [self.api.request(BASE+"/threads", {"title":"清点"})["id"] for _ in range(2)]
+        self.poll(); self.choose(a)
+        model = self.enterContext(patch("server.ask_model", side_effect=AssertionError("no model")))
+        files = [src(n, ("编号："+str(i)+"\n负责人：苔青").encode()) for i,n in enumerate(
+            ("第一.txt",".路线.TXT","第三.log"))]
+        self.b.act("$('prompt').value="+json.dumps(FIELD_TEXT)+";$('prompt').dispatchEvent(new Event('input'));"
+                   "window.localReads=0;const orig=File.prototype.arrayBuffer;"
+                   "File.prototype.arrayBuffer=function(){localReads++;return orig.call(this)}")
+        with self.observe() as traffic:
+            self.pick(files[:1])
+            self.b.act("window.firstOriginal=chatFileDraft().files[0]")
+            for bad,reason in [(".TXT","只有扩展名"), ("纪要\u200b补充.txt","名称或格式不支持")]:
+                self.pick([src(bad,b"wrong"),files[2]])
+                self.b.expect("chatFileDraft().files.length===1&&chatFileDraft().files[0]===firstOriginal"
+                              "&&!chatFileDraft().attempt&&!$('prompt').readOnly&&localReads===0"
+                              "&&$('prompt').value==="+json.dumps(FIELD_TEXT)+"&&['第 1 份','2 份均未添加',"
+                              "'之前的 1 份仍在',"+json.dumps(reason)+"].every(x=>$('chatFileStatus').textContent.includes(x))",
+                              "bad metadata should explain its slot before locking or reading any file")
+            self.b.expect("!$('chatFileStatus').textContent.includes('纪要')","do not echo invisible filename")
+            self.assertFalse(any(m=="POST" for m,_,_ in traffic))
+            self.pick(files[1:])
+            self.b.expect("chatFileDraft().files.length===3&&chatFileDraft().files[0]===firstOriginal&&localReads===0",
+                          "accept a named dotfile with a real suffix without reading or auto-sending it")
+            self.b.act("$('send').click()")
+            self.b.expect("!sending&&!!document.querySelector('#linkedTaskList .inline-task-result')&&localReads===3",
+                          "explicit corrected batch did not complete")
+            task, = self.api.request(BASE+"/threads/"+a+"/task-links")["tasks"]
+            task = task["task_id"]
+            self.assertEqual([(p,s) for m,p,s in traffic if m=="POST"], [(BASE+"/threads/"+a+"/attachment-batches",201)]
+                             +[("/api/tasks/"+task+"/files",200)]*3)
+            self.assert_single_batch(a,b,task,files)
+        model.assert_not_called()
+
     def test_rejected_drop_lists_each_error_without_echoing_bidi_name(self):
         thread=self.api.request(BASE+"/threads",{"title":"新行程"})["id"]
         self.poll();self.choose(thread)

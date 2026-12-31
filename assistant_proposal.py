@@ -42,10 +42,10 @@ CLOCK_ZONE = re.compile(
     r"|[+-][0-9]", re.I | re.ASCII)
 O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)(半|整|一刻(?:钟)?|三刻(?:钟)?|{NUMBER}分?)?")
 # Printed en/em dashes (including Chinese double em dash), minus, and
-# slashes indicate a window/alternative only when followed by a second
-# clock. A leading dash in a note or slash in a path stays literal.
+# slashes and list separators indicate multiple instants only when followed
+# by a second clock. A separator inside the task or a path stays literal.
 SECOND_CLOCK = re.compile(
-    rf"(?:—{{1,2}}|[–−/／])\s*(?:(?:{DATE.pattern})\s*)?"
+    rf"(?:—{{1,2}}|[–−/／、&＆]|及|(?ai:(?:and|or)\b))\s*(?:(?:{DATE.pattern})\s*)?"
     rf"(?:(?:{PERIOD.pattern})\s*)?(?:{COLON.pattern}|{O_CLOCK.pattern})")
 # A fixed local timer cannot observe weather, completion, etc. Match only
 # clauses that govern delivery; a condition about the user's task remains
@@ -254,7 +254,7 @@ def _time_tail(raw):
         return "", "timezone_not_supported"
     tail = raw.strip(SEP)
     alternative = re.sub(r"^(?:和|以及|还有|并在)\s*", "", tail)
-    if (tail.startswith(UNCERTAIN_SUFFIX) or (tail and tail[0].isdecimal()) or
+    if (SECOND_CLOCK.match(tail.lstrip()) or tail.startswith(UNCERTAIN_SUFFIX) or (tail and tail[0].isdecimal()) or
             re.match(rf"(?:到|至)\s*(?:{NUMBER}|上午|下午|晚上|明天)", tail) or
             any(pattern.match(alternative) for pattern in (DATE, DURATION, COLON, O_CLOCK, PERIOD))):
         return tail, "single_time_required"
@@ -396,8 +396,6 @@ def _time_prefix(text, now, tz):
     meridiem, tail, reason = _clock_tail(rest[clock.end():], day)
     if reason:
         return None, tail, reason
-    if SECOND_CLOCK.match(tail):
-        return None, tail, "single_time_required"
     hour, minutes, reason = _clock_values(clock, colon, period, implied, meridiem)
     if reason:
         return None, tail, reason

@@ -24,6 +24,9 @@ class UnsentEditingRange(unittest.TestCase):
     def test_visible_send_button_preserves_interrupted_edit(self):
         self.exercise(((320,568,"pointer"),(390,844,"keyboard-button")))
 
+    def test_reading_help_while_preflight_waits_does_not_reset_the_edit(self):
+        self.exercise(((320,568,"read-help"),(390,844,"read-help")))
+
     def exercise(self, cases):
         with ExitStack() as stack:
             port, calls = stack.enter_context(_synthetic_provider(lambda _: 200))
@@ -32,13 +35,18 @@ class UnsentEditingRange(unittest.TestCase):
                 cert_file=self.cert, key_file=self.key, verify_private_directory=lambda _: True,
                 local_model=LoopbackMobileTextProvider("synthetic", port, enabled=True, timeout_seconds=12)))
             orig, wire, drop = host._server._emit, [], Event()
+            release = Event()
+            release.set()
             def observe(conn, route, reply, body):
                 wire.append((route, json.loads(body) if route == BOOTSTRAP_ROUTE else None))
                 if route == BOOTSTRAP_ROUTE and drop.is_set():
+                    if not release.wait(5):
+                        return
                     conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{")
                     return
                 return orig(conn, route, reply, body)
             stack.enter_context(patch.object(host._server, "_emit", observe))
+            stack.callback(release.set)
             b = fixture.TouchWindow(stack, self.cert)
             pointer = Input(stack,b)
             bind(CDLL("libgtk-3.so.0"),"gtk_window_move",None,c_void_p,c_int,c_int)(b.window,25,25)
@@ -63,10 +71,28 @@ class UnsentEditingRange(unittest.TestCase):
             settings = bind(wk,"webkit_web_view_get_settings",c_void_p,c_void_p)(b.view)
             bind(wk,"webkit_settings_set_default_font_size",None,c_void_p,c_uint)(settings,32)
             b.expect("getComputedStyle(q('draft')).fontSize==='32px'", "genuine 200% font preference")
+            # WebKit can scroll a selected textarea into view after the initial
+            # setSelectionRange/scrollTop but before the native action is
+            # delivered. Observe the exact reading coordinates at the trusted
+            # action itself, before the composer handles it. Do not move focus,
+            # select or scroll here.
+            b.act("""window.activation=null;
+                const snapshot = (e) => {
+                    const d=q('draft');
+                    activation=[e.isTrusted,e.type,d===oldEditor,d.value===msg,
+                        d.selectionStart,d.selectionEnd,d.selectionDirection,Math.round(d.scrollTop)];
+                };
+                document.addEventListener('keydown',e=>{
+                    if(e.target===q('draft')&&e.ctrlKey&&e.key==='Enter')snapshot(e);
+                },true);
+                document.addEventListener('submit',e=>{
+                    if(e.target===q('form')&&e.submitter===q('send'))snapshot(e);
+                },true);""")
             for width,height,method in cases:
                 b.size(width,height)
                 b.act(r"""(()=>{window.msg=Array.from({length:28},(_,i)=>'第'+i+'行｜下次再确认🪷').join('\n');
                     const d=q('draft');d.focus();d.value=msg;d.dispatchEvent(new Event('input',{bubbles:true}));
+                    window.activation=null;
                     window.start=msg.indexOf('12行');window.end=start+3;
                     d.setSelectionRange(start,end,'backward');d.scrollTop=d.scrollHeight/3;
                     window.scrollBefore=d.scrollTop;window.oldEditor=d;
@@ -78,6 +104,8 @@ class UnsentEditingRange(unittest.TestCase):
                          f"{width}px: nonterminal connectivity change did not alter the draft")
                 before=len(wire)
                 drop.set()
+                if method == "read-help":
+                    release.clear()
                 if method == "pointer":
                     pointer.phone("[data-el=send]")
                 elif method == "keyboard-button":
@@ -95,16 +123,37 @@ class UnsentEditingRange(unittest.TestCase):
                     b.enter()
                 else:
                     b.enter(ctrl=True)
+                if method == "read-help":
+                    try:
+                        b.expect("q('state').textContent==='正在提交' && q('draft').disabled", "preflight still pending")
+                        # A real keyboard activation on a different, local disclosure.
+                        b.activate(".mc-help-panel summary")
+                        b.expect("document.querySelector('.mc-help-panel').open && document.activeElement.matches('.mc-help-panel summary')",
+                                 "reader has moved to the help disclosure")
+                    finally:
+                        release.set()
                 b.expect("q('state').textContent==='草稿未发送'&&q('draft')!==oldEditor&&"
                          "q('draft').value===msg&&oldEditor.value===''", "known unsent; original control scrubbed")
-                if method != "pointer":
+                if method == "read-help":
+                    b.expect("document.activeElement.matches('.mc-help-panel summary')", "receipt does not steal focus")
+                    b.activate(".mc-help-panel summary")
+                elif method != "pointer":
                     b.expect("document.activeElement===q('draft')","keyboard action returns to editable body")
                 else:
                     b.expect("document.activeElement!==q('draft')","pointer failure does not open the keyboard")
 
+                b.act("window.readingSettled=false;requestAnimationFrame(()=>requestAnimationFrame(()=>readingSettled=true))")
+                b.expect("readingSettled", "native selection and reading position settled")
+                captured=pointer.read("activation", "actual send action")
+                original=pointer.read("[start,end,'backward']", "original exact edit range")
+                self.assertEqual(captured[:7], [True, "submit" if method in ("pointer","keyboard-button") else "keydown",
+                                                True, True, *original])
+                self.assertGreater(captured[7],0)
                 actual=pointer.read("[q('draft').selectionStart,q('draft').selectionEnd,q('draft').selectionDirection,Math.round(q('draft').scrollTop)]",
                                     "range and reading position after interrupted preflight")
-                expected=pointer.read("[start,end,'backward',Math.round(scrollBefore)]", "original range and reading position")
+                # Exact comparison against the native action, not an earlier
+                # programmatic scroll assignment that WebKit may have moved.
+                expected=captured[4:]
                 self.assertEqual(actual,expected,f"{width}px: known-unsent draft lost selected text or editing position")
                 self.assertEqual(wire[before:],[(BOOTSTRAP_ROUTE,{})])
                 self.assertEqual(list(self.app.history(self.shared)),[])
