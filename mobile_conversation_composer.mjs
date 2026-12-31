@@ -30,6 +30,28 @@ function countScalars(text, max) {
   return n;
 }
 
+// The submission budget counts scalar values; browser selections use UTF-16
+// offsets. If the budget falls inside a displayed character, selecting only
+// its trailing scalars could leave half a flag, a changed name or a dangling
+// joiner after Backspace. Plan the whole final span, without changing text.
+const graphemes = typeof globalThis.Intl?.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, {granularity: 'grapheme'}) : null;
+function excessRange(value) {
+  if (value.length > MAX_INPUT * 2) return null;
+  const size = countScalars(value, MAX_INPUT * 2);
+  if (size === null || size <= MAX_INPUT) return null;
+  const excess = size - MAX_INPUT;
+  if (!graphemes) return {excess, start: null};
+  let boundary = 0, count = 0;
+  for (const point of value) {
+    boundary += point.length;
+    if (++count === MAX_INPUT) break;
+  }
+  const start = graphemes.segment(value).containing(boundary).index;
+  const extra = start === boundary ? 0 : countScalars(value.slice(start, boundary), MAX_INPUT);
+  return {excess, start, extra};
+}
+
 function exactText(text, max) {
   return typeof text === 'string' && text.length <= max * 2 && Boolean(text.trim())
     && countScalars(text, max) !== null && encoder !== null && encoder.encode(text).length <= MAX_UTF8;
@@ -602,17 +624,10 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     if (elements.selectExcess.hidden || composing || editor.disabled || editor.readOnly ||
         machine.getView().draftIssue !== 'length' || editor.value.length > MAX_INPUT * 2) return;
     const value = editor.value;
-    const size = countScalars(value, MAX_INPUT * 2);
-    if (size === null || size <= MAX_INPUT) return;
-    // DOM selections count UTF-16 units; the input budget counts scalars.
-    // Select the actual tail in place, never trim or send it for the user.
-    let offset = 0, count = 0;
-    for (const point of value) {
-      offset += point.length;
-      if (++count === MAX_INPUT) break;
-    }
+    const range = excessRange(value);
+    if (!range || range.start === null) return;
     editor.focus();
-    editor.setSelectionRange(offset, value.length);
+    editor.setSelectionRange(range.start, value.length);
     editor.scrollTop = editor.scrollHeight;
   });
   elements.returnToDraft.addEventListener('click', () => {
@@ -698,13 +713,16 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     // Do not announce every edit as a live alert. Expose the same quiet
     // budget beside the editor and in its description. Count only bounded
     // rejected input in place; never retain the rejected string.
-    const overSize = writable && !composing && view.draftIssue === 'length' &&
-      elements.draft.value.length <= MAX_INPUT * 2
-      ? countScalars(elements.draft.value, MAX_INPUT * 2) : null;
-    const trim = overSize !== null && overSize > MAX_INPUT ? '还需删减 ' + (overSize - MAX_INPUT) + ' 字。' : '';
+    const range = writable && !composing && view.draftIssue === 'length' ? excessRange(elements.draft.value) : null;
+    const trim = !range ? '' : '还需删减 ' + range.excess + ' 字。' +
+      (range.start === null ? '请在草稿中自行选择要删减的内容。' :
+       range.extra ? '计数边界位于组合字符内。选中末尾会包含整个字符，共 ' +
+         (range.excess + range.extra) + ' 字；也可从别处删减。' : '');
     elements.trimNote.hidden = !trim;
     elements.selectInvalid.hidden = !writable || visibleIssue !== 'invalid';
-    elements.selectExcess.hidden = !trim;
+    elements.selectExcess.hidden = !range || range.start === null;
+    const selectLabel = range?.extra ? '选中末尾（含完整组合字符）' : '选中超出部分';
+    if (elements.selectExcess.textContent !== selectLabel) elements.selectExcess.textContent = selectLabel;
     if (elements.trimNote.textContent !== trim) elements.trimNote.textContent = trim;
     const budgetId = !elements.count.hidden ? elements.count.id : trim ? elements.trimNote.id : '';
     const described = [elements.help.id, elements.detail.id, budgetId].filter(Boolean).join(' ');

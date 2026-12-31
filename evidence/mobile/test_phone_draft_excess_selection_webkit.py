@@ -103,6 +103,26 @@ class ExcessSelection(unittest.TestCase):
                          "q('trimNote').hidden&&q('draft').selectionStart===prefix.length&&"
                          "q('draft').selectionEnd===prefix.length","user correction retains all 8000 accepted scalars")
                 self.assertEqual(wire,wire_before)
+            # The limit counts Unicode scalar values, but a real keyboard's
+            # deletion must not split a multi-scalar flag / decomposed accent.
+            for head, cluster in (("标"*7999, "🇨🇳"), ("标"*7999, "e\u0301"), ("标"*7998, "👩‍🔬")):
+                with self.subTest(cluster=cluster):
+                    b.act("window.okHead=" + json.dumps(head) + ";window.cluster=" + json.dumps(cluster) +
+                          ";type(okHead+cluster);q('draft').focus()")
+                    b.expect("!q('selectExcess').hidden && q('send').disabled","over-budget compound character")
+                    b.expect("q('selectExcess').textContent.includes('完整组合字符') && "
+                             "q('trimNote').textContent.includes('共 '+[...cluster].length+' 字') && "
+                             "q('draft').value===okHead+cluster", "tell the user the full selection before acting")
+                    b.activate("[data-el=selectExcess]")
+                    selected = device_input.read("q('draft').value.slice(q('draft').selectionStart,q('draft').selectionEnd)", "public selection")
+                    key = device_input.keysym(device_input.d,0xff08)
+                    self.assertTrue(device_input.key(device_input.d,key,1,0) and device_input.key(device_input.d,key,0,0))
+                    device_input.sync(device_input.d,0)
+                    b.spin(.08)
+                    remainder = device_input.read("q('draft').value.slice(okHead.length)", "actual native Backspace")
+                    self.assertEqual([selected,remainder],[cluster,""],"do not leave a clipped display character")
+                    b.expect("q('draft').value===okHead && !q('send').disabled","only user deletion changed the draft")
+                    self.assertEqual(wire,wire_before)
             # No selection guessed when the counter cannot verify an exact excess.
             b.act("type('注'.repeat(16001))")
             b.expect("q('send').disabled&&q('selectExcess').hidden","unmeasured draft is not given an exact selection")

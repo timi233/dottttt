@@ -140,6 +140,7 @@ case "${1:-relay-draft}" in
   next-reminder) module=evidence.browser.check_next_reminder_webkit ;;
   reminder-cancel-receipt) module=evidence.browser.check_reminder_cancel_receipt_webkit ;;
   reminder-cancel-epoch) module=evidence.browser.check_reminder_cancel_epoch_webkit ;;
+  task-link-exact-preview) module=evidence.browser.check_task_link_exact_preview_webkit ;;
   task-link-receipt) module=evidence.browser.check_task_link_receipt_webkit ;;
   thread-navigation-focus) module=evidence.browser.check_thread_navigation_focus_webkit ;;
   task-notice-identity) module=evidence.browser.check_task_notice_identity_webkit ;;

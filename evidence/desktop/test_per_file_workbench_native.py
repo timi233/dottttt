@@ -394,6 +394,68 @@ class PerFileWorkbenchNative(TestCase):
                          [(2, "下一项还没写完"), (3, "先处理三份原件")])
         model.assert_not_called()
 
+    def test_create_receipt_cannot_clear_new_same_value_draft(self):
+        # Success belongs to the submission, not to any later draft that
+        # happens to have the same text, expected count and task mode.
+        from contextlib import closing
+        import sqlite3
+        folder, api, view, model, wait_for = self.workbench()
+        text = "逐批核对同名原件\n只归档，不发送。"
+        view.prompt.insert("1.0", text)
+        view.count.insert(0, "2")
+        view.win.clipboard_clear()
+        view.win.clipboard_append(text)
+        original = api.create
+        def stored():
+            with closing(sqlite3.connect((folder / "tasks.db").as_uri() + "?mode=ro", uri=True)) as con:
+                return con.execute("SELECT b.id,b.instruction,b.expected FROM batches b JOIN workbench_tasks t ON t.id=b.id").fetchall()
+
+        for index, edit in enumerate(("prompt", "count", "mode"), 1):
+            committed, release = Event(), Event()
+            def delayed(instruction, expected):
+                row = original(instruction, expected)
+                committed.set()
+                if not release.wait(5):
+                    raise AssertionError("fixture did not release the receipt")
+                return row
+            with patch.object(api, "create", side_effect=delayed) as create:
+                try:
+                    view.new_btn.invoke()
+                    self.assertTrue(committed.wait(5))
+                    if edit == "prompt":
+                        view.prompt.delete("1.0", "end")
+                        view.prompt.event_generate("<<Paste>>")
+                        view.win.update()
+                    elif edit == "count":
+                        view.count.delete(0, "end")
+                        view.count.insert(0, "2")
+                    else:
+                        box, = (w for w in view.prompt.master.winfo_children()
+                                if w.winfo_class() == "TCheckbutton")
+                        box.invoke()
+                        box.invoke()
+                    self.assertEqual(view.prompt.get("1.0", "end-1c"), text)
+                    self.assertEqual(view.count.get(), "2")
+                    self.assertFalse(view.text_only.get())
+                finally:
+                    release.set()
+                wait_for(lambda: not view.busy)
+                create.assert_called_once_with(text, 2)
+            rows = stored()
+            self.assertEqual(len(rows), index, "edits must not auto-create another task")
+            self.assertTrue(all(row[1:] == (text, 2) for row in rows))
+            self.assertEqual(view.prompt.get("1.0", "end-1c"), text,
+                             "receipt erased a new identical draft")
+            self.assertEqual(view.count.get(), "2")
+            self.assertIn("尚未提交", view.status.get())
+        view.new_btn.invoke()
+        wait_for(lambda: not view.busy)
+        rows = stored()
+        self.assertEqual(len({row[0] for row in rows}), 4)
+        self.assertEqual(view.prompt.get("1.0", "end-1c"), "")
+        self.assertEqual(view.count.get(), "")
+        model.assert_not_called()
+
     def test_mixed_originals_locate_verified_word_paragraph_without_reread(self):
         import tkinter as tk
         from tkinter import ttk

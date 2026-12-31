@@ -1,6 +1,7 @@
 """Actual ordinary native comparison draft and ordered typed-original reads."""
 from contextlib import closing
 from http.client import HTTPConnection
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -32,6 +33,53 @@ def originals(missing=False):
         workbook(typed_row(5, OTHER, "b", "1") + typed_row(9, ENTITY, "b", "1"), "同名.xlsx"),
         workbook(typed_row(11, OTHER if missing else ENTITY, "d", DATE), "记录.xlsx"),
     )
+
+
+def require_visible_source_choice(case, app, slot, thread, task, scope_count):
+    """Observe the *first* failed mapping check; never re-admit a later mapping."""
+    from tkinter import TclError
+
+    combo = app.attachment_table_choice
+    was_viewable = combo.winfo_viewable()
+    if was_viewable:
+        return  # No idle drain or observation on the ordinary success path.
+    initial_context = app.attachment_table_context
+
+    def snapshot():
+        context = app.attachment_table_context
+        widgets = []
+        w = combo
+        while w is not None:
+            role = ("selector" if w is combo else "actions" if w is app.attachment_table_actions
+                    else "tray" if w is app.attachment_tray else "root" if w is app.root
+                    else w.winfo_class())
+            widgets.append([role, w.winfo_manager(), w.winfo_ismapped(), w.winfo_viewable(),
+                            w.winfo_x(), w.winfo_y(), w.winfo_width(), w.winfo_height(),
+                            w.winfo_reqwidth(), w.winfo_reqheight()])
+            w = w.master
+        return dict(
+            same_context=context is initial_context,
+            current_context=app._current_table_card(context),
+            expected_task=context is not None and tuple(context[:2]) == (thread, task),
+            expected_thread=app.chat_id == thread,
+            active_count=len(app.active), source_active=("attachment-table", thread, task) in app.active,
+            scope_count=scope_count(), selected=combo.current(),
+            card_slot=app._attachment_table_selected, revision=app._attachment_table_revision,
+            widgets=widgets,
+        )
+
+    # Never log source values or task identifiers. stdout is preserved even
+    # when the subprocess error traceback is trimmed by the enclosing test.
+    observation = {"requested_slot": slot,
+                   "widget_columns": "role manager mapped view x y width height reqwidth reqheight"}
+    try:
+        observation["before_idle"] = snapshot()
+        app.root.update_idletasks()  # Geometry only; no new click or retry.
+        observation["after_idle"] = snapshot()
+    except TclError:
+        observation["snapshot_error"] = "TclError"
+    print("relation-selector-map: " + json.dumps(observation, separators=(",", ":")), flush=True)
+    case.assertTrue(was_viewable, "source selector was not visible before diagnostic idle")
 
 
 def exercise(folder, mode):
@@ -93,7 +141,7 @@ def exercise(folder, mode):
     def select_source(app, slot, afterwards):
         nonlocal stage, next_source
         combo = app.attachment_table_choice
-        case.assertTrue(combo.winfo_viewable())
+        require_visible_source_choice(case, app, slot, owners[0], task, lambda: len(scope_calls()))
         next_source = (slot, afterwards, len(scope_calls()), app.attachment_table_context,
                        app._attachment_table_revision)
         # Tk's stock native combobox posts its selection event at "mark".
@@ -304,6 +352,70 @@ def exercise(folder, mode):
 @unittest.skipUnless(sys.platform=="linux" and os.getenv("DISPLAY") and os.getenv("DOT_TEST_PARENT_NETNS"),
                      "private native display and isolated loopback required")
 class NativeRelationComparison(unittest.TestCase):
+    def test_selector_observation_preserves_the_first_geometry_verdict(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from tkinter import Tk, ttk
+        from types import SimpleNamespace
+        from evidence.desktop.frozen_unix_acceptance import loopback_only_linux
+
+        loopback_only_linux()
+        root = Tk()
+        self.addCleanup(root.destroy)
+        tray = ttk.Frame(root)
+        actions = ttk.Frame(tray)
+        combo = ttk.Combobox(actions, values=("first", "second"), state="readonly")
+        tray.pack()
+        actions.pack()
+        combo.pack()
+        combo.current(0)
+        root.update()
+        context = ("test-thread", "test-task")
+        app = SimpleNamespace(root=root, attachment_tray=tray, attachment_table_actions=actions,
+                              attachment_table_choice=combo, attachment_table_context=context,
+                              chat_id=context[0], active=set(), _attachment_table_selected=0,
+                              _attachment_table_revision=1,
+                              _current_table_card=lambda c: c is context)
+        gestures = []
+        combo.bind("<<ComboboxSelected>>", lambda _event: gestures.append("selected"))
+        idle = []
+        root.after_idle(lambda: idle.append("done"))
+        with redirect_stdout(StringIO()) as output:
+            require_visible_source_choice(self, app, 1, *context, lambda: 0)
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(idle, [], "a visible selector must not change event ordering")
+        root.update_idletasks()
+        self.assertEqual(idle, ["done"])
+
+        for recovered in (False, True):
+            with self.subTest(recovered=recovered):
+                tray.pack_forget()
+                root.update_idletasks()
+                self.assertFalse(combo.winfo_viewable())
+                if recovered:
+                    root.after_idle(tray.pack)
+                with redirect_stdout(StringIO()) as output, self.assertRaisesRegex(
+                        AssertionError, "not visible before diagnostic idle"):
+                    require_visible_source_choice(self, app, 1, *context, lambda: 0)
+                lines = output.getvalue().splitlines()
+                self.assertEqual(len(lines), 1)
+                self.assertTrue(lines[0].startswith("relation-selector-map: "))
+                record = json.loads(lines[0].partition(": ")[2])
+                self.assertEqual(record["requested_slot"], 1)
+                for tag, expected in (("before_idle", False), ("after_idle", recovered)):
+                    snapshot = record[tag]
+                    by_role = {values[0]: values for values in snapshot["widgets"]}
+                    self.assertEqual(set(by_role), {"selector", "actions", "tray", "root"})
+                    self.assertEqual(bool(by_role["selector"][3]), expected)
+                    self.assertEqual(bool(by_role["tray"][3]), expected)
+                    self.assertEqual(by_role["tray"][1], "pack" if expected else "")
+                    self.assertGreater(by_role["selector"][8], 0)
+                    self.assertEqual((snapshot["current_context"], snapshot["expected_task"],
+                                      snapshot["expected_thread"], snapshot["scope_count"],
+                                      snapshot["source_active"]), (True, True, True, 0, False))
+                self.assertEqual(combo.current(), 0)
+                self.assertEqual(gestures, [], "observer must not select or click")
+
     def check(self,mode):
         with TemporaryDirectory() as folder:
             result=subprocess.run([sys.executable,"-B",__file__,"--fixture",folder,mode],

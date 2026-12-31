@@ -16,6 +16,10 @@ DATE = re.compile(
     r"|(?P<relative>大后天|后天|明天|明日|明早|明晚|今天|今日|今早|今晚)"
     r"|(?P<week>本周|这周|下周|本星期|下星期)(?P<weekday>[一二三四五六日天])")
 WEEKDAY = "一二三四五六日"
+# Only a whole parenthetical day adjacent to the calendar/clock constrains
+# the date. A weekday in the actual task or its name is ordinary text.
+_WEEKDAY_LABEL = r"(?:星期|礼拜|周)([一二三四五六日天])"
+WEEKDAY_NOTE = re.compile(rf"\s*(?:（{_WEEKDAY_LABEL}）|\({_WEEKDAY_LABEL}\))")
 RELATIVE = {
     "今天": (0, ""), "今日": (0, ""), "今早": (0, "早上"), "今晚": (0, "晚上"),
     "明天": (1, ""), "明日": (1, ""), "明早": (1, "早上"), "明晚": (1, "晚上"),
@@ -148,6 +152,7 @@ REASONS = {
     "date_time_required": "请给出明确日期和几点，例如「明天下午 3 点」或「2027-01-03 09:30」。",
     "clock_ambiguous": "请说明上午或下午，或改用明确的 24 小时时间。",
     "date_invalid": "这个日期不存在，请核对日期。",
+    "weekday_mismatch": "日期和括号中的星期不一致。请核对后重新给出日期和时间；未安排提醒。",
     "clock_invalid": "这不是有效的时刻，请核对小时、分钟和上午／下午。",
     "future_time_required": "这个时间已经过去，请说一个将来的时间。",
     "local_clock_gap_or_fold": "这个本地时刻有夏令时歧义或并不存在，请换一个明确时刻。",
@@ -231,12 +236,34 @@ def _time_tail(raw):
     return tail, None
 
 
-def _clock_tail(raw):
+def _check_weekday_note(raw, day):
+    note = WEEKDAY_NOTE.match(raw)
+    if not note:
+        return raw, None
+    weekday = (note[1] or note[2]).replace("天", "日")
+    if WEEKDAY[day.weekday()] != weekday:
+        return "", "weekday_mismatch"
+    rest = raw[note.end():]
+    if WEEKDAY_NOTE.match(rest):
+        return "", "single_time_required"
+    return rest, None
+
+
+def _clock_tail(raw, day=None):
     suffix = MERIDIEM.match(raw)
+    rest = raw[suffix.end():] if suffix else raw
+    if day is not None:
+        checked, reason = _check_weekday_note(rest, day)
+        if reason:
+            return "", "", reason
+        if checked != rest and MERIDIEM.match(checked):
+            return "", "", "single_time_required"
+        if checked != rest and CLOCK_ZONE.match(checked.lstrip()):
+            return "", "", "timezone_not_supported"
+        rest = checked
     if not suffix:
-        tail, reason = _time_tail(raw)
+        tail, reason = _time_tail(rest)
         return "", tail, reason
-    rest = raw[suffix.end():]
     alternative = re.sub(r"^[\s,，;/；／、]*(?:(?:或|还是|以及|和|and|or)\s*)?", "", rest, flags=re.I)
     if MERIDIEM.match(alternative) or rest.lstrip().startswith(("/", "／")):
         return "", "", "single_time_required"
@@ -302,6 +329,9 @@ def _time_prefix(text, now, tz):
     after_date = text[date_token.end():]
     if date_token["iso"] and after_date and after_date[0].isdecimal():
         return None, "", "date_time_required"
+    after_date, reason = _check_weekday_note(after_date, day)
+    if reason:
+        return None, "", reason
     rest = after_date.strip(SEP)
     if date_token["iso"] and rest.startswith("T"):
         rest = rest[1:].lstrip()
@@ -314,7 +344,7 @@ def _time_prefix(text, now, tz):
     clock = colon or O_CLOCK.match(rest)
     if not clock:
         return None, rest, "date_time_required"
-    meridiem, tail, reason = _clock_tail(rest[clock.end():])
+    meridiem, tail, reason = _clock_tail(rest[clock.end():], day)
     if reason:
         return None, tail, reason
     hour, minutes, reason = _clock_values(clock, colon, period, implied, meridiem)

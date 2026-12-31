@@ -693,7 +693,16 @@ class Desktop:
         row = ttk.Frame(form)
         row.pack(fill="x")
         ttk.Label(row, text="预计文件数").pack(side="left")
-        self.count = ttk.Entry(row, width=4)
+        # Identical strings can belong to different drafts while a create
+        # receipt is in flight. Track edits to the controls as well as the
+        # Text widget's native modified bit; never store a second payload.
+        self._form_controls_revision = 0
+        def count_changed(old, new):
+            if old != new:
+                self._form_controls_revision += 1
+            return True
+        self.count = ttk.Entry(row, width=4, validate="key",
+                               validatecommand=(row.register(count_changed), "%s", "%P"))
         self.count.pack(side="left", padx=4)
         ttk.Label(row, text="留空则手动开始").pack(side="left")
         self.new_btn = ttk.Button(row, text="新建任务", command=self.create)
@@ -1258,6 +1267,7 @@ class Desktop:
         self.status.set(("已保留当前选择。上一项任务：" if changed else "") + message)
 
     def toggle_mode(self):
+        self._form_controls_revision += 1
         self.count.configure(state="disabled" if self.text_only.get() else "normal")
 
     def use_evidence(self, example=EVIDENCE_EXAMPLE):
@@ -1290,6 +1300,8 @@ class Desktop:
             self.status.set("可改成其他字段。逐份核对 TXT、LOG 或纯文本 MD 的“字段：值”行，不调用模型。")
 
     def create(self):
+        if self.busy:
+            return
         def form():
             return self.prompt.get("1.0", "end-1c"), self.count.get(), bool(self.text_only.get())
 
@@ -1309,10 +1321,13 @@ class Desktop:
             self.status.set(str(exc))
             return
         origin = self._visible_task()
+        revision = self._form_controls_revision
+        self.prompt.edit_modified(False)
         def done(t):
             # The editable form can already describe the user's next task.
             # Clear only the exact raw form that this request submitted.
-            if form() == submitted:
+            if (form() == submitted and revision == self._form_controls_revision
+                    and not self.prompt.edit_modified()):
                 self.prompt.delete("1.0", "end")
                 self.text_only.set(False)
                 self.toggle_mode()

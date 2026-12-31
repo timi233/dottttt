@@ -595,9 +595,9 @@ def _unresolved(value):
     # This normalization is used only to withhold placeholders. It may not
     # make two non-placeholder values agree or rewrite what gets published.
     text = " ".join(unicodedata.normalize("NFKC", value).casefold().split())
-    # Forms often wrap the existing placeholder vocabulary in square brackets.
-    # Only a complete, recognized placeholder is withheld; never rewrite literals.
-    if (text.startswith("(") and text.endswith(")")) or (text.startswith("[") and text.endswith("]")):
+    # Form templates may decorate a whole placeholder with ordinary or
+    # Chinese square brackets. Never strip them from a published literal.
+    if (text[:1], text[-1:]) in (("(", ")"), ("[", "]"), ("【", "】")):
         text = text[1:-1].strip()
     if text in _UNRESOLVED:
         return True

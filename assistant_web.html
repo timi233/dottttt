@@ -48,6 +48,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 .inline-received-details ol{margin:.35rem 0;padding-inline-start:1.25rem}.inline-received-details li{overflow-wrap:anywhere}
 .inline-received-details li+li{margin-top:.45rem}.inline-received-details code{overflow-wrap:anywhere;user-select:all}
 @media(max-width:650px){.inline-received-details summary{min-height:44px;padding-block:.55rem}}
+#taskAttachInstruction{white-space:pre-wrap;overflow-wrap:anywhere}
 #historySyncBar{margin-top:.5rem}#checkHistory{font-size:.82rem}
 .thread-filter{margin:.85rem 0 .15rem;gap:.35rem}.thread-filter-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.35rem}.thread-filter-entry input{min-width:0}.thread-filter-entry button{font-size:.8rem;padding:.35rem .55rem}.thread-row-meta{display:block;padding:0 .85rem .25rem;font-size:.74rem;line-height:1.4;overflow-wrap:anywhere}
 #listSyncStatus:empty{min-height:0;margin:0}
@@ -111,7 +112,8 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <ul id="taskLinkRecoveryList" class="proposal-list"></ul>
 </section>
 <section id="taskAttachTray" class="proposal-tray" aria-labelledby="taskAttachTitle" hidden>
-<h3 id="taskAttachTitle" tabindex="-1">关联附件任务</h3><p id="taskAttachPreview" class="meta wrap"></p><p id="taskAttachThread" class="meta wrap"></p>
+<h3 id="taskAttachTitle" tabindex="-1">关联附件任务</h3><p id="taskAttachPreview" class="meta wrap"></p><details id="taskAttachFull" class="inline-received-details" hidden><summary>查看完整任务说明</summary><p id="taskAttachInstruction" class="meta wrap" dir="auto"></p></details>
+<p id="taskAttachThread" class="meta wrap"></p>
 <p id="taskAttachStatus" class="meta" role="status"></p>
 <div class="line"><button id="taskAttachConfirm" type="button" disabled>确认关联当前会话</button><button id="taskAttachCancel" class="quiet" type="button">取消</button><button id="taskAttachBack" class="quiet" type="button" hidden>返回待核对列表</button></div>
 </section>
@@ -2323,7 +2325,13 @@ function paintTaskAttach(){
   if(!$('taskAttachStatus').textContent.includes('本机服务已经变化'))
    $('taskAttachStatus').textContent='本机服务已经变化，旧任务预览不再适用。仍保留原核对编号。';
  }
- $('taskAttachPreview').textContent=attachTask?(attachAttempt?.restored?'当前任务预览（原摘要待核对）：':'待关联：')+attachTask.instruction:'';
+ const full=$('taskAttachFull'),exact=$('taskAttachInstruction');
+ const hasFull=!!attachTask&&attachTask.preview!==attachTask.fullInstruction;
+ full.hidden=!hasFull;
+ if(!hasFull)full.open=false;
+ const detail=hasFull?attachTask.fullInstruction:'';
+ if(exact.textContent!==detail)exact.textContent=detail;
+ $('taskAttachPreview').textContent=attachTask?(attachAttempt?.restored?'当前任务预览（原摘要待核对）：':'待关联：')+attachTask.preview:'';
  $('taskAttachThread').textContent=attempt?'原会话：'+originalAttachTitle(attempt)+' · '+attempt.thread.slice(0,8)+
   '。不会改绑到其他会话。'+(state.ready&&attempt.epoch!==state.memory_create_epoch?' 本机服务已经变化，不能推断原工作区结果。':''):
   thread?'当前会话：'+threadTitle(thread)+' · '+active.slice(0,8)+'。关联后不能改绑。':'请先选择或新建要关联的会话。';
@@ -2356,7 +2364,9 @@ async function prepareTaskAttach(id){
   // after sealing. Zero remains the separate text/model-only task.
   if(row?.batch_id!==id||row.source==='feishu'||!(row.expected===null||Number.isInteger(row.expected)&&row.expected>0)||typeof row.instruction!=='string'||
      !(row.source==null||typeof row.source==='string'))throw Error();
-  attachTask={id,instruction:row.instruction.slice(0,180),fullInstruction:row.instruction,expected:row.expected,source:row.source??null};
+  const chars=Array.from(row.instruction),preview=chars.length<=180?row.instruction:
+   chars.slice(0,100).join('')+' … '+chars.slice(-64).join('');
+  attachTask={id,preview,fullInstruction:row.instruction,expected:row.expected,source:row.source??null};
   $('taskAttachStatus').textContent=attachAttempt?'关联尚未确认。本标签刷新后仅保留原编号和摘要，只读核对原会话，不会重新关联或改绑。':'请核对任务和当前会话，再确认。';
  }catch{
   if(current())$('taskAttachStatus').textContent=attachAttempt?'未能核实原任务预览；原关联仍待核对，不会重新关联。':'未能核对这个本机附件任务，请从任务页重新打开。';
