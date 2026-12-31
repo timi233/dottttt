@@ -2684,10 +2684,13 @@ $('phoneHandoff').ontoggle=syncPhoneHandoff;
 // Search controls do not steal global browser finding shortcuts or IME
 // candidate keys. Down/Up move among visible controls; only activating a row
 // opens a conversation. Enter in the search box never guesses a destination.
+// A new query starts at its first match. A background overview uses
+// drawThreads directly so it never resets someone reading older results.
+function showThreadSearch(){drawThreads();$('threads').scrollTop=0}
 function clearThreadFilter(){
- const field=$('threadFilter');field.value='';drawThreads();field.focus({preventScroll:true});
+ const field=$('threadFilter');field.value='';showThreadSearch();field.focus({preventScroll:true});
 }
-$('threadFilter').oninput=drawThreads;
+$('threadFilter').oninput=showThreadSearch;
 $('threadFilterClear').onclick=clearThreadFilter;
 $('threadFilter').onkeydown=e=>{
  if(e.isComposing||e.keyCode===229)return;

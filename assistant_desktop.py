@@ -929,12 +929,21 @@ def read_attachment_card(api, thread, task):
     return _read_attachment_detail(api, thread, task).text
 
 
+def _word_save_destination(path):
+    """Check only the chosen name, without opening or inspecting the destination."""
+    destination = Path(path)
+    if not destination.is_absolute():
+        raise ClientError("未保存。请在保存窗口选择文件夹和新文件名。")
+    if destination.suffix.lower() != ".docx":
+        raise ClientError("未保存。请重新选择以 .docx 结尾的文件名。")
+    if ":" in destination.name or _unsafe(destination.name):
+        raise ClientError("未保存。文件名含不支持的字符，请更换文件名。")
+    return destination
+
+
 def _save_word_without_replacing(path, body):
     """Publish a closed, complete file at the user-picked name or leave it unchanged."""
-    destination = Path(path)
-    if (not destination.is_absolute() or destination.suffix.lower() != ".docx"
-            or ":" in destination.name or _unsafe(destination.name)):
-        raise ClientError("请选择一个绝对路径下的新 .docx 文件。")
+    destination = _word_save_destination(path)
     stage = staged = None
     cleanup_warning = False
     try:
@@ -4185,6 +4194,11 @@ class AssistantWindow:
             self._refresh_word_save_controls()
         if not destination or not self._current_word_card(context):
             return
+        try:
+            destination = _word_save_destination(destination)
+        except ClientError as exc:
+            self.status.set(str(exc))
+            return
 
         def got(content):
             if not self._current_word_card(context):
@@ -6932,10 +6946,19 @@ class AssistantWindow:
             def buttonbox(dialog):
                 bar = self.ttk.Frame(dialog, padding=(8, 0, 8, 8))
                 label = "重试同一条文字" if previous else "发送文字"
-                self.ttk.Button(bar, text="取消", command=dialog.cancel).pack(side="right")
+                cancel = self.ttk.Button(bar, text="取消", command=dialog.cancel)
+                cancel.pack(side="right")
                 send = self.ttk.Button(bar, text=label, command=dialog.ok)
                 send.pack(side="right", padx=(0, 6))
-                send.bind("<Return>", lambda _event: dialog.ok())
+                # Return belongs to the focused button; in the editor it
+                # still inserts a newline. X11 ttk buttons do not handle both
+                # Return keys consistently across Tk releases.
+                def activate(event):
+                    event.widget.invoke()
+                    return "break"
+                for button in (cancel, send):
+                    button.bind("<Return>", activate)
+                    button.bind("<KP_Enter>", activate)
                 dialog.bind("<Escape>", dialog.cancel)
                 bar.pack(fill="x")
 

@@ -155,18 +155,20 @@ def _read(field, entry, position, *, mixed):
                      version.different_spelling), None
 
 
-def _same_version_problem(first, other):
-    # Cite the disputed locations, but never publish a selected value or
-    # partial history when a version has multiple incompatible originals.
-    return "\n".join([
-        "同一版本的原文字段值冲突，不代选。",
-        f"版本依据：{first.version.reference()}",
-        f"字段依据：{first.field.reference()}",
-        f"SHA-256：{first.field.digest}",
-        f"版本依据：{other.version.reference()}",
-        f"字段依据：{other.field.reference()}",
-        f"SHA-256：{other.field.digest}",
-    ])
+def _same_version_problem(group, *, compact=False):
+    # All originals of a disputed version need review, including copies that
+    # agree. Do not reveal any candidate value or rank the conflicting files.
+    parts = ["同一版本的原文字段值冲突，不代选。", f"请核对该版本的全部 {len(group)} 份原件。"]
+    if compact:
+        parts.append("文件名见附件清单，以下按清单序号定位。")
+    for row in group:
+        for title, hit in (("版本依据", row.version), ("字段依据", row.field)):
+            ref = hit.reference()
+            if compact:
+                ref = ref.replace(f" · {hit.filename} · ", " · ", 1)
+            parts.append(f"{title}：{ref}")
+        parts.append(f"SHA-256：{row.field.digest}")
+    return "\n".join(parts)
 
 
 class VersionChanges:
@@ -229,12 +231,20 @@ class VersionChanges:
             problems.append(f"版本格式的段数不一致，不自动补零：{counts}。")
         ordered = sorted(originals, key=lambda original: original.order)
         groups = [list(group) for _, group in groupby(ordered, key=lambda original: original.order)]
-        for first, *others in groups:
-            other = next((row for row in others if row.field.value != first.field.value), None)
-            if other:
-                problems.append(_same_version_problem(first, other))
-        if problems:
-            return "\n\n".join(["未给出版本变化：请先核对以下原件，不对部分附件比较。", *problems, _RULE])
+        disputed = [group for group in groups
+                    if any(row.field.value != group[0].field.value for row in group[1:])]
+        if problems or disputed:
+            header = "未给出版本变化：请先核对以下原件，不对部分附件比较。"
+
+            def refusal(*, compact):
+                return "\n\n".join([header, *problems,
+                                    *(_same_version_problem(group, compact=compact) for group in disputed),
+                                    _RULE])
+
+            result = refusal(compact=False)
+            if disputed and len(result.encode("utf-8")) > _MIXED_REPORT_LIMIT:
+                return refusal(compact=True)
+            return result
 
         snapshots = [f"字段版本对照 · 「{self.field}」 · 已核对全部 {expected} 份附件"]
         for group in groups:

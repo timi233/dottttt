@@ -64,11 +64,13 @@ function boundedText(text, max) {
 // or variation selectors. Do not create a visibly empty conversation turn.
 // This only classifies a draft or labels a reply; never strip its characters.
 function hasNonFormattingText(text) {
-  return /[^\s\p{Default_Ignorable_Code_Point}]/u.test(text);
+  // Python's service-side strip() treats NEXT LINE and the four C0
+  // separators as whitespace; JavaScript's \s/trim() do not.
+  return /[^\p{White_Space}\u001c-\u001f\p{Default_Ignorable_Code_Point}]/u.test(text);
 }
 
 function sendableDraft(text) {
-  return boundedText(text, MAX_INPUT) && Boolean(text.trim()) && hasNonFormattingText(text);
+  return boundedText(text, MAX_INPUT) && hasNonFormattingText(text);
 }
 
 function oneField(value, field) {

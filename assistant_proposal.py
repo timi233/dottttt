@@ -56,7 +56,8 @@ CONDITIONAL_DELIVERY = re.compile(
     r"(?:不?提醒(?:我)?(?:一下)?|跳过(?:这次提醒|本次提醒|该提醒)?)\s*(?=[,，;；。]|$)")
 # In-turn corrections are separate clauses, not an edit to an existing reminder.
 TIME_REVISION = re.compile(
-    r"[,，;；]\s*(?:还是\s*)?(?P<verb>改到|改为|改成|推迟[至到]|顺延[至到]|提前[至到]|调整[至到])"
+    r"[,，;；]\s*(?:还是\s*)?(?P<alarm>(?:请\s*)?(?:把|将)?\s*提醒(?:时间|时刻)\s*)?"
+    r"(?P<verb>改到|改为|改成|推迟[至到]|顺延[至到]|提前[至到]|调整[至到])"
     r"\s*(?P<when>[^,，;；]*)")
 # Only a separately delimited lead-time instruction changes a one-off
 # reminder. Embedded text like “核对提前30分钟的读数” remains the task.
@@ -625,12 +626,16 @@ def _reminder(text, now, tz):
             return _clarify("reminder", "single_time_required")
         dated = DATE.match(when)
         if not dated and not any(p.match(when) for p in (PERIOD, COLON, O_CLOCK)):
+            if change["alarm"]:
+                # An explicitly revised alarm with an unknown target (such
+                # as “午饭后”) cannot safely retain the original time.
+                return _clarify("reminder", "date_time_required")
             continue  # e.g. “改到二楼会议室” is ordinary task text.
         # A clock with no date can only correct the original civil date.
         # Never infer a midnight rollover merely from the direction verb.
         stamp = when if dated else due.astimezone(tz).date().isoformat() + " " + when
         revised, rest, error = _time_prefix(stamp, now, tz)
-        if rest.startswith("的") and len(rest) > 1:
+        if not change["alarm"] and rest.startswith("的") and len(rest) > 1:
             continue  # “改到14:30的申请表” names an item, not a new alarm.
         revisions.append((change, revised, rest, error))
     if revisions:

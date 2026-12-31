@@ -67,7 +67,22 @@ class BlankDraft(unittest.TestCase):
                 b.expect("q('send').disabled&&d.getAttribute('aria-invalid')==='true'&&d.value===raw&&"
                          "document.activeElement===d&&d.selectionStart===1&&d.selectionEnd===3&&"
                          "d.selectionDirection==='backward'","no whitespace stripped, sent or relocated")
-                b.act("ime('compositionstart');d.value=raw+'新'")
+                # Text exported from older documents can be entirely NEL or
+                # record separators. The service treats both as blank; a
+                # keyboard shortcut must not start a send, even with a selection.
+                for blank in ("\u0085", "\u001c\u001d\u001e\u001f", " \u0085\u200d\u001e"):
+                    original = json.dumps(blank)
+                    b.act("write("+original+");d.focus();d.select()")
+                    b.expect("q('send').disabled&&desc().includes(cue)",
+                             "blank document separators do not enable Send")
+                    b.enter(ctrl=True)
+                    b.spin(.15)
+                    self.assertEqual(wire, before, "blank text started a network operation")
+                    b.expect("q('send').disabled&&d.getAttribute('aria-invalid')==='true'&&"
+                             "desc().includes(cue)&&d.value==="+original+"&&"
+                             "document.activeElement===d&&d.selectionStart===0&&d.selectionEnd===d.value.length",
+                             "blank document separators remain selected and editable")
+                b.act("write(raw);ime('compositionstart');d.value=raw+'新'")
                 b.expect("!desc().includes(cue)&&d.getAttribute('aria-invalid')==='false'&&q('send').disabled",
                          "do not announce an obsolete error during composition")
                 b.act("ime('compositionend')")
@@ -88,7 +103,7 @@ class BlankDraft(unittest.TestCase):
                      "desc().includes(cue)", "keep invisible-only paste editable and explain the blocked send")
             # Preserve joiners, bidi marks, variation selectors and spacing in
             # meaningful messages; the check must not sanitize a user's text.
-            full = " 👩\u200d💻，门牌 𠮷。\n\u200fالعربية ✈\ufe0f "
+            full = " \u0085👩\u200d💻，门牌 𠮷。\n\u200fالعربية ✈\ufe0f "
             b.act("write("+json.dumps(full)+")")
             b.expect("!q('send').disabled&&d.value==="+json.dumps(full), "valid mixed text preserved")
             b.activate("[data-el=send]")

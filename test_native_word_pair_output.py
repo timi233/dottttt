@@ -296,6 +296,21 @@ class NativePairedWord(TestCase):
                     path = directory / basename
                     self.assertEqual(get.call_count, index)
                     button = app.attachment_word_buttons[slot - 1]
+                    if index == 0:
+                        wrong = directory / "未覆盖.pdf"
+                        wrong.write_bytes(b"existing pdf")
+                        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(wrong)):
+                            button.invoke()
+                        self.wait_for(root, lambda: button.instate(["!disabled"]))
+                        self.assertEqual(get.call_count, 0, "invalid extension fetched the original")
+                        self.assertIn(".docx", app.status.get())
+                        self.assertIn("结尾", app.status.get())
+                        self.assertNotIn(str(directory), app.status.get())
+                        self.assertEqual(wrong.read_bytes(), b"existing pdf")
+                        self.assertEqual(list(directory.glob(".dot-word-*")), [])
+                        self.assertEqual(app.attachment_choice.get(), choice)
+                        self.assertEqual(app.compose.get("1.0", "end-1c"), "未发的草稿")
+                    # Correction is a separate explicit save on the same card.
                     with patch("tkinter.filedialog.asksaveasfilename", return_value=str(path)) as choose:
                         button.invoke()
                     self.wait_for(root, lambda: path.exists() and button.instate(["!disabled"]))

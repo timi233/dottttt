@@ -112,10 +112,12 @@ class SeparateAttachmentTextTests(TestCase):
             sleep(.01)
         self.fail("native isolated window did not reach the required stage")
 
-    def dialog(self, *, text=None, button="发送文字", check=None, enter=False):
+    def dialog(self, *, text=None, button="发送文字", check=None, enter=False, button_key=None):
         import tkinter as tk
         from tkinter import ttk
+        from time import monotonic
         result = []
+        deadline = monotonic() + 7
 
         def descendants(widget):
             for child in widget.winfo_children():
@@ -123,21 +125,52 @@ class SeparateAttachmentTextTests(TestCase):
                 yield from descendants(child)
 
         def operate():
-            window, = [child for child in self.root.winfo_children() if isinstance(child, tk.Toplevel)]
-            try:
+            windows = [child for child in self.root.winfo_children() if isinstance(child, tk.Toplevel)]
+            # The timer can run inside Dialog's wait_visibility, before the
+            # editor is mapped. Synthetic X11 key events then silently vanish
+            # even after focus_force; a user could not yet type in that window.
+            if len(windows) == 1:
+                window, = windows
                 widgets = list(descendants(window))
-                editor, = [widget for widget in widgets if isinstance(widget, tk.Text)]
+                editors = [widget for widget in widgets if isinstance(widget, tk.Text)]
+                if (len(editors) == 1 and window.winfo_viewable()
+                        and editors[0].winfo_viewable() and window.grab_current() is window):
+                    editor, = editors
+                else:
+                    editor = None
+            else:
+                editor = None
+            remaining = deadline - monotonic()
+            if editor is None or remaining <= 0:
+                if remaining > 0:
+                    self.root.after(min(10, max(1, int(remaining * 1000))), operate)
+                    return
+                result.append(AssertionError("separate text dialog did not become viewable and modal"))
+                for pending in windows:
+                    pending.destroy()
+                return
+            try:
                 if text is not None:
                     editor.insert("1.0", text)
-                if enter:
+                if enter or check:
                     editor.focus_force()
+                    window.update()
+                    self.assertIs(window.focus_get(), editor)
+                if enter:
                     editor.event_generate("<Return>")
                     self.assertIn("\n", editor.get("1.0", "end-1c"))
                     self.assertEqual(self.api.text_writes, [])
                 if check:
                     check(editor)
                 target, = [widget for widget in widgets if isinstance(widget, ttk.Button) and widget["text"] == button]
-                target.invoke()
+                if button_key:
+                    target.focus_force()
+                    window.update()
+                    self.assertIs(window.focus_get(), target)
+                    target.event_generate("<KeyPress-" + button_key + ">")
+                    self.assertFalse(window.winfo_exists(), f"{button_key} on {button} left the dialog open")
+                else:
+                    target.invoke()
                 result.append(True)
             except Exception as exc:
                 result.append(exc)
@@ -179,6 +212,21 @@ class SeparateAttachmentTextTests(TestCase):
         self.assertEqual(len(self.control.tasks()), 1)
         self.assertEqual(self.control.task(self.task)["ready"], 3)
         self.assertEqual(self.texts(self.owner), [self.original_text.strip()])
+
+    def test_keyboard_actions_respect_focused_button_during_attachment_recovery(self):
+        for key in ("Return", "KP_Enter"):
+            self.dialog(text="取消独立文字", button="取消", button_key=key)
+            self.assertEqual(self.api.text_writes, [])
+            self.assertEqual(self.texts(self.owner), [])
+            self.batch_untouched()
+        expected = "只发送这个新安排。"
+        self.dialog(text=expected, button_key="KP_Enter")
+        self.pump(lambda: not self.app.active)
+        self.assertEqual(self.texts(self.owner), [expected])
+        self.assertEqual(self.texts(self.other), [])
+        self.assertEqual(len(self.api.text_writes), 1)
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), self.original_text)
+        self.batch_untouched()
 
     def test_x11_replacing_selection_sends_only_corrected_independent_text(self):
         if self.root.tk.call("tk", "windowingsystem") != "x11":

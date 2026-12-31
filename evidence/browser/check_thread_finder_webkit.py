@@ -119,6 +119,44 @@ class ThreadFinderWebKit(dashboard.DashboardPollWebKit):
             self.assertEqual(posts, [])
         self.no_writes(a,b,current)
 
+    def test_new_filter_starts_at_first_match_but_poll_keeps_reader_position(self):
+        gtk = CDLL("libgtk-3.so.0")
+        window = bind(gtk, "gtk_widget_get_toplevel", c_void_p, c_void_p)(self.b.view)
+        bind(gtk, "gtk_window_resize", None, c_void_p, c_int, c_int)(window, 1160, 800)
+        self.b.expect("innerWidth>1050", "desktop scrollable session catalogue")
+        a, b, current = self.seed(48)
+        self.focus_query()
+        self.b.act("window.catalogue=document.querySelector('#threads');"
+                   "catalogue.scrollTop=catalogue.scrollHeight")
+        self.b.expect("catalogue.scrollTop>catalogue.clientHeight", "old history genuinely scrolled")
+        wire=[]
+        original=Handler.reply
+        def count(handler,status,body,html=False):
+            if handler.server is self.srv and "WebKit" in handler.headers.get("User-Agent", ""):
+                wire.append((handler.command,handler.path))
+            return original(handler,status,body,html)
+        with patch.object(Handler,"reply",count):
+            self.type_query("0")
+            self.b.expect("catalogue.querySelectorAll('button').length>=14&&"
+                          "catalogue.querySelectorAll('button').length<51&&"
+                          "catalogue.scrollHeight>catalogue.clientHeight*2", "many real matches")
+            self.b.expect("catalogue.scrollTop===0&&catalogue.firstElementChild.getBoundingClientRect().top"
+                          ">=catalogue.getBoundingClientRect().top-1", "new query left first result off screen")
+            self.b.act("catalogue.scrollTop=catalogue.scrollHeight;window.readingTop=catalogue.scrollTop")
+            self.b.expect("readingTop>catalogue.clientHeight", "reader browsed older matching results")
+            self.assertEqual(wire,[])
+            self.poll()
+            self.b.expect("catalogue.scrollTop===readingTop", "passive catalogue update lost place")
+            before=list(wire)
+            keypress(self.b,0xff1b)
+            self.b.expect("!document.querySelector('#threadFilter').value&&"
+                          "catalogue.querySelectorAll('button').length===51&&catalogue.scrollTop===0&&"
+                          "document.activeElement.id==='threadFilter'", "clearing kept stale scroll offset")
+            self.assertEqual(wire,before)
+            self.b.expect(f"active==='{current}'&&document.querySelector('#prompt').value==='仅保留在当前会话的草稿'"
+                          "&&document.querySelector('#title').value==='另一个未提交的会话标题'", "draft or scope changed")
+        self.no_writes(a,b,current)
+
     def test_no_match_search_is_title_only_and_keeps_editors(self):
         a,b,current = self.seed()
         self.focus_query()
