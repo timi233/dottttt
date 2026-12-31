@@ -100,7 +100,7 @@ class RelationCompareWebKit(TestCase):
             self.b.act("$('prompt').value="+json.dumps(NATURAL)+";$('prompt').dispatchEvent(new Event('input',{bubbles:true}));"+OPEN+".click()")
             self.b.expect(PREVIEW+".textContent==="+json.dumps(EQUAL)+"&&"+EQUAL_MODE+".getAttribute('aria-pressed')==='true'&&"+
                           COMPARE_MODE+".getAttribute('aria-pressed')==='false'","natural lookup default changed implicitly")
-            self.b.expect("document.documentElement.scrollWidth<=innerWidth&&Array.from(document.querySelectorAll('#chatRelationPlanPane input,#chatRelationPlanPane button')).every(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth})",
+            self.b.expect("document.documentElement.scrollWidth<=innerWidth&&Array.from(document.querySelectorAll('#chatRelationPlanPane textarea,#chatRelationPlanPane button')).every(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth})",
                           "comparison choice overflowed real 390px viewport")
             self.b.act(COMPARE_MODE+".focus()");keypress(self.b,0xff0d)
             self.b.expect(PREVIEW+".textContent==="+json.dumps(COMPARE)+"&&"+COMPARE_MODE+".getAttribute('aria-pressed')==='true'&&"+

@@ -104,7 +104,7 @@ class WordRelationCompareWebKit(TestCase):
             self.b.expect("!"+PLAN+".hidden&&"+EQ+".disabled&&"+CMP+".getAttribute('aria-pressed')==='false'&&"+
                           Q+".textContent===''&&"+ADOPT+".disabled&&$('send').disabled&&$('prompt').value==="+json.dumps(NATURAL),
                           "Word batch silently selected comparison or equality")
-            self.b.expect("document.documentElement.scrollWidth<=innerWidth&&Array.from(document.querySelectorAll('#chatRelationPlanPane input,#chatRelationPlanPane button')).every(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth})",
+            self.b.expect("document.documentElement.scrollWidth<=innerWidth&&Array.from(document.querySelectorAll('#chatRelationPlanPane textarea,#chatRelationPlanPane button')).every(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth})",
                           "actual 390px Word plan controls overflowed viewport")
             self.b.act(EQ+".onclick();"+ADOPT+".click()")
             self.b.expect(Q+".textContent===''&&"+ADOPT+".disabled&&$('prompt').value==="+json.dumps(NATURAL),

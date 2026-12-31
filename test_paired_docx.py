@@ -80,7 +80,7 @@ class PairedWordTests(TestCase):
                 rows = ET.fromstring(archive.read("word/document.xml")).findall(f"{W}body/{W}p")
             for pos, para in enumerate(rows[1:], start=1):
                 # The introduction must not chain successive records into a single block.
-                should_join = doc.slot == 1 and pos >= 2 and pos % 2 == 0
+                should_join = pos >= 2 and pos % 2 == 0
                 self.assertEqual(para.find(f"{W}pPr/{W}keepNext") is not None, should_join)
                 self.assertIsNotNone(para.find(f"{W}pPr/{W}keepLines"))
         report_text = read_package(report.content)

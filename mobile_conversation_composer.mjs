@@ -35,6 +35,17 @@ function exactText(text, max) {
     && countScalars(text, max) !== null && encoder !== null && encoder.encode(text).length <= MAX_UTF8;
 }
 
+// Rich-text clipboards can leave only spacing, directional marks, joiners
+// or variation selectors. Do not create a visibly empty conversation turn.
+// This is a predicate on new drafts only: never strip characters from text.
+function hasDraftContent(text) {
+  return /[^\s\p{Default_Ignorable_Code_Point}]/u.test(text);
+}
+
+function sendableDraft(text) {
+  return exactText(text, MAX_INPUT) && hasDraftContent(text);
+}
+
 function oneField(value, field) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     && Reflect.ownKeys(value).length === 1
@@ -104,7 +115,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
       phase, draft, draftIssue, previousReply, question: operation?.text ?? '', reply: operation?.reply ?? '',
       recovering: operation?.recovery === true, received: operation?.received === true,
       remaining: MAX_INPUT - (countScalars(draft, MAX_INPUT) ?? MAX_INPUT),
-      canSend: WRITABLE.has(phase) && exactText(draft, MAX_INPUT),
+      canSend: WRITABLE.has(phase) && sendableDraft(draft),
       canStartAnother: FINISHED.has(phase) && canStartAnother(link),
     });
   }
@@ -277,7 +288,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   }
 
   function send() {
-    if (!WRITABLE.has(phase) || !link || !exactText(draft, MAX_INPUT) || inFlight) return Promise.resolve(false);
+    if (!WRITABLE.has(phase) || !link || !sendableDraft(draft) || inFlight) return Promise.resolve(false);
     if (!paired(link)) {
       disconnect({ revoked: true });
       return Promise.resolve(false);
@@ -640,10 +651,10 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     // The displayed IME candidate is not the last committed draft. Do not
     // announce that older draft's remaining budget or validation error.
     const visibleIssue = composing ? null : view.draftIssue;
-    // An empty editor is neutral. A committed whitespace-only paste looks
+    // An empty editor is neutral. A committed spacing/format-only paste looks
     // blank, but has a character count and cannot be sent: explain why.
-    const onlySpacing = writable && !composing && view.draft.length > 0 && !view.draft.trim();
-    elements.draft.setAttribute('aria-invalid', String(Boolean(visibleIssue || onlySpacing)));
+    const visuallyEmpty = writable && !composing && view.draft.length > 0 && !hasDraftContent(view.draft);
+    elements.draft.setAttribute('aria-invalid', String(Boolean(visibleIssue || visuallyEmpty)));
     // The live editor owns uncommitted IME text and its selected range.
     // Status/reference changes can repaint without an input event (notably
     // on background return). Never overwrite that buffer with the previous
@@ -704,7 +715,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
       : held ? '只能查看和选择原文，不能在本次审核下重新发送。'
       : view.phase === 'unsent' ? '未发送 · 草稿只留在本页，离开或断开后会清除。'
       : view.phase === 'scope_pending' ? '发送前重新核对原会话，草稿只留在本页。' : defaultHelp;
-    const editorHint = onlySpacing ? '消息只有空白字符，请写下要发送的内容。' + hint : hint;
+    const editorHint = visuallyEmpty ? '消息只有空白或不可见字符，请写下要发送的内容。' + hint : hint;
     if (elements.help.textContent !== editorHint) elements.help.textContent = editorHint;
     elements.check.hidden = !CAN_CHECK.has(view.phase);
     const checkText = view.recovering ? '找回上一条' : '查看回复';

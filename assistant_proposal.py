@@ -27,6 +27,15 @@ PERIODS = {
 }
 PERIOD = re.compile("|".join(PERIODS))
 COLON = re.compile(rf"({DIGIT}{{1,2}})[:：]({DIGIT}{{2}})(?!{DIGIT})")
+# Only a marker immediately following a clock is temporal. In particular
+# the start of a task such as "PM2.5读数" is not a meridiem.
+MERIDIEM = re.compile(r"\s*([ap](?:m|\.m\.?))(?![a-z0-9_.])", re.I | re.ASCII)
+# ASCII token endings matter before a Chinese task ("PDT核对"). No
+# timezone is silently converted: the workspace timezone is the only one.
+CLOCK_ZONE = re.compile(
+    r"(?:UTC|GMT|[PMCE][SD]T|BST|CEST?|CET|JST|KST|HKT|SGT|IST|AE[DS]T|NZ[DS]T)(?![a-z0-9_])|"
+    r"(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)/[a-z0-9_+/-]+"
+    r"|[+-][0-9]", re.I | re.ASCII)
 O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)(半|整|一刻(?:钟)?|三刻(?:钟)?|{NUMBER}分?)?")
 # Only a separately delimited lead-time instruction changes a one-off
 # reminder. Embedded text like “核对提前30分钟的读数” remains the task.
@@ -222,7 +231,23 @@ def _time_tail(raw):
     return tail, None
 
 
-def _clock_values(clock, colon, period, implied=""):
+def _clock_tail(raw):
+    suffix = MERIDIEM.match(raw)
+    if not suffix:
+        tail, reason = _time_tail(raw)
+        return "", tail, reason
+    rest = raw[suffix.end():]
+    alternative = re.sub(r"^[\s,，;/；／、]*(?:(?:或|还是|以及|和|and|or)\s*)?", "", rest, flags=re.I)
+    if MERIDIEM.match(alternative) or rest.lstrip().startswith(("/", "／")):
+        return "", "", "single_time_required"
+    # The label selects a half-day, not a different timezone.
+    if CLOCK_ZONE.match(rest.lstrip()):
+        return "", "", "timezone_not_supported"
+    tail, reason = _time_tail(rest)
+    return suffix[1][0].lower(), tail, reason
+
+
+def _clock_values(clock, colon, period, implied="", meridiem=""):
     try:
         hour = _number(clock[1])
         minute_part = clock[2] if colon else (clock[2] or "").removesuffix("分")
@@ -230,15 +255,19 @@ def _clock_values(clock, colon, period, implied=""):
         minutes = special[minute_part] if minute_part in special else _number(minute_part)
         if not (0 <= hour <= 23 and 0 <= minutes <= 59):
             return None, None, "clock_invalid"
+        if meridiem:
+            if not 1 <= hour <= 12:
+                return None, None, "clock_invalid"
+            hour = hour % 12 + (12 if meridiem == "p" else 0)
         if period:
-            if ((period in {"下午", "傍晚", "晚上"} and 1 <= hour < 12)
+            if not meridiem and ((period in {"下午", "傍晚", "晚上"} and 1 <= hour < 12)
                     or (period == "中午" and hour == 1)):
                 hour += 12
             for label in {period, implied} - {""}:
                 lo, hi = PERIODS[label]
                 if not lo <= hour < hi:
                     return None, None, "clock_invalid"
-        elif not colon and 1 <= hour <= 12:
+        elif not colon and not meridiem and 1 <= hour <= 12:
             return None, None, "clock_ambiguous"
     except (KeyError, ValueError, OverflowError):
         return None, None, "clock_invalid"
@@ -285,10 +314,10 @@ def _time_prefix(text, now, tz):
     clock = colon or O_CLOCK.match(rest)
     if not clock:
         return None, rest, "date_time_required"
-    tail, reason = _time_tail(rest[clock.end():])
+    meridiem, tail, reason = _clock_tail(rest[clock.end():])
     if reason:
         return None, tail, reason
-    hour, minutes, reason = _clock_values(clock, colon, period, implied)
+    hour, minutes, reason = _clock_values(clock, colon, period, implied, meridiem)
     if reason:
         return None, tail, reason
     try:
@@ -341,7 +370,7 @@ def _recurring_rule_preview(text, tz):
     clock = colon or O_CLOCK.match(rest)
     if not clock:
         return None
-    tail, reason = _time_tail(rest[clock.end():])
+    meridiem, tail, reason = _clock_tail(rest[clock.end():])
     if reason:
         return _clarify("reminder", reason)
     if not reminder:
@@ -357,7 +386,7 @@ def _recurring_rule_preview(text, tz):
                 QUALIFIED_CADENCE, MEASURED_CADENCE_CLAUSE, EN_CADENCE_CLAUSE,
                 RULE_TASK_CONSTRAINT))):
         return None
-    hour, minute, reason = _clock_values(clock, colon, period[0] if period else "")
+    hour, minute, reason = _clock_values(clock, colon, period[0] if period else "", meridiem=meridiem)
     if reason:
         return _clarify("reminder", reason)
     weekday = WEEKDAY.index(cadence["weekday"].replace("天", "日")) if cadence["weekday"] else None

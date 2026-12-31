@@ -32,6 +32,7 @@ case "${1:-relay-draft}" in
   workbench-source-reading-intent) module=evidence.browser.check_workbench_source_reading_intent_webkit ;;
   workbench-source-locator-handoff) module=evidence.browser.check_workbench_source_locator_handoff_webkit ;;
   workbench-fragment-destination) module=evidence.browser.check_workbench_fragment_destination_webkit ;;
+  manual-relation-exact-keys) module=evidence.browser.check_manual_relation_exact_keys_webkit; fixture_python="$(type -P python3)" ;;
   workbench-full-instruction) module=evidence.browser.check_workbench_full_instruction_webkit ;;
   word-refinement-exact-label) module=evidence.browser.check_word_refinement_exact_label_webkit ;;
   workbench-word-draft-return) module=evidence.browser.check_workbench_word_draft_return_webkit ;;

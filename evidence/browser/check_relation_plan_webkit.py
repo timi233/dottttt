@@ -61,7 +61,7 @@ class RelationPlanWebKit(TestCase):
                           "proposal did not show exact original, file selection, and transformation without a read/write")
             for field,value in zip(FIELDS,VALUES):
                 self.b.act("$("+json.dumps(field)+").value="+json.dumps(value)+";$("+json.dumps(field)+").dispatchEvent(new Event('input',{bubbles:true}))")
-            self.b.expect("document.documentElement.scrollWidth<=innerWidth&&Array.from(document.querySelectorAll('#chatRelationPlanPane input,#chatRelationPlanPane button')).every(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth})",
+            self.b.expect("document.documentElement.scrollWidth<=innerWidth&&Array.from(document.querySelectorAll('#chatRelationPlanPane textarea,#chatRelationPlanPane button')).every(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth})",
                           "actual 390px plan controls overflowed the viewport")
             self.b.expect(QUESTION+".textContent==="+json.dumps(EXACT)+"&&!"+ADOPT+".disabled",
                           "all three user-editable labels did not update the precise query")

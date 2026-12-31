@@ -35,7 +35,7 @@ _RULES = ("仅对照平铺 TXT、LOG 或 MD 中逐行书写的“字段：值”
           "不推断或换算单位、币种、税费和口径，不判断哪份有效或更值得选。未调用模型。")
 _INTEGER = r"(?:0|[1-9][0-9]{0,14}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})"
 _NUMBER = re.compile(
-    rf"(?P<prefix>[¥￥€$])? *(?P<number>[+-]?{_INTEGER}(?:\.[0-9]{{1,8}})?)"
+    rf"(?P<prefix>[¥￥€$])? *(?P<number>[+−-]?{_INTEGER}(?:\.[0-9]{{1,8}})?)"
     r"(?: *(?P<suffix>万元|元|人|台|件|个|份|CNY|RMB|USD|EUR|GBP|kg|g|mm|cm|m|%|％))?",
 )
 
@@ -45,7 +45,10 @@ def _quantity(value):
     if not matched or (matched["prefix"] and matched["suffix"]):
         return None
     units = matched["prefix"], matched["suffix"]
-    return Decimal(matched["number"].replace(",", "")), units
+    # U+2212 is a minus sign, unlike an en dash or a range separator.
+    # Normalize only the bounded comparison key, never the source witness.
+    number = matched["number"].replace("−", "-").replace(",", "")
+    return Decimal(number), units
 
 
 _COUNT_FIELDS = frozenset(("数量", "设备数量", "人数", "件数", "count", "quantity", "headcount"))

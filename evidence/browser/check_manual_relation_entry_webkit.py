@@ -35,7 +35,7 @@ class ManualRelationEntry(TestCase):
                 self.b.act("$('chatRelationPlanOpen').focus()"); keypress(self.b,0xff0d)
                 self.b.expect("!$('chatRelationPlanPane').hidden&&$('chatRelationPlanAdopt').disabled&&"
                               "$('chatRelationPlanEqualMode').disabled&&$('chatRelationPlanCompareMode').getAttribute('aria-pressed')==='false'&&"
-                              "Array.from(document.querySelectorAll('#chatRelationPlanPane input')).every(e=>!e.value)&&"
+                              "Array.from(document.querySelectorAll('#chatRelationPlanPane textarea')).every(e=>!e.value)&&"
                               "document.activeElement===$('chatRelationPlanEntityField')&&$('send').disabled&&!reads",
                               "blank plan guessed fields/mode, read files, or left the sender enabled")
                 self.b.act("for(const [id,val] of [['EntityField','签收单号'],['Entity','Lark-074'],['TargetField','归档架号']]){"

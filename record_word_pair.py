@@ -43,6 +43,7 @@ class WordPairRequest(EvidencePacket):
         report = [f"逐份核对字段「{self.field}」。仅报告原文，不推断事实。"]
         followup = [f"以下仅列「{self.field}」待人工复核的项，不是新建待办。"]
         keep_with_next = []
+        followup_keep = []
         for row in rows:
             # Structured witnesses, not a split or duplicate of rendered chat prose.
             # Unexpected characters fail closed in the bounded Word renderer.
@@ -52,7 +53,19 @@ class WordPairRequest(EvidencePacket):
             if row.witness is None:
                 action = _ACTION[row.reason]
                 report.append(f"{label}：无法确认可引用的值。")
-                followup.append(f"{label}：{action}")
+                # This checklist can be downloaded and used independently of
+                # the report. Bind each action to the original bytes, not just
+                # a filename or its position in a list the reader may not have.
+                where = []
+                if row.conflict_lines:
+                    a, b = row.conflict_lines
+                    where.append(f"冲突位于第 {a} 行和第 {b} 行")
+                if row.incomplete_line:
+                    where.append(f"第 {row.incomplete_line} 行需要补全")
+                locator = ("（" + "；".join(where) + "）") if where else ""
+                followup_keep.append(len(followup))
+                followup.append(f"{label}：{action}{locator}")
+                followup.append(f"原件 SHA-256：{row.sha256}")
             else:
                 hit = row.witness
                 report.append(f"{label} · 第 {hit.line} 行 · 原文字段值：{hit.value}")
@@ -60,5 +73,5 @@ class WordPairRequest(EvidencePacket):
         if len(followup) == 1:
             followup.append("本次没有发现需复核的项；这不代表已核实原文所述事实。")
         sections = (WordSection(task_id, WORD_PAIR_TITLES[0], tuple(report), tuple(keep_with_next)),
-                    WordSection(task_id, WORD_PAIR_TITLES[1], tuple(followup)))
+                    WordSection(task_id, WORD_PAIR_TITLES[1], tuple(followup), tuple(followup_keep)))
         return render_word_pair(task_id, sections), sum(row.witness is None for row in rows)

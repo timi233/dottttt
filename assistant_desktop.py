@@ -7261,13 +7261,16 @@ class AssistantWindow:
         return value.strip() if value else ""
 
     def prompt_memory_text(self, title, question, initialvalue=""):
-        """Validate known local limits while the owner can still edit the input."""
+        return self._prompt_bounded_body(title, question, initialvalue, label="记忆正文", limit=2048)
+
+    def _prompt_bounded_body(self, title, question, initialvalue, *, label, limit):
+        """Validate in the live editor, with no truncation or write until explicit save."""
         from tkinter import simpledialog, ttk
 
-        class MemoryTextDialog(simpledialog.Dialog):
+        class BoundedBodyDialog(simpledialog.Dialog):
             @staticmethod
             def valid_value(value):
-                return bool(value and len(value) <= 2048 and "\0" not in value)
+                return bool(value and len(value) <= limit and "\0" not in value)
 
             def show_correction(dialog, value):
                 if not dialog.showing_error:
@@ -7276,7 +7279,7 @@ class AssistantWindow:
                 if dialog.valid_value(value):
                     message = "当前输入符合要求，尚未保存。"
                 else:
-                    message = (f"当前 {len(value)} 字。请输入 1 至 2048 字，且不能包含空字符。"
+                    message = (f"当前 {len(value)} 字。请输入 1 至 {limit} 字，且不能包含空字符。"
                                "原输入未丢弃，也未提交。")
                 dialog.feedback.configure(text=message)
 
@@ -7286,7 +7289,7 @@ class AssistantWindow:
                 ttk.Label(frame, text=question, wraplength=420, justify="left").pack(anchor="w", pady=(0, 7))
                 area = ttk.Frame(frame)
                 area.pack(fill="both", expand=True)
-                dialog.feedback = ttk.Label(frame, text="记忆正文：1 至 2048 字。", wraplength=420, justify="left")
+                dialog.feedback = ttk.Label(frame, text=f"{label}：1 至 {limit} 字。", wraplength=420, justify="left")
                 dialog.feedback.pack(anchor="w", fill="x", pady=(7, 0))
                 dialog.multiline = False
 
@@ -7306,7 +7309,7 @@ class AssistantWindow:
                     editor.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
                     if self.root.tk.call("tk", "windowingsystem") == "x11":
                         editor.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
-                    dialog.feedback.configure(text="记忆正文：1 至 2048 字。回车换行；选“保存”才会提交。")
+                    dialog.feedback.configure(text=f"{label}：1 至 {limit} 字。回车换行；选“保存”才会提交。")
                     def body_changed(_event):
                         if editor.edit_modified():
                             editor.edit_modified(False)
@@ -7410,7 +7413,7 @@ class AssistantWindow:
                 # Drop child/parent cycles before starting the HTTP worker.
                 dialog.entry = dialog.feedback = dialog.single_text = None
 
-        return MemoryTextDialog(self.root, title).result or ""
+        return BoundedBodyDialog(self.root, title).result or ""
 
     def require_selection(self, key):
         r = self.selected_record(key)
@@ -8956,7 +8959,7 @@ class AssistantWindow:
         if scope is None:
             self.status.set("暂未核实本机服务；请刷新后创建草稿。")
             return
-        value = self.prompt_text("新建待确认草稿", "草稿内容：")
+        value = self._prompt_bounded_body("新建待确认草稿", "草稿内容：", "", label="草稿正文", limit=8000)
         if not value or self._pending_draft_create is not None or "create-draft" in self.active:
             return
         if len(value) > 8000 or "\0" in value:

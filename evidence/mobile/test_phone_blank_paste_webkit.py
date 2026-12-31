@@ -76,6 +76,25 @@ class BlankDraft(unittest.TestCase):
                 self.assertEqual(wire,before)
             self.assertEqual(calls(),())
             self.assertEqual(self.app.history(self.shared),[])
+            # Clipboard text copied from a rich document can consist entirely
+            # of layout marks. It must not create a visually empty chat turn.
+            marks = "\u200b\u200d \u200e\u2060\ufe0f"
+            b.act("write("+json.dumps(marks)+");d.focus()")
+            b.enter(ctrl=True)
+            b.spin(.3)
+            self.assertEqual(self.app.history(self.shared), [], "invisible-only paste entered the conversation")
+            self.assertEqual(list(wire),before, "a blank shortcut cannot start a new operation")
+            b.expect("q('send').disabled&&d.value==="+json.dumps(marks)+"&&d.getAttribute('aria-invalid')==='true'&&"
+                     "desc().includes(cue)", "keep invisible-only paste editable and explain the blocked send")
+            # Preserve joiners, bidi marks, variation selectors and spacing in
+            # meaningful messages; the check must not sanitize a user's text.
+            full = " 👩\u200d💻，门牌 𠮷。\n\u200fالعربية ✈\ufe0f "
+            b.act("write("+json.dumps(full)+")")
+            b.expect("!q('send').disabled&&d.value==="+json.dumps(full), "valid mixed text preserved")
+            b.activate("[data-el=send]")
+            b.expect("q('reply').textContent.length>0", "one explicit synthetic answer")
+            self.assertEqual([row["text"] for row in self.app.history(self.shared) if row["role"]=="user"],[full])
+            self.assertEqual(len(calls()),1)
 
 
 if __name__ == "__main__":
