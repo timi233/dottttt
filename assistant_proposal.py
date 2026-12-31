@@ -28,6 +28,12 @@ PERIODS = {
 PERIOD = re.compile("|".join(PERIODS))
 COLON = re.compile(rf"({DIGIT}{{1,2}})[:：]({DIGIT}{{2}})(?!{DIGIT})")
 O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)(半|整|一刻(?:钟)?|三刻(?:钟)?|{NUMBER}分?)?")
+# Only a separately delimited lead-time instruction changes a one-off
+# reminder. Embedded text like “核对提前30分钟的读数” remains the task.
+ADVANCE_CLAUSE = re.compile(r"[,，;；]\s*(?P<extra>(?:另外|同时|还要|也要|另|还|也|再)\s*)*提前\s*(?P<body>[^,，;；]*)")
+ADVANCE_AMOUNT = re.compile(rf"(?P<n>半|{NUMBER})\s*(?P<unit>分钟|个?小时)")
+ADVANCE_UNCERTAIN = re.compile(ADVANCE_AMOUNT.pattern + r"\s*(?:或|和|、|还是|至|到(?=[０-９0-9一二两三四五六七八九十半])|左右|[~～–—-])")
+ADVANCE_REMINDER = re.compile(ADVANCE_AMOUNT.pattern + r"\s*提醒(?:我)?")
 DURATION = re.compile(rf"(半|{NUMBER})(分钟|个?小时)后")
 POLITE = re.compile(r"^(?:请(?:你)?(?:帮我)?|麻烦(?:你)?(?:帮我)?|可以(?:帮我)?|能(?:不能)?(?:帮我)?|帮我)s*")
 REMINDER = re.compile(
@@ -139,6 +145,7 @@ REASONS = {
     "recurring_not_supported": "这条消息未安排提醒。要设置每天或每周某一天的提醒，请打开网页工作区的「周期提醒」，或在桌面端选「提醒 → 周期提醒」，核对时区和时刻后启用。其他频率不能在这里直接设置；只想设一次，请单独给出日期和时间。",
     "recurrence_preview_format": "可预览每天、周一到周五、每周某天、每月指定日期或每月最后一天的明确时刻；不含节假日规则。例如「预览每周一 09:00 的提醒日期」。未安排提醒。",
     "timezone_not_supported": "请用当前工作台时区给出明确时刻；不会自行换算其它时区。",
+    "advance_time_required": "请明确一个实际提醒时刻，或在事项后写「，提前30分钟提醒」。不会按事项原定时间代为安排。",
     "single_time_required": "请选择一个明确时刻，不使用时间范围或备选时间。",
     "reminder_text_required": "请告诉我要提醒你做什么。",
     "followup_fields_required": "请分别说要跟进的事项和你指定的下一步。",
@@ -495,6 +502,32 @@ def _reminder(text, now, tz):
         return _clarify("reminder", reason)
     if not task:
         return _clarify("reminder", "reminder_text_required")
+    offsets = [m for m in ADVANCE_CLAUSE.finditer(task)
+               if ("提醒" in m["body"] or ADVANCE_AMOUNT.fullmatch(m["body"].strip())
+                   or ADVANCE_UNCERTAIN.match(m["body"].strip()))]
+    if offsets:
+        lead = offsets[0]
+        spec = ADVANCE_REMINDER.fullmatch(lead["body"].strip())
+        if len(offsets) != 1 or lead["extra"] or lead.end() != len(task) or not spec:
+            return _clarify("reminder", "advance_time_required")
+        if not task[:lead.start()].strip(SEP):
+            return _clarify("reminder", "reminder_text_required")
+        try:
+            unit, number = spec["unit"], spec["n"]
+            if number == "半" and unit == "分钟":
+                return _clarify("reminder", "advance_time_required")
+            minutes = 30 if number == "半" else _number(number) * (1 if unit == "分钟" else 60)
+            if minutes <= 0:
+                return _clarify("reminder", "advance_time_required")
+            # Elapsed time before the event, not arithmetic on its wall clock.
+            # Keep its full local instant visible in the approved alert body.
+            event = due.astimezone(tz).isoformat(sep=" ", timespec="minutes")
+            due = due - timedelta(minutes=minutes)
+        except (ValueError, KeyError, OverflowError):
+            return _clarify("reminder", "advance_time_required")
+        if due <= now.astimezone(UTC):
+            return _clarify("reminder", "future_time_required")
+        task = f"{task[:lead.start()].rstrip()}（事项时间：{event}）"
     if len(task) > 2048 or REMINDER.search(task):
         return _clarify("reminder", "one_item_required")
     return _proposal("reminder", {"text": task}, due, tz)

@@ -697,7 +697,7 @@ def _unit_location(where, prefix, suffix):
 
 def check_mixed_count(request, originals, *, sealed_manifest):
     """Sum only explicitly requested counts; never coerce an Office cell or partial batch."""
-    from attachment_numeric_comparison import CountTotal, _COUNT, _COUNT_FIELDS
+    from attachment_numeric_comparison import CountTotal, _COUNT, _COUNT_FIELDS, _count_unit_conflict
 
     if type(request) is not CountTotal or request.field.casefold() not in _COUNT_FIELDS:
         return FieldCheck("unavailable", "")
@@ -723,6 +723,8 @@ def check_mixed_count(request, originals, *, sealed_manifest):
         if matched is None:
             problems.append(where + "：不是支持的非负整数计数。")
         else:
+            if conflict := _count_unit_conflict(request.field, matched["unit"]):
+                problems.append(where + "：" + conflict)
             counts.append((int(matched["count"].replace(",", "")), matched["unit"], where, value))
     if len({unit for _, unit, _, _ in counts}) > 1:
         problems.append("单位不一致；不换算，也不补全未标注的单位。")

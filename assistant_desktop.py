@@ -7364,6 +7364,12 @@ class AssistantWindow:
                             expand()
 
                     dialog.bind("<<Paste>>", show_pasted_lines, add="+")
+                    # On X11 the middle button transfers PRIMARY, not CLIPBOARD.
+                    # Let TEntry handle the real paste (or a scan with no paste)
+                    # first; promote actual multiline content before Return.
+                    if self.root.tk.call("tk", "windowingsystem") == "x11":
+                        dialog.bind("<<PasteSelection>>", show_pasted_lines, add="+")
+                        dialog.bind("<ButtonRelease-2>", show_pasted_lines, add="+")
                     expand_button = ttk.Button(area, text="多行编辑", command=expand)
                     expand_button.pack(anchor="e", pady=(4, 0))
                 return dialog.entry

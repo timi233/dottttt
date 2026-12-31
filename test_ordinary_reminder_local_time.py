@@ -94,10 +94,10 @@ class NativeOrdinaryLocalTime(unittest.TestCase):
             inputs=[(title,"fixture explicit item")]
             if kind=="followups": inputs.append(("下一步","fixture next step"))
             inputs.append(("提醒时间",value))
-            filled=[]; errors=[]; timer=None
+            filled=[]; errors=[]; timer=None; field_error=None
             deadline=time.monotonic()+4
             def drive():
-                nonlocal timer
+                nonlocal timer,field_error
                 timer=None
                 if not inputs:return
                 expected,text=inputs[0]
@@ -114,30 +114,54 @@ class NativeOrdinaryLocalTime(unittest.TestCase):
                     filled.append(expected);inputs.pop(0)
                     if inputs:timer=app.root.after(10,drive)
                     dialog.ok()
+                    if not inputs and kind=="reminders" and value!=NORMAL:
+                        # Invalid ordinary reminder time stays in its actual
+                        # editor for correction; capture that field's visible
+                        # error, verify nothing was sent, and explicitly cancel.
+                        self.assertTrue(dialog.winfo_exists(),"invalid time closed its editor")
+                        self.assertEqual(dialog.entry.get(),value)
+                        self.assertEqual(posts[last:],[])
+                        field_error=dialog.feedback.cget("text")
+                        dialog.update_idletasks()
+                        self.assertTrue(dialog.feedback.winfo_viewable())
+                        self.assertRegex(field_error,"不存在|重复|夏令时")
+                        self.assertIn("提醒未保存",field_error)
+                        dialog.cancel()
+                    elif not inputs:
+                        self.assertFalse(dialog.winfo_exists(),"final dialog did not close")
                 except BaseException as exc:
-                    errors.append(exc);dialog.destroy()
+                    errors.append(exc)
+                    if dialog.winfo_exists():dialog.destroy()
             frame=app.panels[kind][0];app.tabs.select(frame)
+            def stop():
+                errors.append(AssertionError("real ordinary dialog did not settle"))
+                for w in app.root.winfo_children():
+                    if isinstance(w,tk.Toplevel):
+                        w.destroy()
             timer=app.root.after(10,drive)
+            watchdog=app.root.after(4000,stop)
             try:
                 ui.click(frame,title)
             finally:
+                app.root.after_cancel(watchdog)
                 if timer is not None:app.root.after_cancel(timer)
             if errors:raise errors[0]
             self.assertEqual(filled,[title]+(["下一步"] if kind=="followups" else [])+["提醒时间"])
-        last=0
+            return field_error
+        last=0; field_error=None
         def driver(app):
-            nonlocal phase,pending,last
+            nonlocal phase,pending,last,field_error
             if not app.snapshot or app.active:return False
             if pending:
                 kind,value=scenarios[phase]
                 now=posts[last:]
                 # Capture the actual HTTP POST (or absence) and UI outcome.
-                observations.append((kind,value,[p[1]["due_at"] for p in now],app.status.get()))
+                observations.append((kind,value,[p[1]["due_at"] for p in now],field_error if field_error is not None else app.status.get()))
                 pending=False;phase+=1
                 if phase==len(scenarios):return True
             kind,value=scenarios[phase]
             last=len(posts)
-            submit(app,kind,value)
+            field_error=submit(app,kind,value)
             pending=True
             return False
         with local_zone("America/New_York"),patch.object(AssistantAPI,"request",record),patch(

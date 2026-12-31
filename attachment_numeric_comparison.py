@@ -65,6 +65,15 @@ _TOTAL_QUESTIONS = (
 _COUNT = re.compile(rf"(?P<count>{_INTEGER})(?: *(?P<unit>台|件|人|个|份))?")
 
 
+def _count_unit_conflict(field, unit):
+    # 人数/Headcount explicitly names people. Matching machine, item or
+    # document classifiers across all files still cannot establish headcount.
+    # Generic 个 and absent units are deliberately not interpreted or converted.
+    if field.casefold() in ("人数", "headcount") and unit in ("台", "件", "份"):
+        return f"原文单位「{unit}」与字段含义不符，不能作为人数合计。"
+    return None
+
+
 class CountTotal(EvidencePacket):
     """No cost/percentage/unit conversion, no partial subtotal or silent deduplication."""
 
@@ -107,6 +116,8 @@ class CountTotal(EvidencePacket):
             elif not (value := _COUNT.fullmatch(row.witness.value)):
                 problems.append(f"{row.witness.reference()} · 不是支持的非负整数计数。\nSHA-256：{row.sha256}")
             else:
+                if conflict := _count_unit_conflict(self.field, value["unit"]):
+                    problems.append(f"{row.witness.reference()} · {conflict}\nSHA-256：{row.sha256}")
                 values.append((row, int(value["count"].replace(",", "")), value["unit"]))
         if len({unit for _, _, unit in values}) > 1:
             problems.append("单位不一致，不自动换算或补全：" +

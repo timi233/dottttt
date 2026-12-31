@@ -1154,7 +1154,7 @@ async function refresh(readSignal){
   if(linkedTask&&selected===linkedTask&&!data.tasks.some(t=>t.batch_id===linkedTask)){
    // A result link still works when the original task falls outside the latest 100.
    try{const target=await api('/'+linkedTask,undefined,undefined,readSignal);if(epoch!==request)return;if(selected===linkedTask)data.tasks.unshift(target)}
-   catch(error){if(epoch!==request)return;if(error.status!==404)throw error;if(selected===linkedTask){selected=null;notice('这个任务已找不到。')}}
+   catch(error){if(epoch!==request)return;if(error.status!==404)throw error;if(selected===linkedTask){selectWorkbenchTask(null);notice('这个任务已找不到。')}}
   }
   items=data.tasks;draw();
  }catch(error){if(epoch===request)retireUnverifiedWordTable();throw error}
@@ -1261,6 +1261,31 @@ async function action(fn){
   busy=false;draw();
  }
 }
+// Pasting another task URL into this tab or using browser Back may change
+// only the fragment. Never leave the old receiver or its staged files live
+// under the new address. Ordinary row selection uses replaceState (no event).
+window.addEventListener('hashchange',()=>{
+ const target=addressedTask();
+ if(target===selected&&(!location.hash||target))return;
+ if(busy){
+  // A write may already have reached SQLite. Keep its own receipt/selection;
+  // do not abort, move, or replay it as a side effect of navigation.
+  selectWorkbenchTask(selected);notice('正在核对当前操作，未切换任务。请稍后重新打开目标链接。');return;
+ }
+ const invalid=Boolean(location.hash&&!target);
+ ++epoch;clearUploadSelection();selectWorkbenchTask(target);
+ notice(invalid?'任务地址无效。':'');draw();
+ if(target&&!items.some(row=>row.batch_id===target)){
+  // The addressed record can be older than the loaded window. While checking
+  // it, never expose the previous detail or enable an action on that record.
+  void action(async()=>{
+   const read=new AbortController(),timer=setTimeout(()=>read.abort(),8000);
+   try{await refresh(read.signal)}catch{notice('暂时无法读取链接中的任务。未添加任何附件。')}
+   finally{clearTimeout(timer)}
+   return true;
+  });
+ }
+});
 el('new').onclick=()=>{selectWorkbenchTask(null);clearUploadSelection();notice('');draw();el('prompt').focus()};
 el('reviewTaskRecords').onclick=()=>{
  if(!createReceiptUnknown||busy)return;
