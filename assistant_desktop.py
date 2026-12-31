@@ -1657,7 +1657,15 @@ def _style_native_workspace(app, outer, top, side, conv, connection, status):
     from weakref import ref
     originals = []
     def set_native(w, **opts):
-        originals.append((ref(w), {key: str(root.tk.call("format", "%s", w.cget(key))) for key in opts}))
+        # Tcl may preserve the internal representation when formatting just
+        # "%s". On Tk 9, padding can be a Python tuple rather than a string;
+        # its Python repr is not a valid Tcl screen distance. Materialize
+        # the canonical Tcl text, including lists and pixel units, without
+        # retaining Tk objects in the restoration callback.
+        def option_text(key):
+            return root.tk.call("string", "range",
+                                root.tk.call("format", "_%s", w.cget(key)), 1, "end")
+        originals.append((ref(w), {key: option_text(key) for key in opts}))
         w.configure(**opts)
 
     # Do not use a recursive closure: it could retain the Tk application
@@ -5880,7 +5888,7 @@ class AssistantWindow:
         win.transient(self.root)
         frame = ttk.Frame(win, padding=12)
         frame.pack(fill="both", expand=True)
-        intro = "查已载入标题或编号，空格分隔关键词。"
+        intro = "查已载入标题/编号；空格分隔词"
         hint = ttk.Label(frame, text=intro, wraplength=420, justify="left")
         hint.pack(fill="x", anchor="w")
 
@@ -6082,14 +6090,31 @@ class AssistantWindow:
             fixed = hint.winfo_reqheight() + entry.winfo_reqheight() + max(go.winfo_reqheight(), cancel.winfo_reqheight()) + list_height
             normal = fixed + 24 + 11 + 8 + 4 + reader_height(3)
             compact = height < normal
-            pad, entry_gap, action_gap, detail_gap = (4, (2, 1), (2, 0), (2, 0)) if compact else (12, (6, 5), (8, 0), (4, 0))
-            used = fixed + 2 * pad + sum(entry_gap) + sum(action_gap) + sum(detail_gap)
+            # At compact sizes, trim only redundant whitespace rather than
+            # the font, controls, scrollbars or either complete result row.
+            # Retain the usual spacing whenever the actual display permits.
+            snug = (2, (2, 0), (1, 0), (1, 0))
+            roomy = (4, (2, 1), (2, 0), (2, 0))
+            def spacing_size(spacing):
+                p, *gaps = spacing
+                return 2 * p + sum(sum(gap) for gap in gaps)
+            if compact:
+                spacing = roomy if height >= fixed + spacing_size(roomy) + reader_height(1) else snug
+            else:
+                spacing = (12, (6, 5), (8, 0), (4, 0))
+            pad, entry_gap, action_gap, detail_gap = spacing
+            used = fixed + spacing_size(spacing)
             lines = next((n for n in (3, 2, 1) if used + reader_height(n) <= height), 1)
             # Exceptionally large accessibility fonts may not physically
             # fit both rows and even one reader line in a 235px window. Ask
             # Tk for only that measured minimum; never clip either control.
-            minimum = fixed + 8 + 3 + 2 + 2 + reader_height(1)
-            layout = (pad, entry_gap, action_gap, detail_gap, lines, minimum)
+            minimum = fixed + spacing_size(snug) + reader_height(1)
+            # At extreme magnification the action buttons can exceed the
+            # compact width as well. Do not let packing cut off Cancel.
+            min_width = 24 + max(go.winfo_reqwidth() + cancel.winfo_reqwidth() + 6,
+                                 vertical.winfo_reqwidth() + horizontal.winfo_reqwidth(),
+                                 detail.vbar.winfo_reqwidth() + detail.winfo_reqwidth())
+            layout = (pad, entry_gap, action_gap, detail_gap, lines, min_width, minimum)
             if layout == last_layout:
                 return
             last_layout = layout
@@ -6099,8 +6124,8 @@ class AssistantWindow:
             detail.pack_configure(pady=detail_gap)
             if int(detail.cget("height")) != lines:
                 detail.configure(height=lines)
-            if win.minsize()[1] != minimum:
-                win.minsize(win.minsize()[0], minimum)
+            if win.minsize() != (min_width, minimum):
+                win.minsize(min_width, minimum)
 
         for widget in (frame, hint, entry, go, cancel, detail, box, horizontal, vertical):
             widget.bind("<Configure>", fit_height, add="+")

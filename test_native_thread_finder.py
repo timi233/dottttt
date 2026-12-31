@@ -632,6 +632,83 @@ class NativeThreadFinder(unittest.TestCase):
             remeasure()
 
 
+    def test_extra_large_fonts_keep_all_finder_controls_and_cancel_readable(self):
+        # Oversized accessibility fonts may genuinely require a larger
+        # measured minimum. A resize must not cut off the Cancel button,
+        # either matching row, the scrollbars or the exact detail reader.
+        from tkinter import font
+        scaling = float(self.root.tk.call("tk", "scaling"))
+        faces = [font.nametofont(name, root=self.root) for name in
+                 ("TkDefaultFont", "TkTextFont", "TkFixedFont", "TkHeadingFont")]
+        sizes = [int(face.cget("size")) for face in faces]
+
+        def remeasure():
+            for face, size in zip(faces, sizes):
+                face.configure(size=size + (1 if size >= 0 else -1))
+                face.configure(size=size)
+
+        try:
+            self.root.tk.call("tk", "scaling", 3.0)
+            remeasure()
+            self.assertGreater(float(self.root.tk.call("tk", "scaling")), 2.9)
+            w, query, rows, go = self.show()
+            query.insert(0, "BETA")
+            self.root.update()
+            def walk(parent):
+                yield parent
+                for child in parent.winfo_children():
+                    yield from walk(child)
+            controls = list(walk(w))
+            cancel = next(item for item in controls if item.winfo_class() == "TButton" and item.cget("text") == "取消")
+            hint = next(item for item in controls if item.winfo_class() == "TLabel")
+            detail = next(item for item in controls if item.winfo_class() == "Text")
+            bars = [item for item in controls if item.winfo_class() in ("TScrollbar", "Scrollbar")]
+            expected = [row for row in self.app.thread_rows if row["title"].endswith("BETA")]
+            self.assertEqual(rows.size(), 2)
+            self.assertTrue(go.instate(["disabled"]))
+            rows.selection_set(1)
+            rows.event_generate("<<ListboxSelect>>")
+            self.root.update()
+            selected_text = detail.get("1.0", "end-1c")
+            self.assertIn(expected[1]["id"], selected_text)
+            self.assertNotIn(expected[0]["id"], selected_text)
+            for width, height in ((360, 235), (700, 440), (360, 235)):
+                w.geometry(f"{width}x{height}")
+                self.root.update()
+                self.assertGreaterEqual(w.winfo_width(), width)
+                self.assertGreaterEqual(w.winfo_height(), height)
+                self.assertGreaterEqual(w.winfo_height(), w.minsize()[1])
+                self.assertEqual(rows.curselection(), (1,))
+                self.assertEqual(detail.get("1.0", "end-1c"), selected_text)
+                self.assertTrue(go.instate(["!disabled"]))
+                for widget in (hint, query, rows, detail, go, cancel, *bars):
+                    self.assertTrue(widget.winfo_viewable())
+                    self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
+                                         w.winfo_rootx() + w.winfo_width())
+                    self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(),
+                                         w.winfo_rooty() + w.winfo_height())
+                for widget in (hint, query, detail, go, cancel, *bars):
+                    self.assertGreaterEqual(widget.winfo_height(), widget.winfo_reqheight())
+                for widget in (go, cancel, *bars):
+                    self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
+                for index in (0, 1):
+                    bounds = rows.bbox(index)
+                    self.assertIsNotNone(bounds)
+                    self.assertLessEqual(bounds[1] + bounds[3], rows.winfo_height())
+            detail.tk.call(detail.vbar.cget("command"), "moveto", "1.0")
+            self.root.update()
+            self.assertEqual(detail.yview()[1], 1.0)
+            self.assertIsNotNone(detail.bbox("end-2c"))
+            cancel.invoke()
+            self.settle(lambda: not w.winfo_exists())
+            self.assertEqual(self.app.chat_id, self.a)
+            self.assertEqual(self.app.compose.get("1.0", "end-1c"), "只留在 A 的草稿")
+            self.assertEqual(self.paths, [])
+        finally:
+            self.root.tk.call("tk", "scaling", scaling)
+            remeasure()
+
+
     def test_main_same_name_selected_title_reader_remains_exact_and_keyboard_readable(self):
         # The normal sidebar must identify similar long rows without forcing
         # a separate search dialog, at both supported window sizes and native

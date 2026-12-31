@@ -165,6 +165,92 @@ class NativePairedWord(TestCase):
         detail = f"; {describe()}" if describe is not None else ""
         self.fail("native attachment Word controls did not settle" + detail)
 
+    def test_x11_stock_theme_switch_restores_original_native_options(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from assistant_desktop import _style_native_workspace
+
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("native Tk display required")
+
+        def dispose():
+            for token in root.tk.splitlist(root.tk.call("after", "info")):
+                root.after_cancel(token)
+            root.destroy()
+            gc.collect()
+
+        self.addCleanup(dispose)
+        if root.tk.call("tk", "windowingsystem") != "x11":
+            self.skipTest("stock X11 workspace theme only")
+        # Use a disposable stock-light shell, not the runner's selected theme.
+        style = ttk.Style(root)
+        style.theme_use("default")
+        style.configure("TFrame", background="#d9d9d9")
+        style.configure("TLabel", foreground="#000000")
+        root.configure(background="#d9d9d9")
+        root.report_callback_exception = Mock()
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        before = None
+        read_options = None
+
+        def observe_style(app, outer, top, side, conv, connection, status):
+            nonlocal before, read_options
+            widgets = ((root, ("background",)),
+                       (outer, ("padding", "style")),
+                       (top, ("padding", "style")),
+                       (side, ("padding", "style")),
+                       (conv, ("padding", "style")),
+                       (connection, ("textvariable", "style")),
+                       (status, ("style", "foreground")),
+                       (app.tabs, ("style",)),
+                       (app.new_button, ("style",)),
+                       (app.threads, ("width", "background")),
+                       (app.send_button, ("style",)),
+                       (app.compose, ("font", "padx", "background")),
+                       (app.history, ("font", "background")),
+                       *((button, ("style",)) for button in app.attachment_word_buttons))
+
+            def snapshot():
+                # The raw Tcl result strings, independent of the production
+                # conversion, round-trip lists and distance units on Tk 8/9.
+                return (tuple(widget.tk.eval(f"{widget._w} cget -{key}")
+                              for widget, keys in widgets for key in keys),
+                        side.master.pane(side, "weight"),
+                        tuple(top.winfo_children()), tuple(side.winfo_children()),
+                        app.history.tag_cget("speaker", "foreground"))
+
+            read_options = snapshot
+            before = snapshot()
+            return _style_native_workspace(app, outer, top, side, conv, connection, status)
+
+        with running_httpd(directory / "theme.sqlite") as httpd, \
+                patch("server.ask_model", side_effect=AssertionError("no model")):
+            api = AssistantAPI(httpd.server_port)
+            thread = api.request(BASE + "/threads", {"title": "主题切换"})["id"]
+            with patch.dict("os.environ", {"GTK_THEME": ""}), \
+                    patch("assistant_desktop._style_native_workspace", side_effect=observe_style):
+                app = AssistantWindow(root, api)
+            self.wait_for(root, lambda: app.chat_id == thread and not app.active)
+            self.assertTrue(app._workspace_style)
+            self.assertNotEqual(read_options(), before)
+            app.compose.insert("1.0", "尚未发送的草稿")
+            app.compose.focus_force()
+            root.update()
+            self.assertIs(root.focus_get(), app.compose)
+            style.theme_use("clam")
+            root.update()
+            # A thrown ThemeChanged callback must fail the test, not merely
+            # print a traceback while the app remains half-styled.
+            root.report_callback_exception.assert_not_called()
+            self.assertFalse(app._workspace_style)
+            self.assertEqual(read_options(), before)
+            self.assertEqual(style.theme_use(), "clam")
+            self.assertIs(root.focus_get(), app.compose)
+            self.assertEqual(app.compose.get("1.0", "end-1c"), "尚未发送的草稿")
+            self.assertEqual(app.chat_id, thread)
+
     def test_save_dialog_identifies_selected_batch_and_confirms_chosen_basename(self):
         import tkinter as tk
         try:
