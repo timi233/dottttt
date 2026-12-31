@@ -50,7 +50,7 @@ class UploadCorrection(unittest.TestCase):
                 return orig(conn,route,reply,body)
             stack.enter_context(patch.object(host._server,"_emit",emit))
             b=fixture.TouchWindow(stack,self.cert)
-            b.size(320,568)
+            b.size(390 if duplicate else 320,568)
             b.navigate(host.origin+"/mobile/pair/")
             b.expect("document.querySelector('#invite:not(:disabled)')","pair entry")
             invite=host.pairing.new_invitation(confirmed=True)
@@ -78,6 +78,7 @@ class UploadCorrection(unittest.TestCase):
                   "d.dispatchEvent(new Event('input',{bubbles:true}))")
             b.pick(paths[:3])
             b.expect("!q('attachment-upload').hidden&&reads===0","review alone reads no originals")
+            b.act("d.setSelectionRange(2,5,'backward')")
             b.activate("#attachment-upload")
             b.expect("q('attachment-status').textContent.includes('上传')&&reads>0&&"
                      "!q('attachment-correction').hidden&&!q('attachment-upload').hidden&&"
@@ -91,7 +92,15 @@ class UploadCorrection(unittest.TestCase):
             b.expect("reads==="+str(read_count)+"&&q('attachment-correction').querySelector('summary').getBoundingClientRect().height>=44&&"
                      "q('attachment-status').scrollWidth<=q('attachment-status').clientWidth",
                      "non-destructive correction remains available and the reason wraps at 320px")
-            b.activate("#attachment-correction summary")
+            # Follow the currently focused response using only the keyboard.
+            # Enter must open the promised one-file correction, not clear all three.
+            b.enter()
+            self.assertEqual(ui.read("[q('attachment-correction').open,"
+                                     "q('attachment-files').children.length,reads,d.value,"
+                                     "d.selectionStart,d.selectionEnd,d.selectionDirection]",
+                                     "what the next Return actually did"),
+                             [True,3,read_count,'留给同一对话的草稿',2,5,'backward'])
+            self.assertFalse(any(route in (ATTACHMENT_UPLOAD_ROUTE,SEND_ROUTE) for route,_ in wire))
             # Nothing on the device has changed. Reading the three nearly
             # identical choices takes time; let the normal nine-second
             # metadata poll finish rather than injecting a focus/refresh event.

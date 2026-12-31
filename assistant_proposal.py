@@ -264,18 +264,24 @@ def _clock_tail(raw, day=None):
             return "", "", reason
         if checked != rest and MERIDIEM.match(checked):
             return "", "", "single_time_required"
-        if checked != rest and CLOCK_ZONE.match(checked.lstrip()):
-            return "", "", "timezone_not_supported"
         rest = checked
+    # In copied schedules a zone often follows a 24-hour clock without
+    # AM/PM. Never turn it into task text and use workspace time instead.
+    # Only look adjacent to the clock; explicit task separators stay literal.
+    zone = rest.lstrip()
+    closing = {"(": ")", "（": "）"}.get(zone[:1])
+    if closing:
+        name, end, _ = zone[1:].partition(closing)
+        if end and CLOCK_ZONE.fullmatch(name.strip()):
+            return "", "", "timezone_not_supported"
+    if CLOCK_ZONE.match(zone):
+        return "", "", "timezone_not_supported"
     if not suffix:
         tail, reason = _time_tail(rest)
         return "", tail, reason
     alternative = re.sub(r"^[\s,，;/；／、]*(?:(?:或|还是|以及|和|and|or)\s*)?", "", rest, flags=re.I)
     if MERIDIEM.match(alternative) or rest.lstrip().startswith(("/", "／")):
         return "", "", "single_time_required"
-    # The label selects a half-day, not a different timezone.
-    if CLOCK_ZONE.match(rest.lstrip()):
-        return "", "", "timezone_not_supported"
     tail, reason = _time_tail(rest)
     return suffix[1][0].lower(), tail, reason
 

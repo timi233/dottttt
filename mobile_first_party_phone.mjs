@@ -874,6 +874,15 @@ function mountAttachmentPanel() {
         anchor = next;
       } else anchor = null;
     }
+    // Local validation left the originals in review. For a multi-file batch
+    // the safe next keyboard action is to inspect individual slots, not
+    // "cancel selection", which clears every original. Follow only the
+    // original user's focus; do not steal it from an unrelated chat edit.
+    function focusCorrection() {
+      const next = files.length > 1 ? ui.correction.querySelector('summary') : ui.cancel;
+      feedback(next);
+      if (anchor === next && files.length > 1) next.scrollIntoView({block: 'nearest'});
+    }
     function fail(text = STOPPED) {
       phase = 'stalled';
       message = text;
@@ -918,7 +927,7 @@ function mountAttachmentPanel() {
             // failed original even when multiple files have the same name.
             message = '第 ' + (pending.length + 1) + ' 份附件无法按 UTF-8 文本读取，尚未上传。'
               + (files.length > 1 ? '展开「调整顺序或移除一份」，仅移除这份再补选。' : '请取消选择后更换。');
-            feedback(ui.cancel);
+            focusCorrection();
           }
           return;
         }
@@ -935,7 +944,7 @@ function mountAttachmentPanel() {
             phase = 'review';
             message = '第 ' + (earlier + 1) + ' 份和第 ' + (i + 1)
               + ' 份附件同名，修改时间和内容也完全相同。尚未上传。展开「调整顺序或移除一份」，移除其中一份再补选。';
-            feedback(ui.cancel);
+            focusCorrection();
             return;
           }
         }

@@ -1,5 +1,7 @@
 """An agreed but incompatible object classifier cannot establish headcount."""
+from contextlib import closing
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -74,3 +76,72 @@ class CountClassifierConsistency(TestCase):
                 else:
                     self.assertIn("合计：6", report)
                     self.assertNotIn("与字段含义不符", report)
+
+
+    def test_equipment_totals_do_not_count_people_as_machines(self):
+        db = Path(self.enterContext(TemporaryDirectory())) / "equipment.sqlite"
+        model = self.enterContext(patch("server.ask_model", side_effect=AssertionError("offline only")))
+        transport = self.enterContext(patch("attachment_model_transport.PreparedRequest.send",
+                                           side_effect=AssertionError("no transport")))
+        field = "设备数量"
+        saved = []
+        with running_service(db) as port:
+            for case, units, word_key, expected in (
+                ("all people", ("人", "人", "人"), field, "不能作为设备数量合计"),
+                ("one person count", ("台", "人", "台"), field, "不能作为设备数量合计"),
+                ("missing", ("台", "台", "台"), "旧设备数量", "未找到"),
+                ("genuine counts", ("台", "台", "台"), field, None),
+            ):
+                with self.subTest(case=case):
+                    values = [f"{n} {unit}" for n, unit in zip((115, 218, 439), units)]
+                    rows = (txt("班组：甲\r\n设备数量：" + values[0]),
+                            word("班组：乙", word_key + "：" + values[1]),
+                            book(cols(16, "操作人数", "23 人"), cols(28, field, values[2])))
+                    task, _, result = self.start(port, rows, prompt=f"这三份附件的「{field}」合计是多少？")
+                    text = result["text"]
+                    self.assertEqual(result["mode"], "literal-fields")
+                    self.assertEqual(result["files"], [{"filename": n, "sha256": h} for n, _, h in rows])
+                    locations = ("第 2 行", "正文第 2 段", "字段 A28 / 值 B28")
+                    if expected:
+                        self.assertTrue(text.startswith("未合计"), text)
+                        self.assertIn(expected, text)
+                        for unit, location in zip(units, locations):
+                            if unit == "人":
+                                self.assertIn(location, text)
+                        for val in ("115", "218", "439", "772", ' = "'):
+                            self.assertNotIn(val, text)
+                    else:
+                        self.assertIn("「设备数量」合计：772 台", text)
+                        for loc, val in zip(locations, values):
+                            self.assertIn(f'{loc}：「设备数量」 = "{val}"', text)
+                    self.assertNotIn("23 人", text)
+                    code, md = self.call(port, task + "/result.md")
+                    self.assertEqual(code, 200)
+                    self.assertIn(text.encode(), md)
+                    saved.append((task, rows, result, md, bool(expected)))
+        with running_service(db) as port, closing(sqlite3.connect(db)) as conn:
+            for task, rows, result, md, refused in saved:
+                self.assertEqual(self.call(port, task)[1]["result"], result)
+                self.assertEqual(self.call(port, task + "/result.md"), (200, md))
+                code, cell = self.call(port, task + "/sources/2/cell", {"sheet": "项目", "cell": "B28"})
+                self.assertEqual(code, 409 if refused else 200)
+                if not refused:
+                    self.assertEqual((cell["value"], cell["sha256"]), ("439 台", rows[2][2]))
+                self.assertEqual(dict(conn.execute("SELECT filename,content FROM files WHERE batch_id=?",
+                                                   (task.rsplit("/", 1)[-1],))),
+                                 {n: raw for n, raw, _ in rows})
+        model.assert_not_called()
+        transport.assert_not_called()
+
+    def test_flat_equipment_and_generic_counts_remain_distinct(self):
+        from test_attachment_count_total import scan
+        for field, classifier, alarm in (("设备数量", "人", True), ("数量", "人", False),
+                                           ("设备数量", "台", False), ("设备数量", "", False)):
+            with self.subTest(field=field, classifier=classifier):
+                rows = [(f"现场{i}.txt", f"{field}: {i}{classifier}") for i in (1, 2, 3)]
+                text = scan(rows, f"这三份附件的「{field}」合计是多少？")
+                if alarm:
+                    self.assertTrue(text.startswith("未合计"), text)
+                    self.assertEqual(text.count("不能作为设备数量合计"), 3)
+                else:
+                    self.assertIn(f"「{field}」合计：6", text)

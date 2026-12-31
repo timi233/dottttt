@@ -4,11 +4,13 @@ The fixture supplies synthetic picker selections and one local browser read
 failure; the ordinary Web UI, registration, uploads and SQLite are real.
 """
 from base64 import b64encode
+from ctypes import CDLL, c_int, c_void_p
 import json
 from unittest import TestCase, main
 from unittest.mock import patch
 
 from assistant_desktop import BASE
+from evidence.mobile.run_webkit_relay_draft import bind
 from evidence.browser.check_inline_evidence_refresh_webkit import InlineEvidenceRefresh as Harness, FIELD_TEXT
 from evidence.browser.check_mixed_field_composer_webkit import MixedFieldComposer
 from evidence.browser.measure_offline_first_turn_webkit import private_display
@@ -22,6 +24,62 @@ class UnreadableOriginal(TestCase):
     pick = MixedFieldComposer.pick
     observe = Harness.observe
     assert_single_batch = Harness.assert_single_batch
+
+    def check_other_edits(self, width):
+        # Unavailable middle original should keep its exact repair slot while
+        # the user removes/appends a different, identically named document.
+        window = CDLL("libgtk-3.so.0")
+        top = bind(window,"gtk_widget_get_toplevel",c_void_p,c_void_p)(self.b.view)
+        bind(window,"gtk_window_resize",None,c_void_p,c_int,c_int)(top,width,680)
+        self.b.expect(f"innerWidth==={width}","requested browser width")
+        a,b = [self.api.request(BASE+"/threads",{"title":"同名会话"})["id"] for _ in range(2)]
+        self.poll(); self.choose(a)
+        items=[src("日报.txt",("负责人：苔青\n备注："+v).encode()) for v in ("甲","乙","丙","丁","戊")]
+        self.pick(items[:3])
+        model=self.enterContext(patch("server.ask_model",side_effect=AssertionError("offline only")))
+        with self.observe() as traffic:
+            self.b.act("window.frozen=chatFileDraft().files.slice();window.reads=[];const read=File.prototype.arrayBuffer;"
+                       "File.prototype.arrayBuffer=function(){reads.push(this);if(this===frozen[1])"
+                       "return Promise.reject(new DOMException('fixture','NotReadableError'));return read.call(this)};"
+                       "$('prompt').value="+json.dumps(FIELD_TEXT)+";$('prompt').dispatchEvent(new Event('input',{bubbles:true}));"
+                       "$('send').click()")
+            self.b.expect("!sending&&reads.length===2&&!$('chatFileRepair').hidden","first failure did not settle")
+            self.b.act("window.repairSlot=n=>!$('chatFileRepair').hidden&&$('chatFileRepair').innerText.includes('第 '+n+' 份');"
+                       "window.oldPicker=$('chatFileRepair').querySelector('input');"
+                       "$('chatFiles').children[0].querySelector('button').click()")
+            self.b.expect("repairSlot(1)&&chatFileDraft().files[0]===frozen[1]&&reads.length===2",
+                          "removing an earlier, different original lost the only repair action for the failed file")
+            self.pick([items[3]])
+            self.b.expect("repairSlot(1)&&chatFileDraft().files[0]===frozen[1]&&chatFileDraft().files[1]===frozen[2]"
+                          "&&reads.length===2","adding a separate file hid or redirected the outstanding repair")
+            self.choose(b)
+            self.b.expect("$('chatFileRepair').hidden&&$('prompt').value===''", "sibling inherited failed slot or draft")
+            self.choose(a)
+            self.b.expect("repairSlot(1)&&$('prompt').value==="+json.dumps(FIELD_TEXT),
+                          "return did not preserve the same failed slot and instruction")
+            self.b.act("window.replaceAt=p=>{const dt=new DataTransfer();dt.items.add(new File([Uint8Array.from(atob("
+                       +json.dumps(b64encode(items[4][1]).decode())+"),c=>c.charCodeAt(0))],'日报.txt'));"
+                       "p.files=dt.files;p.dispatchEvent(new Event('change',{bubbles:true}))};replaceAt(oldPicker)")
+            self.b.expect("repairSlot(1)&&chatFileDraft().files[0]===frozen[1]","retired picker modified this draft")
+            self.b.act("replaceAt($('chatFileRepair').querySelector('input'))")
+            self.b.expect("$('chatFileRepair').hidden&&reads.length===2&&chatFileDraft().files[1]===frozen[2]",
+                          "local replacement read bytes or replaced other slot")
+            self.assertFalse(any(m=="POST" for m,_,_ in traffic))
+            self.b.act("$('send').click()")
+            self.b.expect("!sending&&reads.length===5&&!!document.querySelector('#linkedTaskList .inline-task-result')",
+                          "single explicit send did not complete")
+            task,=self.api.request(BASE+"/threads/"+a+"/task-links")["tasks"]
+            task=task["task_id"]
+            self.assertEqual([(p,s) for m,p,s in traffic if m=="POST"],[(BASE+"/threads/"+a+"/attachment-batches",201)]
+                             +[("/api/tasks/"+task+"/files",200)]*3)
+            self.assert_single_batch(a,b,task,[items[4],items[2],items[3]])
+        model.assert_not_called()
+
+    def test_earlier_removal_and_append_narrow(self):
+        self.check_other_edits(320)
+
+    def test_earlier_removal_and_append_wide(self):
+        self.check_other_edits(1160)
 
     def test_second_local_failure_and_exact_reselection_before_one_send(self):
         a,b = [self.api.request(BASE+"/threads",{"title":"同名会话"})["id"] for _ in range(2)]

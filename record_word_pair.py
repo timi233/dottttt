@@ -76,7 +76,17 @@ class WordPairRequest(EvidencePacket):
                 followup.append(f"原件 SHA-256：{row.sha256}")
             else:
                 hit = row.witness
-                report.append(f"{label} · 第 {hit.line} 行 · 原文字段值：{hit.value}")
+                value = hit.value
+                value_label = "原文字段值"
+                if "\t" in value:
+                    # Strict text witnesses exclude '|'. Use that otherwise impossible
+                    # ASCII marker so adjacent tabs remain countable without expanding a
+                    # near-limit field, and never feed control bytes to the Word renderer.
+                    if "|" in value:
+                        raise ValueError("ambiguous tab notation")
+                    value = value.replace("\t", "|")
+                    value_label += "（| 表示原文中的一个制表符 U+0009）"
+                report.append(f"{label} · 第 {hit.line} 行 · {value_label}：{value}")
             report.append(f"原件 SHA-256：{row.sha256}")
         if len(followup) == 1:
             followup.append("本次没有发现需复核的项；这不代表已核实原文所述事实。")

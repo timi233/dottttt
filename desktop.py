@@ -1329,6 +1329,9 @@ class Desktop:
             if (form() == submitted and revision == self._form_controls_revision
                     and not self.prompt.edit_modified()):
                 self.prompt.delete("1.0", "end")
+                # This receipt closes the old draft. Undo in the new form
+                # must not restore the old task without its file count/mode.
+                self.prompt.edit_reset()
                 self.text_only.set(False)
                 self.toggle_mode()
                 self.count.delete(0, "end")

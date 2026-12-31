@@ -1689,6 +1689,9 @@ function paintMixedFieldExample(){
 }
 // Only a browser read error BEFORE registration can offer a replacement.
 // Once a manifest exists, only the matching-original retry/recovery path applies.
+function unreadableNote(failure){
+ return failure?'还未提交。第 '+(failure.index+1)+' 份「'+failure.file.name+'」未能读取或核对。可原位重选，其他附件顺序不变。':'';
+}
 function paintUnreadableOriginal(draft,allow){
  const box=$('chatFileRepair'),failed=draft?.readFailure;
  const index=failed?.index;
@@ -1764,7 +1767,13 @@ function renderChatFiles(){
   if(!locked){
    const remove=btn('移除',event=>{
     if(chatFileDraft()!==draft||sending||threadBusy||draft.attempt)return;
-    draft.files.splice(i,1);draft.readFailure=null;draft.note='';
+    draft.files.splice(i,1);
+    // Keep the failing occurrence, not just its name: identical originals
+    // may occupy several slots. Removing the failed slot itself retires it.
+    const failed=draft.readFailure;
+    if(failed?.index===i)draft.readFailure=null;
+    else if(failed&&i<failed.index)failed.index--;
+    draft.note=unreadableNote(draft.readFailure);
     if(!draft.files.length)chatFileDrafts.delete(draft.thread);
     $('send').disabled=!state.ready||sending||threadBusy;
     $('chatOnly').disabled=sending||threadBusy;
@@ -1836,7 +1845,7 @@ function stageChatFiles(added,thread){
   if(issues.length)note=issues.join('；')+'。本次选择的 '+added.length+' 份均未添加。'
    +(draft.files.length?'之前的 '+draft.files.length+' 份仍在。':'')
    +(suggestFormats?'可选普通正文 .docx、.xlsx 或 UTF-8 文本。':'')+'请重新选择要添加的文件。';
-  else {draft.files.push(...added);draft.readFailure=null;proposalHint();say('')}
+  else {draft.files.push(...added);note=unreadableNote(draft.readFailure);proposalHint();say('')}
  }
  if(draft.files.length){draft.note=note;chatFileDrafts.set(thread,draft)}
  else if(note){
@@ -2005,7 +2014,7 @@ async function submitChatFiles(retry=false){
   if(scoped()){
    if(!draft.attempt&&err instanceof LocalFileReadFailure&&draft.files[err.index]===err.file){
     draft.readFailure=err;
-    draft.note='还未提交。第 '+(err.index+1)+' 份「'+err.file.name+'」未能读取或核对。可原位重选，其他附件顺序不变。';
+    draft.note=unreadableNote(err);
    }else draft.note=draft.attempt?
     ((err instanceof Error&&err.message&&err.name!=='AbortError'?err.message+' ':'')+
      '未确认收齐。请保留本页，重试同一批；不会新建或发送成普通消息。'):

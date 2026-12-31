@@ -178,7 +178,7 @@ class PhoneUX(unittest.TestCase):
             b.pick([paths[0],duplicate,paths[2]])
             b.expect("el('attachment-files').children.length===3","duplicate candidate list")
             b.activate("#attachment-upload")
-            b.expect("el('attachment-status').textContent.includes('内容也完全相同') && document.activeElement===el('attachment-cancel')","duplicate not correctly rejected")
+            b.expect("el('attachment-status').textContent.includes('内容也完全相同') && document.activeElement===el('attachment-correction').querySelector('summary')","duplicate not correctly rejected")
             self.assertEqual(self.counts(t),(0,0,1,0))
             count="performance.getEntriesByType('resource').filter(e=>new URL(e.name).pathname==='/api/mobile/attachments/upload').length"
             b.expect(count+"===0","duplicate leaked an upload request")

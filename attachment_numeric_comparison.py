@@ -84,6 +84,10 @@ def _count_unit_conflict(field, unit):
     # Generic 个 and absent units are deliberately not interpreted or converted.
     if field.casefold() in ("人数", "headcount") and unit in ("台", "件", "份"):
         return f"原文单位「{unit}」与字段含义不符，不能作为人数合计。"
+    # An explicit people classifier cannot count equipment, even if every
+    # original repeats it. Do not apply this to generic 数量 or infer units.
+    if field == "设备数量" and unit == "人":
+        return "原文单位「人」与字段含义不符，不能作为设备数量合计。"
     return None
 
 
