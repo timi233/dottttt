@@ -47,9 +47,13 @@ class CalendarWeekday(unittest.TestCase):
                 self.assertEqual(store.tick(due), [])
 
     def test_local_date_relative_followup_clock_suffix_and_literal_task(self):
-        now = datetime(2095, 4, 9, 20, tzinfo=timezone.utc)  # Sunday in Shanghai
+        # This checks civil-date grammar at an explicitly chosen +08 offset,
+        # not IANA lookup or DST (covered separately in test_assistant_proposal).
+        # Keep every case runnable on hosts without an IANA timezone database.
+        zone = timezone(timedelta(hours=8))
+        now = datetime(2095, 4, 9, 20, tzinfo=timezone.utc)  # Sunday at +08:00
         def parse(text):
-            return propose(text, now=now, tz="Asia/Shanghai")
+            return propose(text, now=now, tz=zone)
         for msg in ("明天(周一)08:45提醒我核对排班", "提醒我明天08:45（星期一）核对排班",
                     "明天08:45 AM (礼拜一) 提醒我核对排班"):
             with self.subTest(msg=msg):

@@ -206,10 +206,15 @@ class DesktopTest(unittest.TestCase):
 
     def test_explicit_text_mode_submits_zero_manual_sends_null(self):
         gui = object.__new__(desktop.Desktop)
+        # Dispatch-only fixture: match the initialized workbench, including
+        # its idle state and draft revision before the receipt arrives.
+        gui.busy = False
+        gui._form_controls_revision = 0
         gui.tree = MagicMock()
         gui.tree.selection.return_value = ()
         gui.prompt = MagicMock()
         gui.prompt.get.return_value = "只回答一个问题"
+        gui.prompt.edit_modified.return_value = False
         gui.count = MagicMock()
         gui.count.get.return_value = ""
         gui.text_only = MagicMock()
@@ -217,9 +222,14 @@ class DesktopTest(unittest.TestCase):
         gui.api.request = MagicMock()
         gui.async_call = lambda label, work, done: work()
         for mode, expected in ((True, 0), (False, None)):
-            gui.text_only.get.return_value = mode
-            gui.create()
-            gui.api.request.assert_called_with("/api/tasks", {"instruction": "只回答一个问题", "expected": expected})
+            with self.subTest(mode=mode):
+                gui.api.request.reset_mock()
+                gui.prompt.edit_modified.reset_mock()
+                gui.text_only.get.return_value = mode
+                gui.create()
+                gui.api.request.assert_called_once_with(
+                    "/api/tasks", {"instruction": "只回答一个问题", "expected": expected})
+                gui.prompt.edit_modified.assert_called_once_with(False)
 
     def test_start_and_details_paths(self):
         self.api.request = MagicMock()
