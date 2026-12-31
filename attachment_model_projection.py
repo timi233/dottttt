@@ -108,6 +108,21 @@ def _whole(text, start, end):
             return False
         if (_word(left) and _word(right)) or unicodedata.category(right).startswith("M"):
             return True
+        # Space before a scale sign is typographic: "7.25 ‰" is neither
+        # the bare number 7.25 nor a standalone ‰. Inspect only boundaries,
+        # without normalizing the source or moving the returned coordinates.
+        if left.isdecimal() and right.isspace():
+            k = i + 1
+            while at(k).isspace():
+                k += 1
+            if at(k) in _QUALIFIERS:
+                return True
+        elif left.isspace() and right in _QUALIFIERS:
+            k = i - 2
+            while at(k).isspace():
+                k -= 1
+            if at(k).isdecimal():
+                return True
         # A cut on either side of an internal separator splits the same token.
         for k in (i - 1, i):
             sep, before, after = at(k), at(k - 1), at(k + 1)

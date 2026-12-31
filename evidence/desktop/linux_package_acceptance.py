@@ -112,7 +112,7 @@ def read_member(archive, info, limit=META_BYTES):
     return data
 
 
-def deb_fields(archive, members):
+def deb_fields(archive, members, *, inventory=False):
     members.pop("", None)
     need(set(members) == {"control"},
          "unexpected Debian control member: package must not carry maintainer scripts, triggers or config hooks")
@@ -135,7 +135,11 @@ def deb_fields(archive, members):
                       "Depends", "Recommends", "Description"} and data.get("Section") == "utils"
          and data.get("Priority") == "optional" and bool(data.get("Description")),
          "unexpected Debian integration metadata")
-    return {"format": "deb", "name": data["Package"], "version": data["Version"], "architecture": "amd64"}
+    result = {"format": "deb", "name": data["Package"], "version": data["Version"], "architecture": "amd64"}
+    if inventory:
+        result["declared_dependencies"] = {k: data[k] for k in ("Depends", "Recommends")}
+        result["build"] = {"recipe_sha256": None, "exact_pyinstaller_version": "unknown"}
+    return result
 
 
 def pkg_fields(raw):
@@ -149,7 +153,7 @@ def pkg_fields(raw):
     return data
 
 
-def arch_fields(archive, members):
+def arch_fields(archive, members, *, inventory=False):
     need(PACKAGE_METADATA <= members.keys(), "missing Arch package identity")
     for name in PACKAGE_METADATA:
         need(members[name].isfile() and members[name].mode == 0o644, f"unexpected Arch metadata mode: {name}")
@@ -168,7 +172,13 @@ def arch_fields(archive, members):
          and len(build["pkgbuild_sha256sum"]) == 1
          and re.fullmatch(r"[a-f0-9]{64}", build["pkgbuild_sha256sum"][0]),
          "Arch recipe metadata does not identify the package")
-    return {"format": "pkg.tar.zst", "name": PRODUCT, "version": VERSION + "-1", "architecture": "x86_64"}
+    result = {"format": "pkg.tar.zst", "name": PRODUCT, "version": VERSION + "-1", "architecture": "x86_64"}
+    if inventory:
+        result["declared_dependencies"] = {k: data[k] for k in ("depend", "optdepend")}
+        # Declared by this package's .BUILDINFO, not attestation of the build host.
+        result["build"] = {"recipe_sha256": build["pkgbuild_sha256sum"][0],
+                           "exact_pyinstaller_version": "unknown"}
+    return result
 
 
 def link_target(name, info, payload):
@@ -415,19 +425,43 @@ def verify_installed(root, payload, files):
         visit(start, "")
 
 
-def inspect(path, work, *, installed_root=None):
+def inspect(path, work, *, installed_root=None, inventory_sha256=None):
     # Both the control and payload readers use the selected filename. Refuse
     # a positive receipt if that candidate changed during the comparison.
     def identity(st):
         return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
     original = identity(path.lstat())
+    inventory = inventory_sha256 is not None
+    if inventory:
+        need(installed_root is None, "inventory only accepts a generated package")
+        need(re.fullmatch(r"[0-9a-f]{64}", inventory_sha256), "provide 64 lowercase hexadecimal SHA-256 digits")
+        # Both native readers reopen filenames. Feed them only a private
+        # snapshot whose *actual bytes* match the independent build receipt.
+        need(path.is_absolute() and not path.is_symlink() and path.is_file()
+             and 0 < original[2] <= ARCHIVE_BYTES, "expected one bounded generated package")
+        suffix = next((s for s in (".deb", ".pkg.tar.zst") if path.name.endswith(s)), None)
+        need(suffix, "provide a generated .deb or .pkg.tar.zst")
+        snapshot = work / ("inventory-input" + suffix)
+        h, remaining = sha256(), original[2]
+        with path.open("rb") as src, snapshot.open("xb") as dst:
+            need(identity(os.fstat(src.fileno())) == original, "candidate changed before snapshot")
+            while remaining:
+                block = src.read(min(remaining, 1024 * 1024))
+                need(block, "candidate truncated during snapshot")
+                dst.write(block)
+                h.update(block)
+                remaining -= len(block)
+            need(not src.read(1) and identity(os.fstat(src.fileno())) == original
+                 and identity(path.lstat()) == original, "candidate changed during snapshot")
+        need(h.hexdigest() == inventory_sha256, "candidate does not match the independently supplied SHA-256")
+        path, original = snapshot, identity(snapshot.lstat())
     if path.name.endswith(".deb"):
         kind = "deb"
         control = work / "control.tar"
         decompress(["dpkg-deb", "--ctrl-tarfile", str(path)], control, META_BYTES)
         with tarfile.open(control, "r:") as archive:
-            metadata = deb_fields(archive, archive_members(archive))
+            metadata = deb_fields(archive, archive_members(archive), inventory=inventory)
         command = ["dpkg-deb", "--fsys-tarfile", str(path)]
     elif path.name.endswith(".pkg.tar.zst"):
         kind = "arch"
@@ -439,7 +473,7 @@ def inspect(path, work, *, installed_root=None):
     with tarfile.open(incoming, "r:") as archive:
         members = archive_members(archive)
         if kind == "arch":
-            metadata = arch_fields(archive, members)
+            metadata = arch_fields(archive, members, inventory=inventory)
         payload = inspect_payload(members, kind=kind)
         icon_digest = inspect_assets(archive, payload)
         extracted = work / "staging"
@@ -452,6 +486,20 @@ def inspect(path, work, *, installed_root=None):
         need(identity(os.fstat(source.fileno())) == original, "candidate changed during verification")
         package_sha = file_digest(source, "sha256").hexdigest()
     need(identity(path.lstat()) == original, "candidate changed during verification")
+    if inventory:
+        need(package_sha == inventory_sha256, "candidate changed after its SHA-256 check")
+        # Never treat a symlink as a second physical file. A filename match
+        # only identifies material for review; it does not grant any rights.
+        notice_name = re.compile(
+            r"(?:licen[cs]es?|copying|copyright|notices?|third[-_]party[-_]notices?)(?:[._-].*)?",
+            re.I | re.ASCII)
+        metadata.update({
+            "file_sha256": files,
+            "links": {name: item.linkname for name, item in payload.items() if item.issym()},
+            "notice_filename_matches": sorted(name for name in files if notice_name.fullmatch(posixpath.basename(name))),
+            "exact_bundled_component_versions": "unknown",
+            "redistribution_rights": "unknown",
+        })
     return metadata | {"package_sha256": package_sha} | {"payload_entries": len(payload), "payload_sha256": digest, "icon_sha256": icon_digest}, extracted / EXE
 
 
@@ -462,17 +510,25 @@ def main():
     modes.add_argument("--verify-installed", action="store_true",
                        help="compare the package against the installed product files; do not launch")
     modes.add_argument("--inspect-only", action="store_true", help="validate and extract without starting the runtime")
+    modes.add_argument("--inventory-sha256", metavar="EXPECTED_DIGEST",
+                       help="inventory one known candidate for release review, without installing or launching it")
     args = parser.parse_args()
     need(sys.platform.startswith("linux"), "Linux evidence only")
     need(args.package.is_absolute() and args.package.is_file() and not args.package.is_symlink(),
          "provide the absolute path of a generated regular package file")
     need(args.package.stat().st_size <= ARCHIVE_BYTES, "generated package is too large")
-    with TemporaryDirectory(prefix="dottttt-native-package-", dir=Path.home().resolve(strict=True)) as directory:
+    temporary_parent = None if args.inventory_sha256 is not None else Path.home().resolve(strict=True)
+    with TemporaryDirectory(prefix="dottttt-native-package-", dir=temporary_parent) as directory:
         work = Path(directory).resolve(strict=True)
         try:
-            metadata, executable = inspect(args.package, work, installed_root="/" if args.verify_installed else None)
+            metadata, executable = inspect(args.package, work, installed_root="/" if args.verify_installed else None,
+                                           inventory_sha256=args.inventory_sha256)
         except (OSError, RuntimeError) as exc:
             parser.exit(1, f"Package verification failed: {exc}\n")
+        if args.inventory_sha256 is not None:
+            print(json.dumps(metadata | {"evidence": "offline_package_inventory", "system_install": False},
+                             sort_keys=True))
+            return
         if args.verify_installed:
             print(json.dumps(metadata | {"evidence": "installed_payload_matches_package"}, sort_keys=True))
             return

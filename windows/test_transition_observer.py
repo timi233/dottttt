@@ -26,23 +26,41 @@ class TransitionObserverTests(unittest.TestCase):
         (bundle / "Dottttt.exe").write_bytes(exe)
         revision = name * 40
         candidate(root, revision)
-        return Build(root, revision, sha256(setup).hexdigest(), sha256(exe).hexdigest())
+        pages = bundle / "_internal"
+        pages.mkdir()
+        pins = []
+        for filename in ("assistant_web.html", "web.html"):
+            value = f"Synthetic {name} {filename}".encode()
+            (root / filename).write_bytes(value)
+            (pages / filename).write_bytes(value)
+            pins.append(sha256(value).hexdigest())
+        return Build(root, revision, sha256(setup).hexdigest(), sha256(exe).hexdigest(), *pins)
 
-    def start(self):
+    def pages(self, build):
+        folder = self.probe.app_dir / "_internal"
+        folder.mkdir(exist_ok=True)
+        for name in ("assistant_web.html", "web.html"):
+            (folder / name).write_bytes((build.root / name).read_bytes())
+
+
+    def start(self, *, enter=True):
         self.probe = TransitionObserver(self.root, self.a, self.b)
         self.probe.app_dir.mkdir()
         self.image = self.probe.app_dir / "Dottttt.exe"
         self.image.write_bytes(b"payload one")
+        self.pages(self.a)
         self.db = self.probe.profile / "Dottttt/data/assistant.sqlite"
         self.db.parent.mkdir(parents=True)
         with closing(AssistantStore(self.db)) as store:
             t = store.new_thread(self.probe.title)
             store.append(t["id"], "user", self.probe.message)
             store.save_memory(self.probe.memory)
-        self.probe.observe("A")
+        if enter:
+            self.probe.observe("A")
 
     def advance(self):
         self.image.write_bytes(b"payload two")
+        self.pages(self.b)
         with closing(AssistantStore(self.db)) as store:
             return store.save_memory(self.probe.marker)["id"]
 
@@ -51,6 +69,7 @@ class TransitionObserverTests(unittest.TestCase):
         self.advance()
         self.probe.observe("B")
         self.image.write_bytes(b"payload one")
+        self.pages(self.a)
         before = self.db.read_bytes()
         self.probe.observe("A")
         self.assertTrue(self.probe.snapshots_complete)
@@ -108,6 +127,7 @@ class TransitionObserverTests(unittest.TestCase):
         self.advance()
         self.probe.observe("B")
         self.image.write_bytes(b"payload one")
+        self.pages(self.a)
         renamed = self.db.with_suffix(".old")
         self.db.rename(renamed)
         self.db.write_bytes(renamed.read_bytes())
@@ -119,6 +139,7 @@ class TransitionObserverTests(unittest.TestCase):
         marker_id = self.advance()
         self.probe.observe("B")
         self.image.write_bytes(b"payload one")
+        self.pages(self.a)
         with closing(AssistantStore(self.db)) as store:
             store.delete_memory(marker_id)
             store.save_memory(self.probe.marker)
@@ -136,3 +157,63 @@ class TransitionObserverTests(unittest.TestCase):
         self.start()
         with self.assertRaisesRegex(ValueError, "order"):
             self.probe.observe("A")
+
+class TransitionEntryTests(unittest.TestCase):
+    setUp = TransitionObserverTests.setUp
+    build = TransitionObserverTests.build
+    pages = TransitionObserverTests.pages
+    start = TransitionObserverTests.start
+    advance = TransitionObserverTests.advance
+
+    def test_real_app_path_returned_only_after_entry_verification_without_advancing(self):
+        self.start(enter=False)
+        self.assertEqual(self.probe.launch_target("A"), self.image)
+        self.assertFalse(self.probe.snapshots_complete)
+        self.probe.observe("A")
+        self.advance()
+        self.assertEqual(self.probe.launch_target("B"), self.image)
+        self.probe.observe("B")
+        self.image.write_bytes(b"payload one")
+        self.pages(self.a)
+        self.assertEqual(self.probe.launch_target("A"), self.image)
+        self.probe.observe("A")
+        self.assertTrue(self.probe.snapshots_complete)
+
+    def test_chat_page_from_b_with_correct_a_exe_stops_rollback(self):
+        self.start()
+        self.advance()
+        self.probe.observe("B")
+        self.image.write_bytes(b"payload one")
+        self.pages(self.a)
+        (self.probe.app_dir / "_internal/assistant_web.html").write_bytes(
+            (self.b.root / "assistant_web.html").read_bytes())
+        with self.assertRaisesRegex(ValueError, "assistant_web.html"):
+            self.probe.launch_target("A")
+        self.pages(self.a)
+        with self.assertRaisesRegex(ValueError, "stopped"):
+            self.probe.observe("A")
+        self.assertFalse(self.probe.snapshots_complete)
+
+    def test_workbench_changed_after_preflight_refuses_actual_snapshot(self):
+        self.start()
+        self.advance()
+        self.probe.launch_target("B")
+        (self.probe.app_dir / "_internal/web.html").write_bytes((self.a.root / "web.html").read_bytes())
+        with self.assertRaisesRegex(ValueError, "web.html"):
+            self.probe.observe("B")
+        self.assertFalse(self.probe.snapshots_complete)
+
+    def test_build_with_an_old_packaged_chat_page_is_refused_before_create(self):
+        staged = self.b.root / "windows-output/bundle/Dottttt/_internal/assistant_web.html"
+        staged.write_bytes((self.a.root / "assistant_web.html").read_bytes())
+        with self.assertRaisesRegex(ValueError, "assistant_web.html"):
+            TransitionObserver(self.root, self.a, self.b)
+        self.assertEqual(list(self.root.glob("ordinary-transition-*")), [])
+
+    def test_missing_workbench_pin_never_enters_staging_mode(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        with patch("windows.transition_observer.candidate") as stage:
+            with self.assertRaisesRegex(ValueError, "pins"):
+                replace(self.a, workbench_html_sha=None).verify()
+            stage.assert_not_called()

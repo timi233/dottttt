@@ -24,13 +24,25 @@ class Build:
     commit: str
     installer_sha: str
     exe_sha: str
+    assistant_html_sha: str
+    workbench_html_sha: str
+
+    def _verify_pages(self, folder):
+        # The two ordinary app entry pages are PyInstaller *data*, separate
+        # from the executable. A stale/mixed onedir tree can have the right exe.
+        checked(folder, directory=True)
+        for name, pin in (("assistant_web.html", self.assistant_html_sha),
+                          ("web.html", self.workbench_html_sha)):
+            if identity(folder / name)[0] != pin:
+                raise ValueError(f"Wrong ordinary web entry bytes: {name}")
 
     def verify(self):
         # candidate(..., expected=None) stages files; this observer must NEVER
         # enter that branch, including for malformed inputs.
         if not all(type(x) is str and re.fullmatch("[0-9a-f]{64}", x)
-                   for x in (self.installer_sha, self.exe_sha)):
-            raise ValueError("Both independent SHA-256 pins are required")
+                   for x in (self.installer_sha, self.exe_sha,
+                             self.assistant_html_sha, self.workbench_html_sha)):
+            raise ValueError("All independent SHA-256 pins are required")
         # Reuse the exact original + staged copy + pinned manifest comparison.
         candidate(self.root, self.commit, expected=self.installer_sha)
         bundle = self.root / "windows-output/bundle"
@@ -38,6 +50,8 @@ class Build:
         checked(bundle / "Dottttt", directory=True)
         if identity(bundle / "Dottttt/Dottttt.exe")[0] != self.exe_sha:
             raise ValueError("Build payload differs from its independently pinned bytes")
+        self._verify_pages(self.root)
+        self._verify_pages(bundle / "Dottttt/_internal")
 
 
 class TransitionObserver:
@@ -67,7 +81,8 @@ class TransitionObserver:
     def snapshots_complete(self):
         return not self._stopped and self._index == 3
 
-    def observe(self, phase):
+    def launch_target(self, phase):
+        """Read-only preflight for the next ordinary EXE; never launches or advances."""
         if self._stopped or self._index >= 3:
             raise ValueError("Observation has already stopped")
         try:
@@ -75,11 +90,23 @@ class TransitionObserver:
             if phase != expected:
                 raise ValueError("Wrong observation order")
             build.verify()
-            for folder in (self._root, self.app_dir, self.profile,
-                           self.profile / "Dottttt", self.profile / "Dottttt/data"):
-                checked(folder, directory=True)
-            if identity(self.app_dir / "Dottttt.exe")[0] != build.exe_sha:
+            checked(self._root, directory=True)
+            checked(self.app_dir, directory=True)
+            exe = self.app_dir / "Dottttt.exe"
+            if identity(exe)[0] != build.exe_sha:
                 raise ValueError("Unexpected installed executable")
+            build._verify_pages(self.app_dir / "_internal")
+            return exe
+        except Exception:
+            self._stopped = True
+            raise
+
+    def observe(self, phase):
+        try:
+            # Read actual files after exit again, regardless of preflight.
+            self.launch_target(phase)
+            for folder in (self.profile, self.profile / "Dottttt", self.profile / "Dottttt/data"):
+                checked(folder, directory=True)
             workspace, preserved, marker = self._read_fixture()
             if self._index == 0:
                 if marker:

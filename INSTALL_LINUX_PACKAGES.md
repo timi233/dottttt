@@ -102,3 +102,14 @@ python3 -IB evidence/desktop/linux_package_acceptance.py --verify-installed "$de
 - Ubuntu：`sudo apt-get remove dottttt-desktop`
 
 确认程序和菜单项移除、原数据目录仍在。不要手动删除资料目录来解决启动错误。测试机安装、卸载或桌面回放与正式发布分别记录；发版前仍按[整体验收](RELEASE_GATE.md)核对。
+
+
+### 发行盘点：从指定开发包导出文件清单，不放行发行
+
+在隔离的 Linux 构建机，使用**该次独立构建记录**中的 SHA-256 校验开发包（不要把待检文件临时自算的值当作来源凭证）：
+
+```sh
+python -IB evidence/desktop/linux_package_acceptance.py /absolute/path/to/candidate.deb --inventory-sha256 "$EXPECTED_PACKAGE_SHA256"
+```
+
+同样支持 `.pkg.tar.zst`。工具在私有临时目录复制并核实包字节后才解析，向标准输出写一份 JSON；不安装、启动或上传。清单将包元数据声明的系统依赖与实际载荷文件的 SHA-256、符号链接分开；Arch 还报告包内声明的配方摘要。许可相关文件名命中只供逐项复核，空列表不排除正文或嵌入归档中的声明。构建脚本中的 PyInstaller 固定版本和共享库文件名均不能证明实际依赖版本；未核实字段保留 `unknown`。这不是完整 SBOM、权利授权、签名或发行记录。

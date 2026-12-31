@@ -78,7 +78,8 @@
 <li><code id="compareEn" lang="en">Are "Owner" and "Due date" consistent across the attachments?</code><button type="button" class="secondary" data-compare-example="compareEn">使用英文例句</button></li>
 <li><code id="missingZh">哪些附件缺少「负责人」字段？</code><button type="button" class="secondary" data-compare-example="missingZh">查缺字段</button></li></ul>
 <p class="muted">想定位原文？直接问：哪些附件提到了「延期」？逐份列出命中行和出处，不调用模型。</p></details>
-<label for="prompt">任务要求</label><textarea id="prompt" rows="3" maxlength="8192" placeholder="例如：附件里的「负责人」和「截止日期」分别是什么？请注明出处。"></textarea>
+<label for="prompt">任务要求</label><textarea id="prompt" rows="3" aria-describedby="instructionLimitHint" placeholder="例如：附件里的「负责人」和「截止日期」分别是什么？请注明出处。"></textarea>
+<p id="instructionLimitHint" class="muted wrap" role="status" hidden></p>
 <div class="bar evidence-examples" role="group" aria-label="插入逐份核对例句" aria-describedby="evidenceHelp">
 <button type="button" class="secondary" data-evidence-example="evidenceZh">每份附件的负责人是谁？</button>
 <button type="button" class="secondary" data-evidence-example="evidenceEn" lang="en">What is the Owner in each attachment?</button>
@@ -269,7 +270,7 @@ el('useLiteral').onclick=()=>{
  if(busy)return;
  const prompt=el('prompt'),raw=prompt.value.trimStart();
  const next=/^查原文字段[:：]/.test(raw)?raw:'查原文字段：'+raw;
- if(next.length>prompt.maxLength){notice('任务内容过长，请仅保留字段名。');return}
+ if(instructionTooLong(next)){notice('任务内容过长，请仅保留字段名。');return}
  prompt.value=next;el('textOnly').checked=false;el('countGroup').hidden=false;
  prompt.focus();prompt.setSelectionRange(next.length,next.length);
  notice('请在冒号后填 1–8 个字段名，用顿号分隔。');
@@ -1065,11 +1066,27 @@ function drawReceivedFileNames(task){
  }
  while(list.childElementCount>count)list.lastElementChild.remove();
 }
+// The service accepts 8192 Unicode code points. Native maxlength counts UTF-16
+// units and can silently discard the final instruction before an explicit create.
+function instructionTooLong(text){
+ if(text.length<=8192)return false;
+ if(text.length>16384)return true;
+ let n=0;for(const _ of text)if(++n>8192)return true;
+ return false;
+}
+function paintInstructionLimit(){
+ const field=el('prompt'),hint=el('instructionLimitHint'),invalid=instructionTooLong(field.value.trim());
+ if(invalid)field.setAttribute('aria-invalid','true');else field.removeAttribute('aria-invalid');
+ const message=invalid?'任务要求最多 8192 字。完整草稿已保留，请缩短后再创建。':'';
+ if(hint.textContent!==message)hint.textContent=message;hint.hidden=!invalid;
+ el('create').disabled=busy||invalid;
+}
+el('prompt').addEventListener('input',paintInstructionLimit);
 function draw(){
  el('new').disabled=busy;drawTaskList();
  const task=items.find(t=>t.batch_id===selected);
  syncQueuedUploadRead(task);
- el('compose').hidden=!!task;el('detail').hidden=!task;el('create').disabled=busy;
+ el('compose').hidden=!!task;el('detail').hidden=!task;paintInstructionLimit();
  const createLabel=createReceiptUnknown?'仍要新建…':'创建任务';
  if(el('create').textContent!==createLabel)el('create').textContent=createLabel;
  el('reviewTaskRecords').hidden=!createReceiptUnknown;el('reviewTaskRecords').disabled=busy;
@@ -1259,6 +1276,7 @@ for(const id of ['prompt','count','textOnly']){
 el('create').onclick=()=>action(async()=>{
  const revision=createInputRevision,raw=el('prompt').value,instruction=raw.trim(),n=el('count').value;
  if(!instruction)throw Error('请先填写任务要求。');
+ if(instructionTooLong(instruction))throw Error('任务要求过长，未创建任务。');
  const noFiles=!el('textMode').hidden&&el('textOnly').checked;
  if(/^查原文字段[:：]/.test(instruction)){
   if(noFiles)throw Error('核对原文字段需要附件，请取消纯文本任务。');

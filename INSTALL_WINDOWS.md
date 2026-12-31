@@ -56,8 +56,8 @@ if ($LASTEXITCODE -ne 0) { throw "安装包与本次验收不一致" }
 
 ### 两个不同构建的升级回退：离线观察夹具，不是实机验收
 
-`windows/transition_observer.py` 供独立验收驱动使用，不是给最终用户运行的安装命令。在各自可信的构建环境，先按上文暂存 A、B 两个候选，独立记录各自提交号、安装包和 `windows-output/bundle/Dottttt/Dottttt.exe` 的 SHA-256。两个提交、两个安装包及两个执行文件均须不同；只换包装或修改标签不算。
+`windows/transition_observer.py` 供独立验收驱动使用，不是给最终用户运行的安装命令。在各自可信的构建环境，先按上文暂存 A、B 两个候选，独立记录各自完整提交号、安装包、`windows-output/bundle/Dottttt/Dottttt.exe` 以及该提交两个普通入口原件（`assistant_web.html`、`web.html`）的 SHA-256。不要用安装后的文件反填预期摘要。两个提交、两个安装包及两个执行文件均须不同；只换包装或修改标签不算。
 
-驱动传入两份 `Build(root, commit, installer_sha, exe_sha)` 和一次性临时目录，创建 `TransitionObserver(scratch, a, b)`。安装目标为夹具新分配的 `app_dir`，合成 LOCALAPPDATA 为 `profile`。驱动另行完成实际安装、启动和退出：在 A 用夹具的 `title`、`message`、`memory` 创建一个会话、一条用户消息与多行记忆；在 B 增加 `marker` 记忆；回退后不再补录。每次应用完全退出后，仅按顺序调用 `observe("A")`、`observe("B")`、`observe("A")`。失败后本次观察结束，不补造中间记录。
+驱动传入两份 `Build(root, commit, installer_sha, exe_sha, assistant_html_sha, workbench_html_sha)` 和一次性临时目录，创建 `TransitionObserver(scratch, a, b)`。安装目标为夹具新分配的 `app_dir`，合成 LOCALAPPDATA 为 `profile`。驱动另行完成实际安装、启动和退出。每次安装后从 `launch_target(phase)` 获取已核对字节的普通执行文件路径；该方法不启动程序，也不推进观察阶段。它会检查独立构建目录、安装目录下的执行文件和两个 `_internal` 页面，退出后 `observe(phase)` 再校验一次。两个页面可能在两版本间相同；若不同，不能把 B 页面留在回退到 A 的目录内。启动前与退出后的采样不证明运行中页面一直不变，也不验证整个 onedir 目录。合成数据步骤：在 A 用夹具的 `title`、`message`、`memory` 创建一个会话、一条用户消息与多行记忆；在 B 增加 `marker` 记忆；回退后不再补录。每次应用完全退出后，仅按顺序调用 `observe("A")`、`observe("B")`、`observe("A")`。失败后本次观察结束，不补造中间记录。
 
 夹具读取目标执行文件的实际字节，以及同一合成数据库的关机快照；不接受自填 JSON 代替采样。它不运行或下载安装程序，不证明记录由哪个进程写入、安装程序真实执行、附件导出保持一致或签名有效。便携测试使用假安装包字节与真实合成 SQLite 记录；即使三个快照一致，也**不能**据此将 Windows 升级回退或 Win11 标准用户验收标记为通过。

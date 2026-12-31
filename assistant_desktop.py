@@ -6600,7 +6600,15 @@ class AssistantWindow:
                     or not self.root.winfo_viewable()):
                 return
             original = (self._attachment_selection_revision, self.compose.get("1.0", "end-1c"))
-        title = simpledialog.askstring("新建会话", "会话标题：", parent=self.root, initialvalue="新会话")
+        title = simpledialog.askstring("新建会话", "会话标题（最多 160 字）：", parent=self.root, initialvalue="新会话")
+        # The service rejects titles longer than 160 code points. Keep the
+        # actual pasted title for correction instead of closing its only editor
+        # and attempting a create which cannot succeed. Cancel still does nothing.
+        while title and len(title.strip()) > 160 and "create" not in self.active:
+            excess = len(title.strip()) - 160
+            title = simpledialog.askstring("修改会话标题",
+                                           f"标题超出 {excess} 字，尚未创建。请修改原文（最多 160 字）：",
+                                           parent=self.root, initialvalue=title)
         if not title or not title.strip() or "create" in self.active:
             return
         if attach_after and (not self._can_start_attachment_thread()
