@@ -1874,9 +1874,9 @@ class OrdinaryKeyboardBrowser(TestCase):
             self.assertEqual(self.fixture.request(self.port, "/api/tasks/" + key)["files"], [])
             self.assertEqual(picker.evaluate("(e) => e.files.length"), 3)
         from evidence.browser.corrected_upload_trace import check_corrected_upload
-        from evidence.browser.corrected_upload_server import FirstUpload
+        from evidence.browser.corrected_upload_server import CorrectedUploads
         picker.set_input_files(originals)
-        with FirstUpload().observe(self.service, key) as host_trace:
+        with CorrectedUploads().observe(self.service, key) as host_trace:
             check_corrected_upload(page, url, upload.click,
                                    lambda: expect(page.locator("#notice")).to_have_text("附件已添加。"),
                                    host_trace=host_trace)

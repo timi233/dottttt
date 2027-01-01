@@ -41,7 +41,7 @@ def check_corrected_upload(page, url, click, assert_notice, *, clock=monotonic, 
             error.add_note("Corrected upload (browser events only; no server/commit conclusion): "
                            + "; ".join(parts))
             if host_trace is not None:
-                error.add_note("Corrected first upload (server): " + host_trace.snapshot(failed=True))
+                error.add_note("Corrected batch (server): " + host_trace.snapshot(failed=True))
             raise
     finally:
         for event, fn in events:
