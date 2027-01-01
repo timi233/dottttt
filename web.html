@@ -24,7 +24,7 @@
 #resultHeading{scroll-margin-top:.5rem}#resultHeading:focus{outline:2px solid #21654d;outline-offset:2px}
 #result:focus-visible,#sourceBody:focus-visible{outline:2px solid #21654d;outline-offset:2px}
 #sourceBody mark{background:#fff0b3;color:#3e2e09}#sourceBody mark:focus{outline:2px solid #21654d;outline-offset:2px}
-#sourceLineForm label{margin:0;font-size:.87rem}#sourceLineNumber{width:6rem;min-height:44px;border:1px solid #98b1a5;border-radius:7px;padding:6px;color:inherit}
+#sourceLineForm label{margin:0;font-size:.87rem}#sourceLineNumber{width:12rem;max-width:100%;min-height:44px;border:1px solid #98b1a5;border-radius:7px;padding:6px;color:inherit}
 #sourceLineForm button{min-height:44px}#sourceLineStatus:empty{display:none}
 #sourceFindForm{margin:8px 0}#sourceFindForm label{margin:0;font-size:.87rem}
 #sourceFindText{flex:1 1 10rem;min-width:0;min-height:44px;border:1px solid #98b1a5;border-radius:7px;padding:6px;color:inherit}
@@ -142,7 +142,7 @@
 <h3 id="sourceName"></h3><button id="sourceClose" class="secondary" type="button">关闭原文</button></div>
 <p id="sourceStatus" class="muted wrap" role="status"></p>
 <form id="sourceLineForm" class="bar" novalidate hidden>
-<label for="sourceLineNumber" id="sourceLineLabel">原文行号</label><input id="sourceLineNumber" type="text" inputmode="numeric" maxlength="6" autocomplete="off" size="6">
+<label for="sourceLineNumber" id="sourceLineLabel">原文行号</label><textarea id="sourceLineNumber" rows="1" inputmode="numeric" enterkeyhint="go" autocomplete="off" spellcheck="false" aria-describedby="sourceLineStatus" placeholder="输入编号或粘贴位置"></textarea>
 <button class="secondary" type="submit" aria-controls="sourceBody">定位</button>
 <span id="sourceLineStatus" class="muted" role="status"></span>
 </form>
@@ -424,6 +424,17 @@ function showSourceFind(text,current,paragraphs){
  form.hidden=false;buttons();
  return ()=>reset(false);  // Numerical location supersedes the find highlight.
 }
+// Work with the intact clipboard value. Single-line inputs and maxlength can
+// silently change two copied labels into a valid, unrelated source position.
+function sourceLocation(raw,word){
+ if(raw.length>64||/[\r\n\u0085\u2028\u2029]/.test(raw))return '';
+ const s=raw.replace(/^[ \u3000]+|[ \u3000]+$/g,'')
+  .replace(/[０-９]/g,c=>String(c.charCodeAt(0)-0xff10));
+ if(/^[1-9][0-9]{0,5}$/.test(s))return s;
+ const match=(word?/^(?:(?:Word )?正文)?第[ \u3000]*([1-9][0-9]{0,5})[ \u3000]*段$/:
+  /^(?:原文)?第[ \u3000]*([1-9][0-9]{0,5})[ \u3000]*行$/).exec(s);
+ return match?match[1]:'';
+}
 function showSourceNavigator(text,current,paragraphs=null,resetFind=null){
  const form=el('sourceLineForm'),number=el('sourceLineNumber'),status=el('sourceLineStatus'),body=el('sourceBody');
  const unit=paragraphs?'段':'行';
@@ -431,8 +442,11 @@ function showSourceNavigator(text,current,paragraphs=null,resetFind=null){
  form.onsubmit=event=>{
   event.preventDefault();
   if(form.hidden||!current())return;
-  const input=number.value.trim();
-  if(!/^[1-9][0-9]{0,5}$/.test(input)){status.textContent='请输入正整数'+unit+'号。';return;}
+  const input=sourceLocation(number.value,!!paragraphs);
+  if(!input){
+   status.textContent='未移动位置。请只输入一个正整数'+unit+'号，或粘贴“'+(paragraphs?'Word 正文第 12 段':'原文第 12 行')+'”这样的单个位置。';
+   return;
+  }
   const range=paragraphs?paragraphs[Number(input)-1]:textLineRange(text,Number(input));
   if(!range){status.textContent=paragraphs?'这份 Word 正文没有第 '+input+' 段。':'这份原文没有第 '+input+' 行。';return;}
   resetFind?.();
@@ -444,13 +458,18 @@ function showSourceNavigator(text,current,paragraphs=null,resetFind=null){
   if(target)body.scrollTop+=target.top-body.getBoundingClientRect().top-body.clientHeight/3;
   status.textContent=(paragraphs?'已定位到 Word 正文第 ':'已定位到原文第 ')+input+' '+unit+'。';
  };
+ number.onkeydown=event=>{
+  if(event.key!=='Enter'||event.defaultPrevented||event.isComposing||event.keyCode===229||
+     event.shiftKey||event.altKey||event.ctrlKey||event.metaKey)return;
+  event.preventDefault();form.requestSubmit();
+ };
  form.hidden=false;
 }
 function clearSourcePreview(){
  ++previewGeneration;previewController?.abort();previewController=null;
  sourceReturn=null;sourceTableSensitive=false;
  const lineForm=el('sourceLineForm');
- lineForm.onsubmit=null;lineForm.hidden=true;el('sourceLineNumber').value='';el('sourceLineStatus').textContent='';
+ lineForm.onsubmit=null;lineForm.hidden=true;el('sourceLineNumber').onkeydown=null;el('sourceLineNumber').value='';el('sourceLineStatus').textContent='';
  el('sourceLineLabel').textContent='原文行号';
  const findForm=el('sourceFindForm'),findInput=el('sourceFindText');
  findForm.onsubmit=null;findForm.hidden=true;findInput.oninput=null;findInput.onkeydown=null;findInput.removeAttribute('aria-invalid');findInput.value='';
@@ -664,7 +683,8 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
 function mixedNumericSuccess(text){
  return typeof text==='string'&&(
   text.endsWith('只合计原文数字，不判断不同原件是否涵盖同一批对象。未调用模型。')||
-  text.endsWith('仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。'));
+  text.endsWith('仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。')||
+  (/^「(?:交货周期|交付周期|交货时长|交付时长|工期)」(?:最短|最长)原文时长(?:（并列 [2-8] 份）)?：附件 [1-8] · /.test(text)&&text.endsWith('\n仅按各原件明确标注的同单位时长排序，不换算时长，不推算到货日期，也不选择供应商。“天”只作原文单位，不推断是否工作日。未调用模型。')));
 }
 function mixedNumericCell(report,file,index){
  // A visible affordance only: the server independently revalidates the
@@ -717,9 +737,7 @@ function drawSources(task,withheld){
   const allowWordTable=mixedWord&&/\.docx$/i.test(file.filename);
   const report=allowWordTable?task.result.text:'';
   const numericWordText=allowWordTable&&typeof report==='string'&&(
-      report.endsWith('只合计原文数字，不判断不同原件是否涵盖同一批对象。未调用模型。')||
-      report.endsWith('仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。')||
-      report.startsWith('未合计：')||report.startsWith('未比较数值：'))?report:null;
+      mixedNumericSuccess(report)||report.startsWith('未合计：')||report.startsWith('未比较数值：'))?report:null;
   btn.setAttribute('aria-controls','sourcePreview');btn.onclick=()=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount,null,null,null,allowWordTable,numericWordText);
   sourceOpeners.push((citation,goBack,xlsx)=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount,citation,goBack,xlsx,allowWordTable,numericWordText));
   li.append(label,btn);

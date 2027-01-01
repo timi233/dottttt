@@ -131,6 +131,16 @@ class _WordTableCitation:
         return f"{self.location}\n字段：{self.field}\n值：{self.value}"
 
 
+def _positive_mixed_rank_report(answer, head, intent):
+    """Check the exact heading and footer of a completed mixed ranking."""
+    from attachment_numeric_comparison import _DURATION_RULE
+    noun = "时长" if intent.duration else "数值"
+    footer = (_DURATION_RULE if intent.duration else
+              "仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。")
+    return (head.startswith(f"「{intent.field}」{intent.edge_label()}原文{noun}")
+            and answer.endswith(footer))
+
+
 def _word_table_citations(answer, manifest, instruction):
     """Discover only exact positive mixed-field lines; not an authorization."""
     from literal_fields import natural_field_intent
@@ -157,9 +167,7 @@ def _word_table_citations(answer, manifest, instruction):
                         and head.startswith(f"「{intent.field}」合计：")):
                     return ()
             elif type(intent) is NumericComparison:
-                edge = "最高" if intent.highest else "最低"
-                if not (answer.endswith("仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。")
-                        and head.startswith(f"「{intent.field}」{edge}原文数值")):
+                if not _positive_mixed_rank_report(answer, head, intent):
                     return ()
             else:
                 return ()

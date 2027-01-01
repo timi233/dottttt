@@ -551,7 +551,7 @@ function mountAttachmentPanel() {
     options.replaceChildren(...files.map((item, index) => {
       const choice = document.createElement('button');
       choice.type = 'button';
-      choice.textContent = label(item, index);
+      choice.textContent = '移除' + label(item, index);
       choice.addEventListener('click', () => {
         if (!stillCurrent(choice, item, index)) return;
         pendingPicker = null;

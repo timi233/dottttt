@@ -78,8 +78,25 @@ class CorrectSlot(unittest.TestCase):
             b.expect("!q('attachment-upload').hidden&&q('attachment-files').children.length===3", "three originals selected")
             b.expect("q('attachment-correction')?.getClientRects().length", "a user can correct just one of three files without starting over")
             b.activate("#attachment-correction summary")
+            # At large type a person can reach a removal choice after its
+            # group instruction has scrolled away. The focused, visible button
+            # must name its own action, not just the file (which also appears
+            # in the adjacent replacement and reordering groups).
+            for width,height in ((320,568),(390,844)):
+                b.size(width,height)
+                b.act("window.lastRemove=q('attachment-remove-options').lastElementChild;"
+                      "lastRemove.focus();lastRemove.scrollIntoView({block:'start'})")
+                b.expect("q('attachment-remove-options').previousElementSibling.getBoundingClientRect().bottom<0&&"
+                         "document.activeElement===lastRemove&&lastRemove.getBoundingClientRect().top>=-1&&"
+                         "lastRemove.getBoundingClientRect().bottom<=innerHeight",
+                         "focused file action visible with its group instruction off-screen")
+                self.assertEqual(ui.read("lastRemove.innerText","visible action on focused attachment"),
+                                 "移除第 3 份 · 说明.log（5 字节）",
+                                 "a filename alone does not tell the reader this action removes it")
+                self.assertEqual(self.counts(task),(0,0,1,0))
+            b.size(320,568)
             choices = ui.read("[...q('attachment-remove-options').children].map(n=>n.innerText)", "visible distinct choices")
-            self.assertEqual(choices,["第 1 份 · 来源清单.txt（5 字节）", "第 2 份 · 来源清单.txt（6 字节）", "第 3 份 · 说明.log（5 字节）"])
+            self.assertEqual(choices,["移除第 1 份 · 来源清单.txt（5 字节）", "移除第 2 份 · 来源清单.txt（6 字节）", "移除第 3 份 · 说明.log（5 字节）"])
             b.expect("q('attachment-remove-options').scrollWidth<=q('attachment-remove-options').clientWidth&&"
                      "[...q('attachment-remove-options').children].every(n=>n.getBoundingClientRect().height>=44)",
                      "choices wrap at 320px and 200% text")
@@ -93,7 +110,7 @@ class CorrectSlot(unittest.TestCase):
             b.expect("q('attachment-files').children.length===3&&reads===0","an old detached action cannot remove another selection")
             b.activate("#attachment-correction summary")
             choices = ui.read("[...q('attachment-remove-options').children].map(n=>n.innerText)", "retained original and appended correction")
-            self.assertEqual(choices,["第 1 份 · 来源清单.txt（5 字节）", "第 2 份 · 说明.log（5 字节）", "第 3 份 · 替换.txt（6 字节）"])
+            self.assertEqual(choices,["移除第 1 份 · 来源清单.txt（5 字节）", "移除第 2 份 · 说明.log（5 字节）", "移除第 3 份 · 替换.txt（6 字节）"])
             b.activate("#attachment-correction summary")
             b.expect("!q('attachment-upload').hidden&&!q('attachment-correction').open&&reads===0&&"
                      "d.value==='留给同一对话的草稿'","folding choices does not stage, send, or clear drafts")

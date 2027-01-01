@@ -37,6 +37,7 @@ case "${1:-relay-draft}" in
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
   workbench-source-reading-intent) module=evidence.browser.check_workbench_source_reading_intent_webkit ;;
   workbench-source-locator-handoff) module=evidence.browser.check_workbench_source_locator_handoff_webkit ;;
+  workbench-copied-location) module=evidence.browser.check_copied_original_location_webkit ;;
   workbench-fragment-destination) module=evidence.browser.check_workbench_fragment_destination_webkit ;;
   manual-relation-exact-keys) module=evidence.browser.check_manual_relation_exact_keys_webkit; fixture_python="$(type -P python3)" ;;
   workbench-full-instruction) module=evidence.browser.check_workbench_full_instruction_webkit ;;
@@ -79,6 +80,7 @@ case "${1:-relay-draft}" in
   chat-compose-identity) module=evidence.browser.check_chat_compose_identity_webkit ;;
   live-conversation) module=evidence.browser.check_live_conversation_webkit ;;
   history-check-overlap) module=evidence.browser.check_history_check_overlap_webkit ;;
+  history-reader-return) module=evidence.browser.check_history_reader_return_webkit ;;
   history-arrival-jump) module=evidence.browser.check_history_arrival_jump_webkit ;;
   history-selection-epoch) module=evidence.browser.check_history_selection_epoch_webkit ;;
   workbench-create-late-edit) module=evidence.browser.check_workbench_create_late_edit_webkit ;;
@@ -242,6 +244,7 @@ case "${1:-relay-draft}" in
   numeric-word-source) module=evidence.browser.check_numeric_word_source_webkit ;;
   numeric-xlsx-source) module=evidence.browser.check_numeric_xlsx_source_webkit ;;
   inline-numeric-xlsx) module=evidence.browser.check_inline_numeric_xlsx_webkit ;;
+  duration-source) module=evidence.browser.check_duration_source_webkit ;;
   inline-excel-identity) module=evidence.browser.check_inline_excel_identity_webkit ;;
   mixed-field-values) module=evidence.browser.check_mixed_field_values_webkit ;;
   mixed-single-field-values) module=evidence.browser.check_mixed_single_field_values_webkit ;;

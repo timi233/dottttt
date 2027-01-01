@@ -128,7 +128,11 @@ class ReminderCreate(DashboardPollWebKit):
             self.b.expect("document.querySelector('#reminderReviewPending').hidden&&"
                           "document.querySelector('#notice').textContent.includes('已按原编号核对')&&"
                           f"!sessionStorage.getItem({json.dumps(KEY)})", "matching terminal receipt not accepted")
-            self.cancelled(record);self.expect_fields("","")
+            # The editor was independently filled after reload. Checking the old
+            # plan cannot claim or erase this draft, even when text/time match.
+            self.cancelled(record);self.expect_fields(TEXT,TIME)
+            self.b.expect("document.querySelector('#notice').textContent.includes('尚未提交')",
+                          "same-valued new draft was misreported as saved")
             for conflict in ("missing",{"text":"different"},{"due_at":"2098-01-01T00:00:00.000000+00:00"},
                              {"created_at":"2098-01-01T00:00:00.000000+00:00"}, {"state":"fired","cancelled_at":None}):
                 overview=conflict;self.poll();self.cancelled(record)
@@ -165,10 +169,52 @@ class ReminderCreate(DashboardPollWebKit):
             self.click_submit()
             self.b.expect("document.querySelector('#notice').textContent.includes('提醒已设定')&&"
                           "document.querySelector('#reminderReviewPending').hidden","new distinct reminder not confirmed")
+            self.expect_fields("", "")  # accepted fresh POST clears body and time together
         first,second=writes
         self.assertNotEqual(first["id"],second["id"])
         self.assertEqual((first["text"],first["due_at"]),(second["text"],second["due_at"]))
         self.assertEqual({r["id"]:r for r in self.api.request(BASE)["reminders"]},{r["id"]:r for r in writes})
+
+    def verify_unchanged_or_retyped_draft(self, retype):
+        self.fill(text="核对清单\n准备两份材料")
+        writes, reads = [], []
+        original = Handler.reply
+        def record(handler, status, body, html=False):
+            if handler.server is self.srv:
+                if handler.command == "POST" and handler.path == ROUTE:
+                    self.assertEqual(status, 200); writes.append(body)
+                    handler.connection.shutdown(socket.SHUT_RDWR); handler.close_connection=True; return
+                if handler.command == "GET" and handler.path.startswith(ROUTE+"/"):
+                    reads.append(handler.path)
+            return original(handler, status, body, html)
+        with patch.object(Handler, "reply", record):
+            self.click_submit()
+            self.b.expect("$('notice').textContent.includes('提醒保存未确认')&&!$('remForm').querySelector('button').disabled",
+                          "durable reminder with lost response was not marked uncertain")
+            [created] = writes
+            self.pending(created)
+            if retype:
+                # User reconsiders, then independently types a fresh draft that
+                # happens to have the same canonical contents as the saved row.
+                self.fill("另一条临时草稿", "2099-07-02T12:30")
+                self.fill("核对清单\n准备两份材料", TIME)
+                self.b.act("$('remText').setSelectionRange(1,4)")
+            self.b.act("$('reminderReviewCheck').click()")
+            self.b.expect("$('reminderReviewPending').hidden&&$('notice').textContent.includes('已按原编号核对')",
+                          "exact readback failed")
+            self.expect_fields("核对清单\n准备两份材料" if retype else "", TIME if retype else "")
+            if retype:
+                self.b.expect("$('remText').selectionStart===1&&$('remText').selectionEnd===4&&"
+                              "$('notice').textContent.includes('尚未提交')", "new draft or selected text lost")
+        self.assertEqual(reads,[ROUTE+"/"+created["id"]+"/epoch/"+self.srv.assistant._memory_create_epoch])
+        self.assertEqual(self.srv.assistant.store.reminders(),[created])
+        self.assertEqual(len(writes),1)
+
+    def test_exact_check_clears_entire_untouched_multiline_original(self):
+        self.verify_unchanged_or_retyped_draft(False)
+
+    def test_exact_check_preserves_retyped_same_multiline_draft(self):
+        self.verify_unchanged_or_retyped_draft(True)
 
     def test_missing_exact_id_never_reposts_even_with_original_editor(self):
         self.fill();writes=[];reads=[]
@@ -224,6 +270,8 @@ if __name__=="__main__":
     private_display()
     names=("test_lost_create_reload_exact_check_and_terminal_overview_conflicts",
            "test_explicit_abandon_does_not_cancel_and_identical_new_create_is_distinct",
+           "test_exact_check_clears_entire_untouched_multiline_original",
+           "test_exact_check_preserves_retyped_same_multiline_draft",
            "test_missing_exact_id_never_reposts_even_with_original_editor",
            "test_late_exact_receipt_releases_form_and_preserves_new_editor_despite_list_loss")
     raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(ReminderCreate(n) for n in names)).wasSuccessful())

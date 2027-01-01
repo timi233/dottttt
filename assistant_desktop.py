@@ -25,7 +25,7 @@ from assistant_store import OFFLINE, MEMORY_CHANGED, MEMORY_SERVICE_CHANGED, PRO
 from approved_action import (KIND as _MARKDOWN_KIND, _binding as _markdown_binding,
                              _receipt_state as _markdown_receipt_state, _text as _markdown_text, markdown_title)
 from desktop import (EXTENSIONS, LIMIT, ClientError, LocalAPI, _WordTableCitation, _word_table_citations, _word_table_source_text,
-                     incomplete_field_listing_label)
+                     incomplete_field_listing_label, _positive_mixed_rank_report)
 from docx_evidence import read_docx
 from inbox import _filename
 from literal_fields import _unsafe
@@ -363,9 +363,7 @@ def _mixed_numeric_xlsx_citations(answer, manifest, instruction):
                 or not answer.endswith("只合计原文数字，不判断不同原件是否涵盖同一批对象。未调用模型。")):
             return ()
     elif type(intent) is NumericComparison:
-        edge = "最高" if intent.highest else "最低"
-        if (not head.startswith(f"「{intent.field}」{edge}原文数值")
-                or not answer.endswith("仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。")):
+        if not _positive_mixed_rank_report(answer, head, intent):
             return ()
     else:
         return ()
@@ -2890,8 +2888,8 @@ class AssistantWindow:
             for widget in (box, detail):
                 widget.bind("<Configure>", fit_record_list, add="+")
                 widget.bind("<Map>", fit_record_list, add="+")
-        if key in ("reminders", "followups", "alerts"):
-            # Navigate from the chosen plan to its read-only text, not the
+        if key in ("memory", "reminders", "followups", "alerts"):
+            # Navigate from the chosen record to its read-only text, not the
             # scrollbar. Tab must also leave a Text widget without editing it.
             detail.configure(takefocus=True, exportselection=False)
             detail.vbar.configure(takefocus=False)
@@ -5841,9 +5839,9 @@ class AssistantWindow:
             detail.configure(state="normal")
             detail.delete("1.0", "end")
             detail.insert("end", value)
-            if key == "reminders" or notice_changed:
-                # Open a new plan or a different notification at its beginning,
-                # not at Tk's post-insert end mark. Same-notice polls stay put.
+            if key in ("memory", "reminders") or notice_changed:
+                # Start a newly rendered record at its beginning, not Tk's
+                # post-insert end mark. Unchanged notes stay put across polls.
                 detail.mark_set("insert", "1.0")
                 detail.yview_moveto(0)
             detail.configure(state="disabled")

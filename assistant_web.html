@@ -556,7 +556,8 @@ function inlineNumericXlsxCitations(item){
  if(item.inline!==true||item.state!=='complete'||detail?.state!=='complete'||detail.source==='feishu'||
     detail.batch_id!==item.task_id||result?.mode!=='literal-fields'||typeof text!=='string'||
     !(text.endsWith('只合计原文数字，不判断不同原件是否涵盖同一批对象。未调用模型。')||
-      text.endsWith('仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。'))||
+      text.endsWith('仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。')||
+      (/^「(?:交货周期|交付周期|交货时长|交付时长|工期)」(?:最短|最长)原文时长(?:（并列 [2-8] 份）)?：附件 [1-8] · /.test(text)&&text.endsWith('\n仅按各原件明确标注的同单位时长排序，不换算时长，不推算到货日期，也不选择供应商。“天”只作原文单位，不推断是否工作日。未调用模型。')))||
     !Array.isArray(files)||files.length<2||files.length>8||!Array.isArray(detail.files)||detail.files.length!==files.length||
     !files.every((f,i)=>f&&validChatFileName(f.filename)&&validDigest(f.sha256)&&
         detail.files[i]?.filename===f.filename&&detail.files[i]?.sha256===f.sha256))return [];
@@ -2498,6 +2499,36 @@ function savedActive(){try{return localStorage.getItem('dottttt.assistant.active
 // that read on a healthy snapshot, never select() again or change a draft.
 let failedHistory=null;
 let historySelectionGeneration=0,retiredHistoryThread=null;
+// Keep only in-page IDs and a pixel offset for recently visited scrollback.
+// The page still reads the selected history normally; a bookmark cannot open it.
+const parkedReaders=new Map();
+function parkHistoryReader(){
+ const seen=renderedHistory,box=$('messages'),rows=seen?.messages;
+ if(!messageKey||!isTaskId(active)||seen?.thread!==active||retiredHistoryThread===active||
+    seen.epoch!==state.memory_create_epoch||!Array.isArray(rows)||rows.length!==box.children.length)return;
+ parkedReaders.delete(active);
+ if(!rows.length||box.scrollHeight-box.clientHeight-box.scrollTop<=1)return;
+ const top=box.getBoundingClientRect().top+box.clientTop;
+ // Locate the first intersecting bubble without walking every long history.
+ let lo=0,hi=rows.length;
+ while(lo<hi){const i=lo+Math.floor((hi-lo)/2);
+  if(box.children[i].getBoundingClientRect().bottom<=top)lo=i+1;else hi=i}
+ if(!isTaskId(rows[lo]?.id)||!isTaskId(rows.at(-1)?.id))return;
+ const offset=top-box.children[lo].getBoundingClientRect().top;
+ parkedReaders.set(active,{epoch:seen.epoch,anchor:rows[lo].id,offset,tail:rows.at(-1).id});
+ if(parkedReaders.size>12)parkedReaders.delete(parkedReaders.keys().next().value);
+}
+function restoreHistoryReader(id,rows,epoch){
+ const mark=parkedReaders.get(id);parkedReaders.delete(id);
+ if(!mark||mark.epoch!==epoch||!Array.isArray(rows)||!rows.every(m=>m?.thread_id===id))return;
+ const at=rows.findIndex(m=>m.id===mark.anchor),last=rows.findIndex(m=>m.id===mark.tail);
+ const box=$('messages'),bubble=at>=0&&box.children[at];
+ if(!bubble||last<at||box.children.length!==rows.length)return;
+ const rect=bubble.getBoundingClientRect(),top=box.getBoundingClientRect().top+box.clientTop;
+ box.scrollTop+=rect.top-top+Math.min(mark.offset,Math.max(0,rect.height-1));
+ // Newer messages can still be reached explicitly without losing the passage.
+ if(last+1<rows.length){box.children[last+1].dataset.incomingStart='';$('jumpIncoming').hidden=false}
+}
 function paintRetiredHistorySelection(){
  clearIncomingJump();
  $('historySyncStatus').textContent=messageKey?
@@ -2507,7 +2538,7 @@ function paintRetiredHistorySelection(){
 function retireHistorySelection(){
  // An observed service transition retires the selection's read authority,
  // even if the same conversation ID and prior epoch later return.
- ++historySelectionGeneration;
+ ++historySelectionGeneration;parkedReaders.clear();
  failedHistory=null;
  retiredHistoryThread=active;
  if(!active)return;
@@ -2531,7 +2562,7 @@ async function recoverHistory(){
   if(!Array.isArray(d?.messages)||!d.messages.every(m=>m?.thread_id===id)){
    $('messages').replaceChildren(tag('p','未能读取会话记录。','empty'));return;
   }
-  failedHistory=null;msgList(d.messages,true,epoch);
+  failedHistory=null;msgList(d.messages,true,epoch);restoreHistoryReader(id,d.messages,epoch);
  }catch(e){
   if(current()){
    $('messages').replaceChildren(tag('p','未能读取会话记录。','empty'));
@@ -2563,7 +2594,7 @@ $('newDraft').onclick=()=>{
 };
 async function select(id,focus=false,source=null){
  if(sending||threadBusy)return;
- clearIncomingJump();retiredHistoryThread=null;
+ parkHistoryReader();clearIncomingJump();retiredHistoryThread=null;
  moveChatComposer(id);active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);resetTracked();resetLinkedTasks();draw();
  const rev=++historyVersion,readEpoch=state.memory_create_epoch,readGeneration=historySelectionGeneration;failedHistory=null;
  const current=()=>rev===historyVersion&&active===id&&state.memory_create_epoch===readEpoch&&
@@ -2577,7 +2608,9 @@ async function select(id,focus=false,source=null){
  if(focus&&!source)$('prompt').focus();
  try{const d=source??await api('/threads/'+encodeURIComponent(id));
  if(!current())return;msgList(Array.isArray(d.messages)?d.messages:[],true,readEpoch);
+ if(!source)restoreHistoryReader(id,d.messages,readEpoch);
  if(source){
+  parkedReaders.delete(id);
   const anchor=$('messages').querySelector('[data-message-id="'+source.messageId+'"]');
   if(anchor){
    anchor.tabIndex=-1;anchor.focus({preventScroll:true});anchor.scrollIntoView({block:'center',inline:'nearest'});
@@ -3032,6 +3065,10 @@ function loadReminderPointer(){
  return loadReviewPointer(reminderArea);
 }
 let reminderPointer=loadReminderPointer(),reminderNote='';
+// A saved digest proves a record, not ownership of a fresh editor. Reloads
+// and user edits (even retyping identical text/time) start a new draft.
+let reminderOriginalEditor=null;
+$('remForm').addEventListener('input',()=>{reminderOriginalEditor=null});
 function uniqueLocalReminderUTC(time){
  // datetime-local is a wall clock, not a uniquely identified instant. Date
  // alone normalizes skipped times and picks one side of a repeated time.
@@ -3117,7 +3154,7 @@ function saveReminderPointer(item){
 }
 function clearReminderPointer(){
  try{sessionStorage.removeItem(reviewKey(reminderArea))}catch{/* stale pointer can only be read again */}
- reminderPointer=null;reminderNote='';
+ reminderPointer=null;reminderOriginalEditor=null;reminderNote='';
 }
 async function exactReminderReceipt(item,row){
  if(!reminderRowValid(row)||row.id!==item.id)return false;
@@ -3153,7 +3190,7 @@ async function reminderOperation(form,payload,checking){
   if(checking)noteReminder('本机服务已变化或暂未核实，不能确认原提醒保存；不会重新提交。');
   else say('本机服务已变化或暂未核实，未创建提醒。');return;
  }
- const fields=Array.from(form.querySelectorAll('input')),values=fields.map(f=>f.value);
+ const fields=Array.from(form.querySelectorAll('input,textarea')),values=fields.map(f=>f.value);
  const submit=form.querySelector('button'),label=submit.textContent;
  let edited=false,item=reminderPointer;
  const changed=()=>{edited=true};
@@ -3168,6 +3205,7 @@ async function reminderOperation(form,payload,checking){
    }
    item={kind:reminderArea,id,digest,epoch};
    if(!saveReminderPointer(item)){say('浏览器无法保留核对编号；本次没有提交。');return}
+   reminderOriginalEditor=edited?null:item;
    renderKey='';draw();
   }
   noteReminder(checking?'正在只读核对原编号，不会重新提交。':'正在等待本机创建回执，不会重新提交。');
@@ -3181,8 +3219,11 @@ async function reminderOperation(form,payload,checking){
   if(!current()||reminderPointer!==item||!await exactReminderReceipt(item,receipt)){
    noteReminder('本次'+(checking?'读取':'创建回执')+'与原编号或内容时间摘要不匹配；未确认保存，不会重发。');return
   }
-  let matchesEditor=!checking;
-  if(checking&&payload)try{matchesEditor=await reviewDigest(JSON.stringify(reminderProjection(payload)))===item.digest}catch{}
+  let matchesEditor=reminderOriginalEditor===item;
+  if(checking&&matchesEditor){
+   matchesEditor=false;
+   if(payload)try{matchesEditor=await reviewDigest(JSON.stringify(reminderProjection(payload)))===item.digest}catch{}
+  }
   let success=acceptReminderReceipt(item,receipt,epoch,generation);
   if(!success){noteReminder('原提醒回执与列表中的终态冲突，未确认保存；请只读核对原编号，不会重发。');return}
   if(matchesEditor&&!edited&&fields.every((field,i)=>field.value===values[i]))for(const field of fields)field.value='';
