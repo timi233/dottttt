@@ -6613,7 +6613,9 @@ class AssistantWindow:
         self._live_history = None
         def show(doc):
             if self.chat_id == identifier and self.history_number == version:
-                self.write_history(doc.get("messages", []))
+                # A read-only reload should not scroll a selected excerpt away.
+                # Fresh visits/non-prefix replacements still redraw from scratch.
+                self.write_history(doc.get("messages", []), preserve_reader=True)
                 if self.snapshot.get("memory_create_epoch") != epoch or "messages" not in doc:
                     self._live_history = None
                 # A text turn in another conversation must not leave its

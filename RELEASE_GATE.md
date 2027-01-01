@@ -4,13 +4,13 @@
 
 ## 当前候选：能否交付
 
-**仍不能正式交付。** [R219 候选](https://github.com/timi233/dottttt/commit/2c812bbeb4a5277c2c6cc8268507a1cf12c53112) 托管验收已结束（北京时间 2027-01-01）。三平台 Unix 普通源码零失败、双 Linux 开发包通过；Windows 普通源码与已装 Edge 有三项不同失败，不得把后续步骤通过当作全组通过。
+**仍不能正式交付。** [R220 候选](https://github.com/timi233/dottttt/commit/14092fdbe83f30b8ad4ffede64ae403a19cb69ee) 托管验收已结束（北京时间 2027-01-01）。四平台普通源码零失败，R219 三项 Windows 失败用例在 R220 均复验通过；这不证明原延迟根因或全部交付门槛已过。
 
 | 平台 | 已核实 | 仍不能据此认定 |
 | --- | --- | --- |
-| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53125418228/job/164509847424) 2604通过、372条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53125418228/job/164509847381) 2541通过、435条件跳过；安装专项各44项、9条件跳过、0失败。双开发包 [Ubuntu](https://github.com/timi233/dottttt/actions/runs/53125418214/job/164509847135) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53125418214/job/164509846856) A→B→A各199/199。 | Ubuntu/Arch后续专项取消；开发包不等同签名发行或独立实体机验收。 |
-| Windows x64 | [安装组](https://github.com/timi233/dottttt/actions/runs/53125418218/job/164509847119) 安装物核对、安装、合成手机、后续附件/Word步骤通过，独立首条回复2562 ms。 | Edge 30/32，首条消息和任务创建分别超时。[普通源码](https://github.com/timi233/dottttt/actions/runs/53125418218/job/164509847313) 3138项、1972通过、1165条件跳过、1失败：第三份附件重复提交无预期回执。旧首写候选保护仍拒绝；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户或双构建真实回退。 |
-| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53125418228/job/164509847107) 2339通过、784条件跳过；安装专项44项、13条件跳过、0失败，普通作业成功。[冻结包](https://github.com/timi233/dottttt/actions/runs/53125418242/job/164509847165) 持有FD源端4/4。 | 实际 Aqua 选择器 rc=22, posted=0，无签名公证分发验收。 |
+| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53127684521/job/164516907562) 2604通过、372条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53127684521/job/164516907465) 2541通过、435条件跳过；安装专项各44项、9条件跳过、0失败。双开发包 [Ubuntu](https://github.com/timi233/dottttt/actions/runs/53127684465/job/164516906707) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53127684465/job/164516906828) A→B→A各199/199。 | Ubuntu/Arch后续专项取消；开发包不等同签名发行或独立实体机验收。 |
+| Windows x64 | [安装组](https://github.com/timi233/dottttt/actions/runs/53127684469/job/164516907022) 通过，Edge 32/32（前两项均复验通过），手机40/40、会话10/10、Word 3/3，独立首条回复3015 ms；[普通源码](https://github.com/timi233/dottttt/actions/runs/53127684469/job/164516906829) 3138项、1973通过、1165条件跳过、0失败，第三份附件重复回执通过。 | 随后旧首写候选保护仍拒绝（assistant_store.py基线已变）；一次复验不证明历史延迟根因；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户或双构建真实回退。 |
+| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53127684521/job/164516907228) 2339通过、784条件跳过；安装专项44项、13条件跳过、0失败，普通作业成功。[冻结包](https://github.com/timi233/dottttt/actions/runs/53127684515/job/164516907131) 持有FD源端4/4。 | 实际 Aqua 选择器 rc=22, posted=0，无签名公证分发验收。 |
 
 真实 iPhone Safari 同会话续聊、真实模型附件准确率、Win11 标准用户、已安装 Mac 原生归档以及合法签名发行仍是独立门槛；见[五个未放行项](#五个未放行项)。不以模拟设备、条件跳过或开发包代替成品验收。
 

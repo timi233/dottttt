@@ -116,6 +116,51 @@ class NativeTranscriptReading(unittest.TestCase):
         self.assertEqual(self.witness(), before)
         self.assertIs(self.root.focus_get(), self.h)
 
+    def test_toolbar_refresh_keeps_active_excerpt_visible_when_long_reply_arrives(self):
+        # Start at the bottom, with the last visible text selected for copying.
+        # A scroll check alone cannot distinguish this from following the tail.
+        reader = self.h
+        draft = "独立的未发草稿"
+        self.app.compose.insert("1.0", draft)
+        reader.focus_force()
+        reader.mark_set("insert", "end-3c")
+        reader.see("end")
+        self.root.update()
+        reader.event_generate("<Shift-Left>")
+        self.root.update()
+        selected = tuple(map(str, reader.tag_ranges("sel")))
+        self.assertEqual(len(selected), 2)
+        excerpt = reader.get(*selected)
+        self.assertNotEqual(excerpt.strip(), "")
+        self.assertIsNotNone(reader.bbox(selected[0]))
+        self.assertEqual(reader.yview()[1], 1)
+        # Another local client appends to the open conversation.
+        self.api.chat(self.a, "\n".join(f"新到第 {i} 行" for i in range(90)))
+
+        def walk(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from walk(child)
+        refresh = next(w for w in walk(self.root) if w.winfo_class() == "TButton"
+                       and w.cget("text") == "刷新")
+        with patch.object(self.api, "request", wraps=self.api.request) as requests:
+            refresh.invoke()
+            self.settle(lambda: not self.app.active)
+            self.assertIn("新到第 89 行", reader.get("1.0", "end"))
+            self.assertEqual(tuple(map(str, reader.tag_ranges("sel"))), selected)
+            self.assertIsNotNone(reader.bbox(selected[0]), "刷新把正在摘录的文字卷出视野")
+            reader.event_generate("<<Copy>>")
+            self.root.update()
+            self.assertEqual(reader.clipboard_get(), excerpt)
+            self.assertTrue(self.app._latest_button.winfo_viewable())
+            self.app._latest_button.invoke()
+            self.root.update()
+            self.assertEqual(reader.yview()[1], 1)
+            self.assertFalse(reader.tag_ranges("sel"))
+            self.assertTrue(all(len(call.args) == 1 and not call.kwargs.get("data")
+                                for call in requests.call_args_list))
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), draft)
+
     def test_append_keeps_older_reading_position_but_follows_when_at_tail(self):
         before = self.mark_reading()
         self.api.chat(self.a, "新到的本地记录甲")

@@ -41,6 +41,12 @@ CLOCK_ZONE = re.compile(
     r"(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)/[a-z0-9_+/-]+"
     r"|[+-][0-9]", re.I | re.ASCII)
 O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)(半|整|一刻(?:钟)?|三刻(?:钟)?|{NUMBER}分?)?")
+# The scheduler's clock grammar is minute-granular. Match a seconds field
+# at the clock itself (not later in a task): “三点四十五秒” is 15:00:45
+# in an afternoon context, not 15:45 with “秒” left in the reminder.
+SUBMINUTE_CLOCK = re.compile(
+    rf"{NUMBER}(?:点|时)\s*(?:(?:{NUMBER}\s*分|半|[一三]刻(?:钟)?)\s*)?{NUMBER}\s*秒"
+    rf"|{DIGIT}{{1,2}}[:：]{DIGIT}{{2}}[:：]{DIGIT}{{2}}(?!{DIGIT})")
 # Printed en/em dashes (including Chinese double em dash), minus, and
 # slashes and list separators indicate multiple instants only when followed
 # by a second clock. A separator inside the task or a path stays literal.
@@ -197,6 +203,7 @@ REASONS = {
     "clock_ambiguous": "请说明上午或下午，或改用明确的 24 小时时间。",
     "date_invalid": "这个日期不存在，请核对日期。",
     "weekday_mismatch": "日期和括号中的星期不一致。请核对后重新给出日期和时间；未安排提醒。",
+    "minute_precision_required": "这项提醒只能设到分钟，不会取整。请去掉秒数，明确选择要提醒的那一分钟；未安排提醒。",
     "clock_invalid": "这不是有效的时刻，请核对小时、分钟和上午／下午。",
     "future_time_required": "这个时间已经过去，请说一个将来的时间。",
     "local_clock_gap_or_fold": "这个本地时刻有夏令时歧义或并不存在，请换一个明确时刻。",
@@ -295,7 +302,10 @@ def _check_weekday_note(raw, day):
     return rest, None
 
 
-def _clock_tail(raw, day=None):
+def _clock_tail(clock, day=None):
+    if SUBMINUTE_CLOCK.match(clock.string, clock.start()):
+        return "", "", "minute_precision_required"
+    raw = clock.string[clock.end():]
     suffix = MERIDIEM.match(raw)
     rest = raw[suffix.end():] if suffix else raw
     if day is not None:
@@ -414,7 +424,7 @@ def _time_prefix(text, now, tz):
     clock = colon or O_CLOCK.match(rest)
     if not clock:
         return None, rest, "date_time_required"
-    meridiem, tail, reason = _clock_tail(rest[clock.end():], day)
+    meridiem, tail, reason = _clock_tail(clock, day)
     if reason:
         return None, tail, reason
     hour, minutes, reason = _clock_values(clock, colon, period, implied, meridiem)
@@ -472,7 +482,7 @@ def _recurring_rule_preview(text, tz):
     clock = colon or O_CLOCK.match(rest)
     if not clock:
         return None
-    meridiem, tail, reason = _clock_tail(rest[clock.end():])
+    meridiem, tail, reason = _clock_tail(clock)
     if reason:
         return _clarify("reminder", reason)
     if not reminder:

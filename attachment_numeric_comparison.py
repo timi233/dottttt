@@ -19,6 +19,17 @@ _EN = re.compile(
     rf"(?P<edge>lowest|highest) (?:(?:numeric )?value (?:for|of) )?(?P<field>{_NAT_QUOTED.pattern})",
     re.I | re.ASCII,
 )
+# Shortest/longest applies only to an explicitly named duration, not a date,
+# a deadline, a best supplier, or a period inferred from two dates.
+_DURATION_FIELD = r"交货周期|交付周期|交货时长|交付时长|工期"
+_DURATION_QUESTION = re.compile(
+    rf"(?:请问[，, ]*)?(?:{_ZH_FILES}[里中][，, ]*)?哪(?:一)?份(?:附件|文件)的"
+    rf"(?:「(?P<quoted>{_DURATION_FIELD})」|(?P<plain>{_DURATION_FIELD}))"
+    r"(?P<edge>最短|最长)[？?]?",
+)
+_DURATION_RULE = ("仅按各原件明确标注的同单位时长排序，不换算时长，不推算到货日期，也不选择供应商。"
+                  "“天”只作原文单位，不推断是否工作日。未调用模型。")
+
 # An explicit ordering is the same complete comparison, not a new source
 # selection. Require a count and one quoted field; do not drop qualifiers.
 _ORDER_QUERIES = (
@@ -34,6 +45,10 @@ _RULES = ("仅对照平铺 TXT、LOG 或 MD 中逐行书写的“字段：值”
           "只接受十进制数值，比较时忽略合法的千位逗号；单位须完全相同或全部未标注。"
           "不推断或换算单位、币种、税费和口径，不判断哪份有效或更值得选。未调用模型。")
 _INTEGER = r"(?:0|[1-9][0-9]{0,14}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})"
+_DURATION_VALUE = re.compile(
+    rf"(?P<number>{_INTEGER}(?:\.[0-9]{{1,8}})?) *(?:个 *(?=工作日|自然日|日历天|小时))?"
+    r"(?P<unit>工作日|自然日|日历天|小时|天)"
+)
 # Only explicit uppercase currency codes used by the existing suffix grammar.
 _ISO_CODES = ("CNY", "USD", "EUR", "GBP")
 _ISO = "|".join(_ISO_CODES)
@@ -186,6 +201,9 @@ class NumericComparison(EvidencePacket):
         text = instruction.strip(" \t\r\n\u3000")
         if len(text) > 256 or _unsafe(text):
             return None
+        if match := _DURATION_QUESTION.fullmatch(text):
+            return cls(match["plain"] or match["quoted"], _source_count(match["count"]),
+                       match["edge"] == "最长", duration=True)
         total = CountTotal.parse(text)
         if total is not None:
             return total
@@ -208,13 +226,38 @@ class NumericComparison(EvidencePacket):
                 raise ValueError(_HELP) from None
         return None
 
-    def __init__(self, field, source_count, highest):
+    def __init__(self, field, source_count, highest, *, duration=False):
         super().__init__(field, source_count)
         folded = field.casefold()
         if (folded in _RESERVED or "版本" in field or "日期" in field
                 or re.search(r"\b(?:versions?|revisions?|dates?)\b", folded)):
             raise ValueError(_HELP)
         self.highest = highest
+        self.duration = duration
+
+    def quantity(self, value):
+        if not self.duration:
+            return _quantity(value)
+        # Never infer a missing unit or convert business days to calendar days.
+        # 个 is a classifier, not a change of unit; the original is retained.
+        if match := _DURATION_VALUE.fullmatch(value):
+            return Decimal(match["number"].replace(",", "")), (None, match["unit"])
+        return None
+
+    def invalid_quantity(self):
+        if self.duration:
+            return "时长须有单一非负数值和明确时间单位；不采用约数、区间或日期。"
+        return "数值或单位格式不支持。"
+
+    def order_label(self):
+        if self.duration:
+            return "从长到短" if self.highest else "从短到长"
+        return "从高到低" if self.highest else "从低到高"
+
+    def edge_label(self):
+        if self.duration:
+            return "最长" if self.highest else "最短"
+        return "最高" if self.highest else "最低"
 
     def report(self, *, expected):
         try:
@@ -229,9 +272,10 @@ class NumericComparison(EvidencePacket):
             if hit is None:
                 problems.append(row.render(self.field))
                 continue
-            parsed = _quantity(hit.value)
+            parsed = self.quantity(hit.value)
             if parsed is None:
-                problems.append(f"数值或单位格式不支持 · {hit.reference()}\nSHA-256：{hit.digest}")
+                why = self.invalid_quantity().rstrip("。")
+                problems.append(f"{why} · {hit.reference()}\nSHA-256：{hit.digest}")
                 continue
             number, units = parsed
             if reason := _rank_dimension_problem(self.field, number, units):
@@ -243,8 +287,9 @@ class NumericComparison(EvidencePacket):
                 prefix, suffix = units
                 label = f"单位前缀 {prefix}" if prefix else f"单位后缀 {suffix}" if suffix else "未标注单位"
                 problems.append(f"单位不一致 · {label} · {row.witness.reference()}\nSHA-256：{row.sha256}")
+        rules = _DURATION_RULE if self.duration else _RULES
         if problems:
-            return "\n\n".join(["未比较数值：部分原件不满足条件，不对部分附件排名。", *problems, _RULES])
+            return "\n\n".join(["未比较数值：部分原件不满足条件，不对部分附件排名。", *problems, rules])
 
         # Compare Decimal values exactly. Stable ties keep the original
         # manifest order and never manufacture a single best document.
@@ -252,10 +297,11 @@ class NumericComparison(EvidencePacket):
         top = records[0][1]
         winners = [row for row, number, _ in records if number == top]
         best = "、".join(f"附件 {r.attachment}" for r in winners)
-        edge = "最高" if self.highest else "最低"
+        edge = self.edge_label()
+        noun = "时长" if self.duration else "数值"
         tie = "（并列）" if len(winners) > 1 else ""
-        summary = f"「{self.field}」{edge}数值{tie}：{best} · {winners[0].witness.value}（首份原文写法）"
-        order = "从高到低" if self.highest else "从低到高"
+        summary = f"「{self.field}」{edge}{noun}{tie}：{best} · {winners[0].witness.value}（首份原文写法）"
+        order = self.order_label()
         scope = "（全部原文均未标注单位）" if records[0][2] == (None, None) else ""
         summary += f"\n已核对 {expected} 份附件，按{order}列出原文。{scope}"
-        return "\n\n".join([summary, _RULES, *(row.render(self.field) for row, _, _ in records)])
+        return "\n\n".join([summary, rules, *(row.render(self.field) for row, _, _ in records)])

@@ -232,6 +232,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <label for="memLookupLabel" class="fieldlabel">完整标签</label><div class="memory-lookup-entry">
 <textarea id="memLookupLabel" rows="1" required autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" aria-describedby="memLookupHint memTagHint memLookupStatus" placeholder="例如：来信称呼"></textarea>
 <button id="memLookupRun" type="submit">查记忆</button></div>
+<button id="memLookupUseTag" class="quiet wrap" type="button" hidden></button>
 <div class="stack" role="status" aria-live="polite" aria-atomic="true"><p id="memLookupStatus" class="memory-lookup-response"></p>
 <p id="memLookupValue" class="memory-lookup-value wrap" tabindex="0" hidden></p></div>
 </form>
@@ -390,6 +391,7 @@ async function api(path='',data,signal,expectedStatus){
 }
 let memoryLookupVersion=0,memoryLookupController=null,memoryWrites=0,memoryReceipt=0,memoryListReads=0;
 function memoryLookupResult(message='',value=null){
+ const offer=$('memLookupUseTag');offer.hidden=true;offer.textContent='';
  $('memLookupStatus').textContent=message;
  $('memLookupValue').textContent=value??'';
  $('memLookupValue').hidden=value===null;
@@ -404,9 +406,27 @@ function invalidateMemoryLookup(){
 }
 // A single-line input rewrites pasted newlines and maxlength can turn a
 // longer name into a different, valid label. Validate the intact edit.
+// A copied saved record is not a label. Never query its body, or guess
+// between two notes. Offer only the exact visibly delimited local tag.
+function copiedMemoryTag(raw){
+ if(/[\r\n]/.test(raw))return '';
+ const m=/^记忆\[([^\]\r\n]{1,96})\](?:[:：]([^\r\n]*))?$/u.exec(raw.trim());
+ if(!m||m[2]?.includes('记忆['))return '';
+ const label=m[1];
+ return Array.from(label).length<=48&&label===label.normalize('NFC')&&
+  /^[\p{L}\p{N}](?:[\p{L}\p{N} _-]*[\p{L}\p{N}])?$/u.test(label)?label:'';
+}
+function showMemoryLabelProblem(field,problem){
+ clearMemoryLookup(problem);
+ if(!problem){field.removeAttribute('aria-invalid');return}
+ field.setAttribute('aria-invalid','true');
+ const tag=copiedMemoryTag(field.value);
+ if(tag){const offer=$('memLookupUseTag');offer.textContent='只查询标签「'+tag+'」';offer.hidden=false}
+}
 function memoryLabelProblem(raw){
  if(/[\r\n]/.test(raw))return '未查询：标签不能换行。原输入已保留，请只留下要查的一行。';
  const label=raw.trim();
+ if(label.startsWith('记忆['))return '未查询：这里需要标签，不是整条记忆。请只输入方括号内的完整标签。';
  if(!label||label.length>96||Array.from(label).length>48)return '未查询：请输入完整标签，最多 48 字。原输入已保留。';
  return '';
 }
@@ -415,7 +435,7 @@ async function findMemory(){
  const field=$('memLookupLabel'),label=field.value.trim();
  field.focus({preventScroll:true});
  const problem=memoryLabelProblem(field.value);
- if(problem){field.setAttribute('aria-invalid','true');clearMemoryLookup(problem);return}
+ if(problem){showMemoryLabelProblem(field,problem);return}
  field.removeAttribute('aria-invalid');
  const rev=++memoryLookupVersion,controller=new AbortController();
  memoryLookupController=controller;$('memLookupRun').disabled=true;
@@ -5854,8 +5874,14 @@ const labelField=$('memLookupLabel');
 let composingMemoryLabel=false;
 labelField.oninput=()=>{
  const problem=labelField.hasAttribute('aria-invalid')?memoryLabelProblem(labelField.value):'';
- if(!problem)labelField.removeAttribute('aria-invalid');
- clearMemoryLookup(problem);
+ showMemoryLabelProblem(labelField,problem);
+};
+$('memLookupUseTag').onclick=e=>{
+ const button=e.currentTarget,tag=copiedMemoryTag(labelField.value);
+ if(button.hidden||!tag||button.textContent!=='只查询标签「'+tag+'」'||memoryWrites||
+    memoryLookupController||!$('memPanel').open)return;
+ labelField.value=tag;labelField.removeAttribute('aria-invalid');
+ clearMemoryLookup();$('memLookupForm').requestSubmit();
 };
 labelField.addEventListener('compositionstart',()=>{composingMemoryLabel=true});
 labelField.addEventListener('compositionend',()=>{composingMemoryLabel=false});

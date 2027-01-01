@@ -99,5 +99,7 @@ body{margin:0}
 #history-messages{margin:9px 0 0;padding:4px 10px;list-style:none;max-height:40vh;overflow:auto;overscroll-behavior:contain;background:#f2f6f1;border-radius:10px}
 #history-messages li{padding:8px 0}
 #history-messages li+li{border-top:1px solid #d2e2d5}
-#history-messages strong{font-size:.78rem;color:#43614d}
+/* Keep attribution visible inside a long turn. The original label sticks
+   only within its own list item and leaves with that message. */
+#history-messages strong{display:block;position:sticky;top:0;background:#f2f6f1;font-size:.78rem;color:#43614d}
 #history-messages p{margin:2px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}

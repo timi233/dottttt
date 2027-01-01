@@ -758,7 +758,7 @@ def check_mixed_count(request, originals, *, sealed_manifest):
 
 def check_mixed_numeric(request, originals, *, sealed_manifest):
     """Rank raw decimal field values, not guessed currencies or economic suitability."""
-    from attachment_numeric_comparison import NumericComparison, _rank_dimension_problem, _quantity, _unit_key
+    from attachment_numeric_comparison import NumericComparison, _rank_dimension_problem, _unit_key, _DURATION_RULE
 
     if type(request) is not NumericComparison or type(request.highest) is not bool:
         return FieldCheck("unavailable", "")
@@ -780,10 +780,10 @@ def check_mixed_numeric(request, originals, *, sealed_manifest):
     for value, where, (slot, _), kind in confirmed:
         # The numeric cell must itself have a plain signed decimal literal.
         # Never infer its units from a style, a neighbouring field or a date.
-        parsed = (_quantity(value) if kind == "text" or
+        parsed = (request.quantity(value) if kind == "text" or
                   kind == "number" and re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", value) else None)
         if parsed is None:
-            problems.append(where + "：数值或单位格式不支持。")
+            problems.append(where + "：" + request.invalid_quantity())
             continue
         number, units = parsed
         # Identical dollar/yen symbols may represent different currencies.
@@ -801,15 +801,17 @@ def check_mixed_numeric(request, originals, *, sealed_manifest):
                                                         *problems, "未调用模型。"]))
     records.sort(key=lambda record: record[0], reverse=request.highest)
     winners = [r for r in records if r[0] == records[0][0]]
-    edge = "最高" if request.highest else "最低"
+    edge = request.edge_label()
+    noun = "时长" if request.duration else "数值"
     tie = f"（并列 {len(winners)} 份）" if len(winners) > 1 else ""
     best = "；".join(_label(sources[slot - 1]) for _, _, _, _, slot in winners)
-    order = "从高到低" if request.highest else "从低到高"
+    order = request.order_label()
     scope = "全部原文均未标注单位。" if records[0][1] == (None, None) else ""
     return FieldCheck("numeric-compare", "\n".join([
-        f"「{request.field}」{edge}原文数值{tie}：{best}。",
+        f"「{request.field}」{edge}原文{noun}{tie}：{best}。",
         f"已核对 {len(sources)} 份原件，按{order}列出原文。{scope}",
         *(f"{where}：「{request.field}」 = {_quote(value)}" for _, _, where, value, _ in records),
+        _DURATION_RULE if request.duration else
         "仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。",
     ]), _verified_numeric_word_rows(confirmed), _verified_numeric_xlsx_cells(confirmed))
 
