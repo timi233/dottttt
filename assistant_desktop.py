@@ -6230,6 +6230,7 @@ class AssistantWindow:
             widget.bind("<Configure>", fit_height, add="+")
         box.bind("<<ListboxSelect>>", select)
         box.bind("<Return>", open_selected)
+        box.bind("<KP_Enter>", open_selected)
         entry.bind("<Down>", enter_results)
         win.bind("<Escape>", close)
         win.protocol("WM_DELETE_WINDOW", close)

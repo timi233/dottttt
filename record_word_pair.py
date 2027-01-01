@@ -14,7 +14,9 @@ _POLITE = r"(?:请帮我|帮我|请)?"
 _GENERATE = r"生成[ \u3000]*[两2２][ \u3000]*份[ \u3000]*(?ai:word)"
 _DOC = r"(?:[ \u3000]*文档)?"
 _PREFIX = re.compile(_POLITE + _GENERATE)
-_COMMAND = re.compile(_PREFIX.pattern + _DOC + rf"[ \u3000]*[：:][ \u3000]*核对({_NAT_QUOTED.pattern})[。]?")
+# An imperative can separate its document and field clauses with either
+# a colon or comma. Vary only the surrounding horizontal typography.
+_COMMAND = re.compile(_PREFIX.pattern + _DOC + rf"[ \u3000]*[：:,，][ \u3000]*核对[ \u3000]*({_NAT_QUOTED.pattern})[。]?")
 # Swapping the two explicit clauses does not change the requested deliverable.
 # Require the complete literal and a comma: a question about creating documents
 # or a negated request is not an instruction to create them.

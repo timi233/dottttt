@@ -76,6 +76,7 @@ case "${1:-relay-draft}" in
   chat-draft-viewport) module=evidence.browser.check_chat_draft_viewport_webkit ;;
   chat-paragraph-direction) module=evidence.browser.check_chat_paragraph_direction_webkit ;;
   thread-handoff-tail) module=evidence.browser.check_thread_handoff_tail_webkit ;;
+  thread-reader-focus) module=evidence.browser.check_thread_reader_focus_webkit ;;
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;
   thread-create-reading-focus) module=evidence.browser.check_thread_create_reading_focus_webkit ;;
   thread-exact-title) module=evidence.browser.check_thread_exact_title_webkit ;;

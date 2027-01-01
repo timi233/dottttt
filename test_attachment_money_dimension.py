@@ -16,7 +16,7 @@ class MoneyDimension(TestCase):
 
     def test_flat_originals_distinguish_money_from_rate_and_mass(self):
         for label, suffix, expected in (
-            ("金额", " kg", False), ("合同金额", "%", False),
+            ("金额", " kg", False), ("总额", " kg", False), ("总额", " USD", True), ("合同金额", "%", False),
             ("实付金额", " 台", False), ("金额", " CNY", True),
             ("金额", "", True), ("合同金额增长率", "%", True),
         ):
@@ -42,6 +42,9 @@ class MoneyDimension(TestCase):
         with running_service(db) as port:
             for field, values, bad in (
                 ("金额", ("841 kg", "225 kg", "389 kg"), (0,1,2)),
+                ("总额", ("841 kg", "225 kg", "389 kg"), (0,1,2)),
+                ("总额", ("841 USD", "225 USD", "389 USD"), ()),
+                ("总额增长率", ("841‰", "225‰", "389‰"), ()),
                 ("合同金额", ("841 CNY", "225‰", "389 CNY"), (1,)),
                 ("发票金额", ("841 CNY", "225 CNY", "389 CNY"), ()),
                 ("金额变化率", ("841‰", "225‰", "389‰"), ()),

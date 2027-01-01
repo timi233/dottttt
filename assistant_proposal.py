@@ -47,8 +47,12 @@ PAST_MINUTE = rf"过\s*{NUMBER}\s*(?:分钟|分(?=\s|[,，;；。！？!?？]|�
 # minute field. Keep explicit 分 and quarter-hours unambiguous. Restrict
 # the exception to complete, common task-word prefixes, not every 一.
 TASK_ONE_PREFIX = r"一(?:起|同|并|对一)"
+# Numeric locations follow a whole hour without punctuation in speech:
+# 三点二楼开会 is 15:00 on floor 2, not 15:02 with a truncated title.
+NUMBERED_PLACE = re.compile(rf"{NUMBER}(?:号(?:会议室|楼|门|厅|站台)|"
+                            r"楼(?:大厅|会议室|前台|集合|开会|取件))")
 O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)({PAST_MINUTE}|半|整|一刻(?:钟)?|三刻(?:钟)?|"
-                     rf"{NUMBER}分|(?!{TASK_ONE_PREFIX}){NUMBER})?")
+                     rf"{NUMBER}分|(?!{TASK_ONE_PREFIX}|{NUMBERED_PLACE.pattern}){NUMBER})?")
 PAST_UNCLEAR = re.compile(rf"过\s*(?:几\s*(?:分钟?|秒钟?)|一会[儿兒]?|一刻钟?|半个?小时|[0-9０-９零〇一二两三四五六七八九十百]+\s*分)")
 # A revision like “改到周五上午九点” names no week. Never keep the old
 # alarm and save this correction as task text. A noun directly qualified
@@ -318,13 +322,13 @@ def _unique_local(naive, tz):
     return valid[0] if len(valid) == 1 else None
 
 
-def _time_tail(raw):
+def _time_tail(raw, *, allow_place=False):
     raw = raw.lstrip()
     if re.match(rf"^(?:[+-]{DIGIT}{{2}}|[Zz](?![A-Za-z]))", raw):
         return "", "timezone_not_supported"
     tail = raw.strip(SEP)
     alternative = re.sub(r"^(?:和|以及|还有|并在)\s*", "", tail)
-    if (SECOND_CLOCK.match(tail.lstrip()) or tail.startswith(UNCERTAIN_SUFFIX) or (tail and tail[0].isdecimal()) or
+    if (SECOND_CLOCK.match(tail.lstrip()) or tail.startswith(UNCERTAIN_SUFFIX) or (tail and tail[0].isdecimal() and not (allow_place and NUMBERED_PLACE.match(tail))) or
             re.match(rf"(?:到|至)\s*(?:{NUMBER}|上午|下午|晚上|明天)", tail) or
             any(pattern.match(alternative) for pattern in (DATE, DURATION, COLON, O_CLOCK, PERIOD))):
         return tail, "single_time_required"
@@ -356,6 +360,10 @@ def _clock_tail(clock, day=None):
         if (not after_word or after_word[0].isspace() or after_word[0] in SEP
                 or after_word.startswith("提醒") or _time_tail(after_word)[1]):
             raw = after_word
+    # 三点二十楼下 may mean 15:20 downstairs or 15:00 below floor 20.
+    # An explicit 分, room marker, or separator resolves that boundary.
+    if clock.re is O_CLOCK and re.fullmatch(NUMBER, clock[2] or "") and raw.startswith(("楼下", "楼上")):
+        return "", "", "single_time_required"
     if clock.re is O_CLOCK and PAST_UNCLEAR.match(raw):
         return "", "", "single_time_required"
     suffix = MERIDIEM.match(raw)
@@ -378,8 +386,12 @@ def _clock_tail(clock, day=None):
             return "", "", "timezone_not_supported"
     if CLOCK_ZONE.match(zone):
         return "", "", "timezone_not_supported"
+    # Never excuse dangling digits inside a malformed clock (e.g. 三点123楼).
+    # At a whole 点/时 or after an explicit separator/分钟 the boundary is known.
+    allow_place = bool(rest and (rest[0] in SEP or
+                       (clock.re is O_CLOCK and (not clock[2] or clock[0].endswith("分")))))
     if not suffix:
-        tail, reason = _time_tail(rest)
+        tail, reason = _time_tail(rest, allow_place=allow_place)
         return "", tail, reason
     alternative = re.sub(r"^[\s,，;/；／、]*(?:(?:或|还是|以及|和|and|or)\s*)?", "", rest, flags=re.I)
     if MERIDIEM.match(alternative) or rest.lstrip().startswith(("/", "／")):

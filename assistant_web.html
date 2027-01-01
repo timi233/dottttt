@@ -2661,6 +2661,10 @@ const threadDisplayKey=value=>threadSearchText(value).replace(/[ \t\n\r\f]+/g,' 
 function drawThreads(){
  const list=$('threads'),field=$('threadFilter'),focused=list.contains(document.activeElement)?document.activeElement:null,
   epoch=state.memory_create_epoch,sameEpoch=epoch===threadListEpoch;
+ // Scrolling the catalogue does not clear a row's keyboard focus. Only
+ // keep that row in view if it was in view before the catalogue changed.
+ const oldBox=focused&&list.getBoundingClientRect(),oldItem=focused&&focused.getBoundingClientRect(),
+  followFocus=focused&&oldItem.top>=oldBox.top-1&&oldItem.bottom<=oldBox.bottom+1;
  threadListEpoch=epoch;
  const terms=threadSearchText(field.value).trim().split(/\s+/u).filter(Boolean),
   filtered=state.threads.filter(t=>{
@@ -2720,9 +2724,11 @@ function drawThreads(){
   if(!list.contains(focused)||focused.disabled)$('sessions-title').focus({preventScroll:true});
   else{
    if(document.activeElement!==focused)focused.focus({preventScroll:true});
-   const box=list.getBoundingClientRect(),item=focused.getBoundingClientRect();
-   if(item.top<box.top)list.scrollTop+=item.top-box.top;
-   else if(item.bottom>box.bottom)list.scrollTop+=item.bottom-box.bottom;
+   if(followFocus){
+    const box=list.getBoundingClientRect(),item=focused.getBoundingClientRect();
+    if(item.top<box.top)list.scrollTop+=item.top-box.top;
+    else if(item.bottom>box.bottom)list.scrollTop+=item.bottom-box.bottom;
+   }
   }
  }
  syncPhoneHandoff();

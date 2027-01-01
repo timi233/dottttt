@@ -12,7 +12,8 @@ from literal_fields import _NAT_QUOTED, _natural_label, _source_count, _unsafe
 _SAMPLE_RATIOS = frozenset(("合格率", "不合格率", "良品率", "不良率", "通过率"))
 _RATIO_SCALES = {"%": 100, "％": 100, "‰": 1000, "‱": 10000}
 _DURATION_FIELDS = ("交货周期", "交付周期", "交货时长", "交付时长", "工期")
-_PLAIN = _SAMPLE_RATIOS | frozenset((*_DURATION_FIELDS, "报价", "总价", "单价", "总额", "金额", "数量", "设备数量", "库存", "库存量", "人数"))
+_AMOUNT_ALIASES = ("总额", "金额")
+_PLAIN = _SAMPLE_RATIOS | frozenset((*_DURATION_FIELDS, "报价", "总价", "单价", *_AMOUNT_ALIASES, "数量", "设备数量", "库存", "库存量", "人数"))
 _RESERVED = frozenset(label.casefold() for labels in _LABELS.values() for label in labels)
 _FIELD = rf"(?:{_NAT_QUOTED.pattern}|{'|'.join(sorted(_PLAIN))})"
 _ZH = re.compile(
@@ -102,7 +103,7 @@ _CARDINAL_UNITS = {"人数": _PEOPLE_UNITS, "headcount": _PEOPLE_UNITS,
 
 # Exact field names only. Do not mistake a rate/weight derived from a
 # monetary value (e.g. 金额增长率) for a monetary value itself.
-_MONEY_FIELDS = frozenset((*_PRICE_FIELDS, "金额", "总金额", "合同金额", "发票金额", "含税金额",
+_MONEY_FIELDS = frozenset((*_PRICE_FIELDS, *_AMOUNT_ALIASES, "总金额", "合同金额", "发票金额", "含税金额",
                            "未税金额", "付款金额", "应付金额", "实付金额"))
 _MONEY_SUFFIXES = frozenset((None, "元", "万元", "RMB", *_ISO_CODES))
 _PRICE_CURRENCIES = frozenset((*_ISO_CODES, "RMB", "€"))

@@ -300,6 +300,44 @@ class NativeThreadFinder(unittest.TestCase):
         self.assertEqual(self.app.compose.get("1.0", "end-1c"), "只留在 A 的草稿")
         self.assertEqual(self.paths, [])  # already open: no redundant history reload
 
+    def test_keypad_enter_opens_only_reconfirmed_same_title_result(self):
+        if self.root.tk.call("tk", "windowingsystem") != "x11":
+            self.skipTest("distinct X11 keypad Enter")
+        win, query, rows, go = self.show()
+        self.root.update()
+        query.focus_force()
+        self.root.update()
+        query.insert(0, "阶段 BETA")
+        query.event_generate("<Down>")
+        self.root.update()
+        ids = [r["id"] for r in self.app.thread_rows if r["title"].endswith("BETA")]
+        self.assertEqual(len(ids), 2)
+        self.assertIs(win.focus_get(), rows)
+        self.assertEqual(rows.curselection(), (0,))
+        # Selection may change before its detail notification. The first
+        # keypad Enter must repaint, never open the stale same-name result.
+        rows.selection_clear(0, "end")
+        rows.selection_set(1)
+        rows.activate(1)
+        rows.event_generate("<KP_Enter>")
+        self.root.update()
+        self.assertTrue(win.winfo_exists())
+        rows.event_generate("<Tab>")
+        self.root.update()
+        detail = win.focus_get()
+        self.assertEqual(detail.winfo_class(), "Text")
+        self.assertEqual(detail.get("1.0", "1.end"), "会话编号：" + ids[1])
+        detail.event_generate("<ISO_Left_Tab>")
+        self.root.update()
+        self.assertIs(win.focus_get(), rows)
+        self.assertEqual(self.app.chat_id, self.a)
+        self.assertEqual(self.paths, [])
+        rows.event_generate("<KP_Enter>")
+        self.settle(lambda: not win.winfo_exists() and not self.app.active)
+        self.assertEqual(self.app.chat_id, ids[1])
+        self.assertTrue(self.paths)
+        self.assertTrue(all(path.startswith(thread_path(ids[1])) and data is None for path, data in self.paths))
+
     def test_reenter_results_keeps_reviewed_same_title_conversation_in_view(self):
         # A short look back at the search terms must not quietly substitute
         # the first of several identical titles for the one already reviewed.

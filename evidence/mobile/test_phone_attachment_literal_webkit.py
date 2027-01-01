@@ -30,7 +30,7 @@ class ExactReader(unittest.TestCase):
 
     def test_numeric_suffix_and_dash_read_in_the_original_field_direction(self):
         self.read_literals(("منفذ 17-", "Gate 29-"), ("رصيف 28-", "Stand 36-"),
-                           ("east.txt", "west.txt"), direction=True)
+                           ("رصيف 28-.txt", "Stand 36-.txt"), direction=True)
 
     def read_literals(self, fields, values, names, *, direction=False):
         task = self.work.new({"instruction": "查原文字段：" + "、".join(fields), "expected": 2})["batch_id"]
@@ -80,6 +80,28 @@ class ExactReader(unittest.TestCase):
             b.act("window.all=s=>Array.from(document.querySelectorAll(s));"
                   "window.eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);"
                   "window.namesSeen=all('#attachment-files li').map(e=>e.innerText)")
+            if direction:
+                # The review list contains literal basenames, unlike the Chinese
+                # action captions. In an Arabic name, the final Latin extension
+                # belongs to the left of the numeric stem; Latin stays LTR.
+                ui = Input(stack, b)
+                for width in (320, 390):
+                    b.size(width, 568)
+                    coordinates = ui.read("""all('#attachment-files li').map(el=>{
+                        const n=el.firstChild, rect=i=>{const r=document.createRange();
+                            r.setStart(n,i);r.setEnd(n,i+1);const b=r.getBoundingClientRect();
+                            return [b.x+b.width/2,b.y]};
+                        return [rect(n.data.search(/[0-9]/)),rect(n.length-1)]
+                    })""", "digit and extension of each ordered selected filename")
+                    for i, ((digit, yd), (suffix, ys)) in enumerate(coordinates):
+                        self.assertLessEqual(abs(yd - ys), 1)
+                        if i == 0:
+                            self.assertLess(suffix, digit, f"{width}px: Arabic basename extension on wrong side: {coordinates}")
+                        else:
+                            self.assertGreater(suffix, digit, f"{width}px: Latin basename extension on wrong side")
+                    self.assertEqual(ui.read("all('#attachment-files li').map(e=>e.innerText)", "unmodified names"),
+                                     list(names))
+                self.assertEqual(self.counts(task), (0, 0, 1, 0))
             b.activate("#attachment-upload")
             end = monotonic() + 6
             while self.counts(task) != (2, 1, 1, 1) and monotonic() < end:
