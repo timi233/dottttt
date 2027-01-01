@@ -10,7 +10,7 @@ import unicodedata
 _HELP = ("请一次查一个原文片段，例如：哪些附件提到了「延期」？请给出原文。"
          "片段限 1–80 个字符，不筛选版本或执行其他任务。")
 _ZH = re.compile(
-    r"(?:请问[，, ]*)?(?:有)?哪(?:些|一?份|几份|个|几个)(?:附件|文件)(?:里|中)?"
+    r"(?:请问[，, ]*)?(?:有)?(?:哪(?:些|一?份|几份|个|几个)|(?P<file_count>(?:多少|几)份))(?:附件|文件)(?:里|中)?"
     r"有?(?:提到|提及|写到|包含|出现)(?:了|过)? *")
 _ZH_END = re.compile(
     r"[？?]?(?:[，, ]*(?:请)?(?:给出|附上|列出|引用|标明|注明)(?:原文|出处|来源|文件名和行号)[。.]?)?")
@@ -67,10 +67,11 @@ class MentionSearch:
         for prefix, end in ((_ZH, _ZH_END), (_EN, _EN_END)):
             match = prefix.match(text)
             if match:
-                return cls(_phrase(text[match.end():], end))
+                return cls(_phrase(text[match.end():], end), file_count=bool(match.groupdict().get("file_count")))
         return None
 
-    def __init__(self, term):
+    def __init__(self, term, *, file_count=False):
+        self.file_count = file_count
         self.term = term
         self.reports = []
         self.matches = self.skipped = 0
@@ -110,7 +111,10 @@ class MentionSearch:
 
     def report(self):
         header = f"{len(self.reports)} 份附件中，{self.matches} 份原文含「{self.term}」"
-        if self.skipped:
+        if self.skipped and self.file_count:
+            header = (f"{len(self.reports)} 份附件中，至少 {self.matches} 份原文含「{self.term}」，"
+                      f"另有 {self.skipped} 份无法核对，整批确数未知")
+        elif self.skipped:
             header += f"，另有 {self.skipped} 份无法核对"
         note = ("逐行查找相同文字，区分大小写，不查文件名。否定句和示例也会命中；"
                 "未命中不代表没有相关内容。仅列原文，不作事实判断，未调用模型。")

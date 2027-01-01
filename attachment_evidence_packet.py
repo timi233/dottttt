@@ -13,7 +13,7 @@ from inbox import MAX_FILES
 from literal_fields import (
     _CN_NUMBER, _CN_PLAIN_FIELDS, _EN_PLAIN_FIELDS, _Hit, _KEY, _NAT_EN_ASK, _NAT_EN_COUNT,
     _NAT_EN_FILES, _NAT_EN_HEAD, _NAT_EN_SUMMARY, _NAT_QUOTED, _NAT_ZH_START,
-    _NAT_ZH_SUMMARY, _natural_label, _source_count, _unresolved, _unsafe, blank_field_original,
+    _NAT_ZH_SUMMARY, _SHEET_ERROR_TOKENS, _natural_label, _source_count, _unresolved, _unsafe, blank_field_original,
 )
 
 
@@ -226,7 +226,11 @@ def _row(field, entry, position):
                 # Only classify this already-withheld row. _record_parts
                 # excluded controls/line separators; typographic spaces
                 # alone do not mean the author supplied a placeholder.
-                kind = "placeholder" if content.strip() else "blank"
+                token = content.strip()
+                if token in _SHEET_ERROR_TOKENS:
+                    kind = "sheet_error"
+                else:
+                    kind = "placeholder" if token else "blank"
         return EvidenceRow(*source, "conflict" if hits.conflict else "incomplete",
                            conflict_lines=(hits.first.line, hits.second.line) if hits.conflict else None,
                            incomplete_line=incomplete.line if incomplete else None, incomplete_kind=kind)

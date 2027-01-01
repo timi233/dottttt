@@ -70,6 +70,27 @@ class SelectionError(unittest.TestCase):
             bind(wk,"webkit_settings_set_default_font_size",None,c_void_p,c_uint)(settings,32)
             b.expect("getComputedStyle(document.documentElement).fontSize==='32px'","actual 200% font")
             ui=Input(stack,b)
+            # The four-character title and the desktop receipt badge should not
+            # force each other into columns when both cannot fit on one row.
+            for width,size in ((320,16),(320,32),(390,32)):
+                b.size(width,568)
+                bind(wk,"webkit_settings_set_default_font_size",None,c_void_p,c_uint)(settings,size)
+                b.expect(f"innerWidth==={width}&&getComputedStyle(document.documentElement).fontSize==='{size}px'",
+                         "actual narrow viewport and preferred text size")
+                geom=ui.read("""(()=>{
+                  const title=document.querySelector('#attachment-title'),badge=document.querySelector('#attachment-count');
+                  const range=document.createRange();range.selectNodeContents(title);
+                  const text=[...range.getClientRects()],b=badge.getBoundingClientRect();
+                  return {lines:text.length,badge:badge.textContent,below:b.top>=text.at(-1).bottom,
+                    fits:b.left>=0&&b.right<=innerWidth&&text.every(r=>r.left>=0&&r.right<=innerWidth)&&
+                      document.documentElement.scrollWidth<=innerWidth};
+                })()""","actual heading and desktop receipt")
+                print(f"{width}px/{size}px: {geom}",flush=True)
+                self.assertEqual(geom['lines'],1,"the four-character heading fits across the card; do not break it beside the receipt")
+                self.assertEqual(geom['badge'],'0 / 3 已收到')
+                self.assertTrue(geom['fits'])
+                if size==16:self.assertFalse(geom['below'])
+            b.size(320,568)
             b.act("window.q=id=>document.getElementById(id);window.reads=0;const read=File.prototype.arrayBuffer;"
                   "File.prototype.arrayBuffer=function(...args){++reads;return read.apply(this,args)}")
             # A rejected *first* chooser has no staged rows. Wait for the real

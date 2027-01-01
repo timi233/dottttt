@@ -66,9 +66,10 @@ class WordReviewReasons(TestCase):
         # around Excel's whole error token. Values containing that token
         # as only part of a real ID keep their literal spelling, including
         # layout spaces. Same-name originals must remain independent.
-        errors = ("\u00a0#REF!\u00a0", "\u3000#DIV/0!\u202f")
+        errors = ("\u00a0#REF!\u00a0", "\u3000#DIV/0!\u202f", "\u3000#SPILL!\u202f", "#CALC!")
         real = "\u3000#REF!-2027\u00a0"
-        docs = tuple(("负责人：" + v).encode() for v in (*errors, real))
+        values = (*errors, real, "#calc!", "【待确认】")
+        docs = tuple(("备注：同一批原件\r\n负责人：" + v).encode() for v in values)
         with running_service(self.db) as port:
             owner, other = self.thread(port), self.thread(port)
             key, files = self.batch(port, owner, docs=docs)
@@ -88,10 +89,17 @@ class WordReviewReasons(TestCase):
                 self.assertNotIn(error, "".join(report + review), "a spreadsheet error was published as a verified value")
                 self.assertIn(f"附件 {i} · {SAME_NAME}：无法确认可引用的值。", report)
                 action = next(p for p in review if p.startswith(f"附件 {i} · "))
-                self.assertIn("第 1 行仍是占位内容", action)
+                self.assertIn("第 2 行是电子表格错误标记", action)
+                self.assertIn("请核对源表", action)
+                self.assertNotIn("占位", action)
                 self.assertEqual(review[review.index(action)+1], "原件 SHA-256：" + files[i-1]["sha256"])
-            self.assertIn(f"附件 3 · {SAME_NAME} · 第 1 行 · 原文字段值：{real}", report)
-            self.assertFalse(any(p.startswith("附件 3 · ") for p in review))
+            for i, literal in ((5, real), (6, "#calc!")):
+                self.assertIn(f"附件 {i} · {SAME_NAME} · 第 2 行 · 原文字段值：{literal}", report)
+                self.assertFalse(any(p.startswith(f"附件 {i} · ") for p in review))
+            placeholder = next(p for p in review if p.startswith("附件 7 · "))
+            self.assertIn("第 2 行仍是占位内容", placeholder)
+            self.assertNotIn("源表", placeholder)
+            self.assertNotIn("【待确认】", "".join(review + report))
         with patch.object(WordPairRequest, "outputs", side_effect=AssertionError("unexpected rerender")), running_service(self.db) as port:
             for slot, original in enumerate(saved, 1):
                 self.assertEqual(self.slot(port, owner, key, slot)[:2], (200, original))

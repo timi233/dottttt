@@ -24,6 +24,7 @@ WORD_PAIR_TITLES = ("原文核对报告", "待复核清单")
 _INCOMPLETE = {
     "blank": "第 {line} 行的字段值为空",
     "placeholder": "第 {line} 行仍是占位内容，未作为实值",
+    "sheet_error": "第 {line} 行是电子表格错误标记，未作为实值；若来自表格导出，请核对源表再导出",
     "oversize": "第 {line} 行超过单行核对上限，未截取作答",
 }
 _ACTION = {

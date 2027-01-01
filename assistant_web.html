@@ -2651,7 +2651,7 @@ async function select(id,focus=false,source=null){
  }
 }
 function btn(label,fn,cls='quiet'){const b=tag('button',label,cls);b.type='button';b.onclick=fn;return b}
-let threadListEpoch=null;
+let threadListEpoch=null,renderedChatTitleId=null;
 // The finder is a projection of the already-loaded catalogue. It never
 // changes the active thread, persists keywords, or fetches a transcript.
 const threadSearchText=value=>String(value).normalize('NFKC').toLowerCase();
@@ -2728,7 +2728,11 @@ function drawThreads(){
  syncPhoneHandoff();
  $('historySyncBar').hidden=!active;
  const target=state.threads.find(x=>idOf(x)===active);
- $('chatTitle').textContent=target?.title||(active?'当前会话':'开始新的对话');
+ const titleNode=$('chatTitle'),title=target?.title||(active?'当前会话':'开始新的对话');
+ // A catalogue refresh must not replace the text being selected for copying.
+ // Equal titles from different conversations are still different destinations.
+ if(!sameEpoch||renderedChatTitleId!==active||titleNode.textContent!==title)titleNode.textContent=title;
+ renderedChatTitleId=active;
  // The catalogue may be filtered or off-screen while writing. Reuse its exact
  // collision rule without fetching history or treating a caption as identity.
  const targetKey=target&&threadDisplayKey(threadTitle(target));

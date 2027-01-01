@@ -79,6 +79,7 @@ case "${1:-relay-draft}" in
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;
   thread-create-reading-focus) module=evidence.browser.check_thread_create_reading_focus_webkit ;;
   thread-exact-title) module=evidence.browser.check_thread_exact_title_webkit ;;
+  chat-title-selection) module=evidence.browser.check_chat_title_selection_webkit ;;
   thread-list-clock-cost) module=evidence.browser.check_thread_list_clock_cost_webkit ;;
   first-overview-reconnect) module=evidence.browser.check_first_overview_reconnect_webkit ;;
   first-run-composer) module=evidence.browser.check_first_run_composer_webkit ;;

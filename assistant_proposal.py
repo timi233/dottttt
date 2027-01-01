@@ -348,6 +348,14 @@ def _clock_tail(clock, day=None):
     if SUBMINUTE_CLOCK.match(clock.string, clock.start()):
         return "", "", "minute_precision_required"
     raw = clock.string[clock.end():]
+    # 三点钟 is an exact spoken hour, but 三点钟楼集合 names a place.
+    # Consume 钟 only at a visible boundary or before a clock qualifier;
+    # then use the normal ambiguity checks (三点钟左右 is not 15:00).
+    if clock.re is O_CLOCK and clock[0].endswith("点") and raw.startswith("钟"):
+        after_word = raw[1:]
+        if (not after_word or after_word[0].isspace() or after_word[0] in SEP
+                or after_word.startswith("提醒") or _time_tail(after_word)[1]):
+            raw = after_word
     if clock.re is O_CLOCK and PAST_UNCLEAR.match(raw):
         return "", "", "single_time_required"
     suffix = MERIDIEM.match(raw)
