@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from assistant_desktop import BASE
 from assistant_store import AssistantStore
+from evidence.browser.pending_sqlite_commit import PendingCommit
 from evidence.browser.test_keyboard_entry_browser import LostReplyProbe, lose_tracked_turn_reply
 from test_proposal_http import request
 from test_task_alerts import running_httpd
@@ -89,12 +90,14 @@ class OfflineReceiptReadLockControl(TestCase):
                 thread = record["id"]
                 path = BASE + "/threads/" + thread + "/turns"
                 payload = {"id": str(uuid4()), "text": "A single offline receipt."}
-                probe = LostReplyProbe()
+                trace = PendingCommit("lost turn")
+                probe = LostReplyProbe(commit_trace=trace)
                 # Use the actual COMMIT line, not any point inside _tx.
                 lines, first = getsourcelines(AssistantStore._tx.__wrapped__)
                 [commit_line] = [first+i for i, line in enumerate(lines) if line.strip() == "self._db.commit()"]
                 with (lose_tracked_turn_reply(service, thread, commit=True, probe=probe) as wire,
-                      patch("evidence.browser.first_turn_commit_trace.print", create=True) as outcome):
+                      patch("evidence.browser.first_turn_commit_trace.print", create=True) as outcome,
+                      patch("evidence.browser.pending_sqlite_commit.print", create=True) as late):
                     with _reader(uri, thread) as (pipe, (prior, mode)):
                         self.assertEqual((prior, mode), (0, "delete"))
                         self.assertFalse(_pending(uri, thread))  # SHARED permits another reader.
@@ -109,6 +112,9 @@ class OfflineReceiptReadLockControl(TestCase):
                             else:
                                 self.fail("exact POST never observed in COMMIT with new readers blocked")
                             self.assertFalse(future.done())
+                            self.assertRegex(trace.after_failure(), r"^inside commit; cause unknown, commit_ms=[0-9]+$")
+                            self.assertEqual(trace.cpu_snapshot(), "commit worker CPU sample unavailable; cause unknown")
+                            late.assert_not_called()
                             self.assertEqual(probe.admission.after_failure(), "pending; not waiting")
                             self.assertIn("dispatch returned=0, raised=0, server reply statuses=[]", probe.snapshot())
                             self.assertEqual(wire, [("dispatched", payload)])
@@ -120,6 +126,12 @@ class OfflineReceiptReadLockControl(TestCase):
                         future.result(timeout=3)
                     outcome.assert_called_once_with("Lost receipt admission after failed assertion: begin_turn returned",
                                                     flush=True)
+                    self.assertRegex(trace.snapshot(), r"^commit returned, commit_ms=[0-9]+$")
+                    self.assertEqual(len(late.call_args_list), 2)
+                    self.assertRegex(late.call_args_list[0].args[0],
+                                     r"^lost turn after failed gate: commit returned, commit_ms=[0-9]+$")
+                    self.assertEqual(late.call_args_list[1].args,
+                                     ("lost turn after failed gate timing: " + trace.cpu_snapshot(),))
                     status, result = request(port, path + "/" + payload["id"])
                     self.assertEqual(status, 200)
                     turn = result["turn"]

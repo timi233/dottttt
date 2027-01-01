@@ -129,6 +129,52 @@ class PendingCommitTests(TestCase):
                 self.assertNotIn("synthetic private turn", notes + output.getvalue())
                 self.assertNotIn("create after failed gate:", output.getvalue())
 
+    def test_intercepted_create_does_not_claim_same_title_fixture_commit(self):
+        # No Windows time threshold is simulated. Hold only the second real
+        # transaction, then release it before the outer callback sees the error.
+        from evidence.browser import test_keyboard_entry_browser as keyboard
+        path = Path(self.enterContext(TemporaryDirectory())) / "private.sqlite"
+        with running_httpd(path) as service, closing(sqlite3.connect(path)) as reader:
+            port = service.server_port
+            fixture = SimpleNamespace(page=Mock(), port=port, url=f"http://127.0.0.1:{port}",
+                                      workbench_worker=service.workbench.worker, errors=[], service=service)
+            fixture.page.evaluate.return_value = {}
+            probes = {}
+            def probe(label):
+                probes[label] = PendingCommit(label)
+                return probes[label]
+
+            with ThreadPoolExecutor(max_workers=1) as pool, patch.object(keyboard, "PendingCommit", side_effect=probe):
+                def scenario(_, fetching_create):
+                    endpoint, title = "/api/assistant/threads", {"title": "Identical private title"}
+                    code, seed = request(port, endpoint, title)
+                    self.assertEqual(code, 200)
+                    self.assertEqual(probes["create"].snapshot(), "operation not entered")
+                    reader.execute("BEGIN")
+                    reader.execute("SELECT id FROM assistant_threads").fetchall()
+                    try:
+                        with fetching_create():
+                            second = pool.submit(request, port, endpoint, title)
+                            until = monotonic() + 2
+                            while not probes["create"].snapshot().startswith("inside commit;") and monotonic() < until:
+                                sleep(.005)
+                            self.assertFalse(second.done())
+                            raise TimeoutError("controlled fetch failure")
+                    finally:
+                        reader.rollback()
+                        code, actual = second.result(3)
+                        self.assertEqual(code, 200)
+                        self.assertNotEqual(actual["id"], seed["id"])
+
+                with self.assertRaisesRegex(TimeoutError, "controlled fetch failure") as caught:
+                    keyboard.trace_first_turn(scenario, routed_create=True)(fixture)
+            notes = "\n".join(caught.exception.__notes__)
+            self.assertRegex(notes, r"Intercepted create when route.fetch raised: inside commit; cause unknown, commit_ms=\d+")
+            self.assertRegex(notes, r"Intercepted automatic create durable operation: commit returned, commit_ms=\d+")
+            self.assertIn("First turn durable operation: operation not entered", notes)
+            self.assertEqual(notes.count(":create-wire-enter"), 1)
+            self.assertNotIn("Identical private title", notes)
+
     def test_late_turn_finishing_during_peer_observation_discards_the_sample(self):
         # Real first-turn C COMMIT, with a separate temporary SQLite reader:
         # release it during the sampling callback and await return in this test

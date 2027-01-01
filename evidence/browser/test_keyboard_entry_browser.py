@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 import os
 import re
-from functools import wraps
+from functools import partial, wraps
 from hashlib import sha256
 from http.client import RemoteDisconnected
 from pathlib import Path
@@ -45,7 +45,7 @@ def after_paint(page):
     page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
 
 
-def trace_first_turn(test):
+def trace_first_turn(test, *, routed_create=False):
     """Only diagnostic phase labels, no paths, request bodies, IDs or editor text."""
     @wraps(test)
     def exercise(self):
@@ -106,6 +106,26 @@ def trace_first_turn(test):
         admission = AdmissionOutcome()
         create_commit = PendingCommit("create")
         turn_commit = PendingCommit("first turn")
+        # One scenario first creates a deliberate same-title decoy through real
+        # HTTP. Select its intercepted automatic POST at the fetch boundary, not
+        # by server arrival count, title, request body, or a new request/header.
+        fetch_active = Event() if routed_create else None
+        fetch_failure = None
+
+        @contextmanager
+        def fetching_create():
+            nonlocal fetch_failure
+            fetch_active.set()
+            try:
+                yield
+            except Exception:
+                # This callback can fail before Playwright surfaces the same
+                # error during an unrelated held-list route's cleanup.
+                fetch_failure = create_commit.snapshot()
+                raise
+            finally:
+                fetch_active.clear()
+
         receive, reply = Handler.do_POST, Handler.reply
 
         def sample_create(ident):
@@ -119,7 +139,9 @@ def trace_first_turn(test):
                                     service_peer_snapshot(self.service, exclude_ident=ident))
 
         def post(handler):
-            if handler.server.server_port != self.port:
+            if (handler.server.server_port != self.port
+                    or (fetch_active is not None and handler.path == BASE + "/threads"
+                        and not fetch_active.is_set())):
                 return receive(handler)
             wire.ours = True
             try:
@@ -208,13 +230,16 @@ def trace_first_turn(test):
                 for op in ops:
                     stack.enter_context(patch.object(AssistantStore, op, store_checkpoint(op, kind)))
             try:
-                return test(self)
+                return test(self, fetching_create) if routed_create else test(self)
             except Exception as error:
                 note("test-failed")
                 work = self.workbench_worker
                 queue_sample = _stack(work.ident) if work.is_alive() else "worker stopped"
-                error.add_note("First create durable operation: " + create_commit.after_failure())
-                error.add_note("First create timing: " + create_commit.cpu_snapshot())
+                observed_create = "Intercepted automatic create" if routed_create else "First create"
+                if fetch_failure is not None:
+                    error.add_note("Intercepted create when route.fetch raised: " + fetch_failure)
+                error.add_note(observed_create + " durable operation: " + create_commit.after_failure())
+                error.add_note(observed_create + " timing: " + create_commit.cpu_snapshot())
                 error.add_note("First turn durable operation: " + turn_commit.after_failure())
                 error.add_note("First turn timing: " + turn_commit.cpu_snapshot())
                 turn_peers = turn_commit.failed_turn_peers(self.service)
@@ -525,14 +550,15 @@ def passive_poll_history(server, *hidden_in_creation_order):
 
 class LostReplyProbe:
     """Only observe this fixture's original dispatch; never query or retry on failure."""
-    def __init__(self, *, clock_ns=None):
+    def __init__(self, *, clock_ns=None, commit_trace=None):
+        self.commit_trace = commit_trace
         self.guard, self.active = Lock(), set()
         self.returned = self.raised = 0
         self.statuses = []
         self.admission = AdmissionOutcome(lost_reply=True, clock_ns=clock_ns)
         self.first_admission = False
 
-    def admit(self, original, *args, **kwargs):
+    def admit(self, connection, original, *args, **kwargs):
         # Fixture-local store hook; observe the first actual admission only
         # inside the disposable conversation's matched POST dispatch.
         with self.guard:
@@ -540,6 +566,10 @@ class LostReplyProbe:
             if observe:
                 self.first_admission = True
         if observe:
+            # Bind to this admitted POST's worker and original store handle,
+            # not to any create, neighboring turn or later receipt lookup.
+            if self.commit_trace is not None:
+                return self.admission.observe(self.commit_trace.observe, connection, original, *args, **kwargs)
             return self.admission.observe(original, *args, **kwargs)
         return original(*args, **kwargs)
 
@@ -625,7 +655,7 @@ def lose_tracked_turn_reply(server, thread, *, commit, probe=None):
     store = server.assistant.store
     original_begin = store.begin_turn
     def admit(*args, **kwargs):
-        return probe.admit(original_begin, *args, **kwargs)
+        return probe.admit(store._db, original_begin, *args, **kwargs)
 
     with (patch.object(ServiceAPI, "handle", dispatch), patch.object(Handler, "reply", lose_response),
           patch.object(store, "begin_turn", admit)):
@@ -646,14 +676,21 @@ class LostTurnReplyWire(TestCase):
                     op = str(uuid4())
                     text = "Synthetic exact turn"
                     payload = {"id": op, "text": text}
-                    with lose_tracked_turn_reply(server, thread, commit=commit) as wire:
-                        with self.assertRaises(RemoteDisconnected):
-                            loopback_request(port, path, payload)
-                        status, result = loopback_request(port, path + "/" + op)
-                        # A neighboring POST still gets its real HTTP receipt.
+                    trace = PendingCommit("lost turn")
+                    probe = LostReplyProbe(commit_trace=trace)
+                    with lose_tracked_turn_reply(server, thread, commit=commit, probe=probe) as wire:
+                        # The earlier neighboring POST cannot claim the matched admission.
                         other_path = BASE + "/threads/" + other + "/turns"
                         self.assertEqual(loopback_request(port, other_path, {
                             "id": str(uuid4()), "text": "Unrelated ordinary turn receipt"})[0], 200)
+                        self.assertEqual(trace.snapshot(), "operation not entered")
+                        with self.assertRaises(RemoteDisconnected):
+                            loopback_request(port, path, payload)
+                        status, result = loopback_request(port, path + "/" + op)
+                        if commit:
+                            self.assertRegex(trace.snapshot(), r"^commit returned, commit_ms=[0-9]+$")
+                        else:
+                            self.assertEqual(trace.snapshot(), "operation not entered")
                     messages = api.request(BASE + "/threads/" + thread)["messages"]
                     users = [m for m in messages if m["role"] == "user"]
                     if commit:
@@ -1220,7 +1257,8 @@ class OrdinaryKeyboardBrowser(TestCase):
         page.on("requestfailed", failed_write)
         page.on("response", status_response)
 
-        probe = LostReplyProbe(clock_ns=monotonic_ns if commit else None)
+        commit_trace = PendingCommit("lost turn") if commit else None
+        probe = LostReplyProbe(clock_ns=monotonic_ns if commit else None, commit_trace=commit_trace)
         with lose_tracked_turn_reply(self.service, thread, commit=commit, probe=probe) as wire:
             page.locator("#prompt").fill(text)
             page.keyboard.press("Control+Enter")
@@ -1235,10 +1273,12 @@ class OrdinaryKeyboardBrowser(TestCase):
                 expect(page.locator("#send")).to_be_enabled()
             except AssertionError as exc:
                 admission_at_failure = probe.admission.after_failure()
+                commit_at_failure = (f"; first admission C COMMIT={commit_trace.after_failure()}; "
+                                     f"{commit_trace.cpu_snapshot()}" if commit_trace is not None else "")
                 exc.add_note(f"Lost turn receipt: browser POSTs={len(attempted)}, "
                              f"browser failed POSTs={len(failed)}, server phases={[label for label, _ in wire]!r}, "
                              f"status GETs={len(lookups)} {status_codes!r}, page errors={len(self.errors)}; "
-                             f"{probe.snapshot()}; first admission={admission_at_failure}; "
+                             f"{probe.snapshot()}; first admission={admission_at_failure}{commit_at_failure}; "
                              f"same-service background: {_background_sample(self.service)}")
                 raise
         [payload] = attempted
@@ -1265,8 +1305,8 @@ class OrdinaryKeyboardBrowser(TestCase):
             ])
         self.assertFalse(self.errors)
 
-    @trace_first_turn
-    def test_lost_automatic_create_preserves_unassigned_draft_until_explicit_choice(self):
+    @partial(trace_first_turn, routed_create=True)
+    def test_lost_automatic_create_preserves_unassigned_draft_until_explicit_choice(self, fetching_create):
         page = self.page
         page.goto(self.url + "/assistant")
         send, prompt = page.locator("#send"), page.locator("#prompt")
@@ -1283,7 +1323,8 @@ class OrdinaryKeyboardBrowser(TestCase):
                 if req.method == "POST" and req.url.startswith(root) else None)
 
         def commit_and_lose(route):
-            response = route.fetch(max_redirects=0, timeout=5000)
+            with fetching_create():
+                response = route.fetch(max_redirects=0, timeout=5000)
             self.assertEqual(response.status, 200)
             created.append(response.json()["id"])
             route.abort()
