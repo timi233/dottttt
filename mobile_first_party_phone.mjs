@@ -244,7 +244,7 @@ function mountAttachmentPanel() {
   const DISABLED = '此浏览器无法锁定本次上传，请换一个支持的浏览器。';
   const PICKER_CHANGED = '附件授权已变更。上次打开的选择未加入，请重新选择。';
   const ui = {};
-  for (const name of ['panel', 'count', 'progress', 'status', 'files', 'same-name', 'picker', 'choose', 'cancel', 'upload', 'retry', 'correction', 'remove-options', 'move-options', 'replace-options']) {
+  for (const name of ['panel', 'count', 'progress', 'status', 'files', 'same-name', 'picker', 'choose', 'cancel', 'upload', 'retry', 'correction', 'remove-options', 'move-options', 'move-caption', 'replace-options']) {
     ui[name] = document.getElementById('attachment-' + name);
   }
 
@@ -640,7 +640,16 @@ function mountAttachmentPanel() {
     ui.retry.hidden = phase !== 'stalled';
     ui.retry.textContent = started ? '重试未确认的附件' : '重新检查附件权限';
     ui.upload.textContent = '上传 ' + expected + ' 个附件';
-    ui.correction.hidden = !editing || files.length < 2;
+    // In a multi-file batch the first staged original can already be
+    // wrong. Let the reader correct it without discarding it first. A
+    // one-file grant keeps its existing dedicated replacement action.
+    ui.correction.hidden = !editing || expected === 1 || !files.length;
+    const canMove = files.length > 1;
+    const summary = ui.correction.querySelector('summary');
+    const correctionLabel = canMove ? '替换、调整顺序或移除一份' : '替换或移除已选的一份';
+    if (summary.textContent !== correctionLabel) summary.textContent = correctionLabel;
+    ui['move-options'].hidden = !canMove;
+    ui['move-caption'].hidden = !canMove;
     ui.files.hidden = !editing || files.length === 0;
     if (!ui.files.hidden) {
       // A same-scope metadata refresh cannot invalidate reading or selecting

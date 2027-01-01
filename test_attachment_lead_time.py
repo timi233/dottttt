@@ -77,3 +77,54 @@ class LeadTimeComparison(TestCase):
             desktop_lookup(Q, expected=2)
         for phrase in (Q+"按价格筛选。", Q.replace("交货周期", "交货日期"), Q.replace("交货周期", "设备数量")):
             self.assertIsNone(NumericComparison.parse(phrase))
+
+    def test_registered_sort_and_extreme_share_duration_dimension(self):
+        # A field's unit does not change when the owner asks for a sorted list
+        # rather than "the shortest". Similar-looking derived fields stay generic.
+        db = Path(self.enterContext(TemporaryDirectory())) / "duration-sort.sqlite"
+        ask = self.enterContext(patch("server.ask_model", side_effect=AssertionError("offline")))
+        send = self.enterContext(patch("attachment_model_transport.PreparedRequest.send", side_effect=AssertionError))
+        label = "交付周期"
+        sort = '请把这三份附件按「交付周期」从低到高排序'
+        extreme = "这三份附件中，哪份附件的「交付周期」最高？"
+        cases = ((sort, label, ("3 kg", "1 kg", "1.0 kg"), None),
+                 (sort, label, ("3工作日", "1个工作日", "1.0 工作日"), "最短原文时长（并列 2 份）：附件 2"),
+                 (extreme.replace("「交付周期」", "交付周期"), label, ("3天", "1天", "2天"), "最长原文时长：附件 1"),
+                 (extreme, label, ("3", "1", "2"), None),
+                 (extreme, label, ("4小时", "1小时", "2小时"), "最长原文时长：附件 1"),
+                 (sort, label, ("3天", "1工作日", "2天"), None),
+                 (sort, label, ("3天", "-1天", "2天"), None),
+                 (sort.replace(label, "交付周期变化率"), "交付周期变化率", ("20%", "−1%", "2%"), "最低原文数值：附件 2"))
+        saved = []
+        with running_service(db) as port:
+            for prompt, field, values, expected in cases:
+                with self.subTest(prompt=prompt, values=values):
+                    rows = (txt(f"旧{field}：0\r\n{field}：{values[0]}", name="一.txt"),
+                            word("备注：原件", f"{field}：{values[1]}", name="二.docx"),
+                            book(cols(9, "备注", "原件"), cols(12, field, values[2])))
+                    task, _, receipt = self.start(port, rows, prompt=prompt)
+                    self.assertEqual(receipt["mode"], "literal-fields")
+                    self.assertEqual(receipt["files"], [{"filename":n, "sha256":h} for n,_, h in rows])
+                    body = receipt["text"]
+                    if expected:
+                        self.assertIn(expected, body.splitlines()[0])
+                        if "并列" in expected:
+                            self.assertIn("；附件 3", body.splitlines()[0])
+                            self.assertIn("从短到长", body)
+                        for loc, value in zip(("第 2 行", "正文第 2 段", "字段 A12 / 值 B12"), values):
+                            self.assertIn(f'{loc}：「{field}」 = "{value}"', body)
+                    else:
+                        self.assertTrue(body.startswith("未比较数值"), body)
+                        self.assertNotIn(' = "', body)
+                    saved.append((task, receipt, values, expected))
+        with running_service(db) as port:
+            for task, receipt, values, expected in saved:
+                self.assertEqual(self.call(port, task)[1]["result"], receipt)
+                self.assertIn(receipt["text"].encode(), self.call(port, task+"/result.md")[1])
+                code, cell = self.call(port, task+"/sources/2/cell", {"sheet":"项目", "cell":"B12"})
+                self.assertEqual(code, 200 if expected else 409)
+                if expected:
+                    self.assertEqual(cell["value"], values[2])
+                    self.assertEqual(cell["sha256"], receipt["files"][2]["sha256"])
+        ask.assert_not_called()
+        send.assert_not_called()

@@ -85,7 +85,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="thread-filter stack"><label for="threadFilter" class="fieldlabel">查找历史会话</label><div class="thread-filter-entry">
 <input id="threadFilter" type="search" autocomplete="off" spellcheck="false" aria-controls="threads" aria-describedby="threadFilterHint" placeholder="标题关键词或编号">
 <button id="threadFilterClear" class="quiet" type="button" aria-label="清除会话筛选" disabled>清除</button></div>
-<small id="threadFilterHint">只查已载入的标题、编号前8位或完整编号，不发送关键词。↓ 移到结果，Enter 打开。</small>
+<small id="threadFilterHint">只查已载入的标题、完整编号或编号的前 8 位、后 8 位，不发送关键词。↓ 移到结果，Enter 打开。</small>
 <small id="threadFilterCount" role="status" aria-live="polite" aria-atomic="true">正在读取本机会话…</small></div>
 <ul class="threads" id="threads" aria-label="会话列表"></ul></aside>
 <section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/" target="_blank" rel="noopener" aria-label="新建附件任务（新标签页）">＋ 新建附件任务 ↗</a></div><div class="line"><button id="newDraft" type="button" class="quiet" hidden>＋ 新对话草稿</button></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p><p id="newDraftInfo" class="meta wrap" role="status" hidden></p><div class="line" id="historySyncBar" hidden><button type="button" class="quiet" id="checkHistory" aria-controls="messages">检查新消息</button><button type="button" class="quiet" id="jumpIncoming" aria-controls="messages" hidden>跳到新增记录开头</button><span id="historySyncStatus" class="meta" role="status"></span></div>
@@ -2648,8 +2648,8 @@ function drawThreads(){
   filtered=state.threads.filter(t=>{
    const title=threadSearchText(threadTitle(t)),id=idOf(t);
    // A copied identifier is an exact token, not an arbitrary substring.
-   // A short prefix collision retains both rows for explicit selection.
-   return terms.every(word=>title.includes(word)||(isTaskId(id)&&(word===id.slice(0,8)||word===id)));
+   // The handoff guide displays the tail. Prefix/tail collisions retain all rows.
+   return terms.every(word=>title.includes(word)||(isTaskId(id)&&(word===id.slice(0,8)||word===id.slice(-8)||word===id)));
   });
  const hiddenActive=terms.length&&active&&!filtered.some(t=>idOf(t)===active);
  const count=state.ready?(terms.length?'匹配 '+filtered.length+' / '+state.threads.length+' 个会话':'共 '+state.threads.length+' 个会话')+
@@ -2682,7 +2682,8 @@ function drawThreads(){
   if(b.textContent!==title)b.textContent=title;
   const detail=b.nextElementSibling,stamp=dt(t.created_at,clock)||'创建时间未记录',
    duplicate=titles.get(key)>1,shortId=prefixes.get(key+'\0'+id.slice(0,8))>1?id:id.slice(0,8);
-  const description=stamp+(duplicate?' · 编号 '+shortId:'');
+  const tail=id.slice(-8),tailMatch=isTaskId(id)&&terms.includes(tail);
+  const description=stamp+(duplicate?' · 编号 '+shortId:'')+(tailMatch?' · 尾号 '+tail:'');
   if(detail.textContent!==description)detail.textContent=description;
   b.setAttribute('aria-current',String(id===active));b.disabled=sending||threadBusy;
   rows.push(b.parentElement);

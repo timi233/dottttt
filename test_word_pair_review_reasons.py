@@ -13,6 +13,42 @@ class WordReviewReasons(TestCase):
     setUp, call, thread = _Workbench.setUp, _Workbench.call, _Workbench.thread
     scope, batch, slot, result = staticmethod(_Workbench.scope), _Workbench.batch, _Workbench.slot, _Workbench.result
 
+    def test_exported_spreadsheet_errors_with_layout_spaces_never_become_verified_values(self):
+        # Spreadsheet/plain-text exports can put non-ASCII layout spaces
+        # around Excel's whole error token. Values containing that token
+        # as only part of a real ID keep their literal spelling, including
+        # layout spaces. Same-name originals must remain independent.
+        errors = ("\u00a0#REF!\u00a0", "\u3000#DIV/0!\u202f")
+        real = "\u3000#REF!-2027\u00a0"
+        docs = tuple(("负责人：" + v).encode() for v in (*errors, real))
+        with running_service(self.db) as port:
+            owner, other = self.thread(port), self.thread(port)
+            key, files = self.batch(port, owner, docs=docs)
+            for i, raw in enumerate(docs):
+                self.assertEqual(self.call(port, f"/api/tasks/{key}/files", {
+                    "event_id": f"{RID}:{i}", "filename": SAME_NAME, "data": b64encode(raw).decode(),
+                })[0], 200)
+            self.assertEqual(self.result(port, key)["result"]["files"], files)
+            saved = []
+            for slot in (1, 2):
+                code, body, _ = self.slot(port, owner, key, slot)
+                self.assertEqual(code, 200)
+                saved.append(body)
+                self.assertEqual(self.slot(port, other, key, slot)[0], 404)
+            report, review = map(read_docx, saved)
+            for i, error in enumerate(errors, 1):
+                self.assertNotIn(error, "".join(report + review), "a spreadsheet error was published as a verified value")
+                self.assertIn(f"附件 {i} · {SAME_NAME}：无法确认可引用的值。", report)
+                action = next(p for p in review if p.startswith(f"附件 {i} · "))
+                self.assertIn("第 1 行仍是占位内容", action)
+                self.assertEqual(review[review.index(action)+1], "原件 SHA-256：" + files[i-1]["sha256"])
+            self.assertIn(f"附件 3 · {SAME_NAME} · 第 1 行 · 原文字段值：{real}", report)
+            self.assertFalse(any(p.startswith("附件 3 · ") for p in review))
+        with patch.object(WordPairRequest, "outputs", side_effect=AssertionError("unexpected rerender")), running_service(self.db) as port:
+            for slot, original in enumerate(saved, 1):
+                self.assertEqual(self.slot(port, owner, key, slot)[:2], (200, original))
+        self.inference.assert_not_called()
+
     def test_download_distinguishes_empty_placeholder_and_oversize_and_survives_restart(self):
         prefix = "负责人："
         limit = 2048

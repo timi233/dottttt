@@ -4,13 +4,15 @@
 
 ## 当前候选：能否交付
 
-**仍不能正式交付。** [R225 候选](https://github.com/timi233/dottttt/commit/36d6cb88d805b5c2c64731238774425d80ab5015) 托管验收已结束（北京时间 2027-01-02）。四平台普通源码零失败；Windows 安装组及两种 Linux 开发安装包通过。Unix 后续专项被取消；不能表述为所有 CI 通过。
+**仍不能正式交付。** [R226 候选](https://github.com/timi233/dottttt/commit/c050f9439365221bdf06f9fdb26bb7775e94c5d3) 托管验收已结束（北京时间 2027-01-02）。三平台普通源码零失败，Windows普通源码有一项C编译夹具超时；Windows 安装组及两种 Linux 开发安装包通过。Unix 后续专项取消，Mac冻结包未运行。不能表述为所有 CI 通过。
 
 | 平台 | 已核实 | 仍不能据此认定 |
 | --- | --- | --- |
-| Ubuntu、Arch x86_64 | [Ubuntu 普通源码](https://github.com/timi233/dottttt/actions/runs/53157918115/job/164611631117) 2625通过、376条件跳过；[Arch 普通源码](https://github.com/timi233/dottttt/actions/runs/53157918115/job/164611631248) 2562通过、439条件跳过。Linux安装专项各44项、9条件跳过、0失败。开发包 [Ubuntu](https://github.com/timi233/dottttt/actions/runs/53157918125/job/164611631071) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53157918125/job/164611631132) 各199/199。 | 后续专项取消；开发包不等同签名发行或独立实体机验收。 |
-| Windows x64 | [安装组](https://github.com/timi233/dottttt/actions/runs/53157918099/job/164611631029) Edge 32/32、手机40/40、会话10/10、Word 3/3；独立首条回复3702ms。[普通源码](https://github.com/timi233/dottttt/actions/runs/53157918099/job/164611630696) 3163项、1993通过、1170条件跳过、0失败。 | 旧首写候选保护仍拒绝（assistant_store.py基线已变）；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户或双构建真实回退。 |
-| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53157918115/job/164611630783) 2359通过、789条件跳过；安装专项44项、13条件跳过、0失败，后续专项取消。[冻结包](https://github.com/timi233/dottttt/actions/runs/53157918286/job/164611630840) 持有FD源端4/4。 | 实际 Aqua 选择器 rc=22, posted=0，无签名公证分发验收。 |
+| Ubuntu、Arch x86_64 | [Ubuntu 普通源码](https://github.com/timi233/dottttt/actions/runs/53164946072/job/164633745980) 2630通过、377条件跳过；[Arch 普通源码](https://github.com/timi233/dottttt/actions/runs/53164946072/job/164633746467) 2567通过、440条件跳过。Linux安装专项各44项、9条件跳过、0失败。开发包 [Ubuntu](https://github.com/timi233/dottttt/actions/runs/53164946044/job/164633746586) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53164946044/job/164633746053) 各199/199。 | 后续专项取消；开发包不等同签名发行或独立实体机验收；Arch便携C编译用例条件跳过。 |
+| Windows x64 | [安装组](https://github.com/timi233/dottttt/actions/runs/53164946056/job/164633746243) Edge 32/32、手机40/40、会话10/10、Word 3/3；独立首条回复2312ms。[普通源码](https://github.com/timi233/dottttt/actions/runs/53164946056/job/164633745806) 3169项、1997通过、1171条件跳过、1错误。 | 便携C编译夹具超过20秒，字节断言未运行；旧首写候选保护仍拒绝（assistant_store.py基线已变）；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户或双构建真实回退。 |
+| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53164946072/job/164633746292) 2364通过、790条件跳过；安装专项44项、13条件跳过、0失败。 | [冻结包](https://github.com/timi233/dottttt/actions/runs/53164946022/job/164633746236)取消，不能计为本轮通过；R225持有FD源端4/4、实际 Aqua 选择器 rc=22, posted=0 仍是最新实际证据，无签名公证分发验收。 |
+
+R226 Windows便携C测试原断言失败约1.218秒后，同次MinGW链接器报告重新打开临时输出不存在，随后collect2报错。不代表前20秒耗时已定位、标签字节断言失败或已修复。R214/R225/R226同一夹具及C头文件不变。未调整原时限、重试、跳过或改变权限；Ubuntu与Mac便携C用例通过、Arch条件跳过。
 
 R222纠错上传失败是在已选文件之后，第一份POST由浏览器在47ms记录为请求出发，5047ms时仍未观察到响应头或结束。R223仅对原合成验收增添失败阶段及真实写入提交观察；隔离HTTP定向6/6，WebKitGTK实际纠错1/1。随后[R223 Windows安装](https://github.com/timi233/dottttt/actions/runs/53150017617/job/164586859449)和R224均Edge 32/32，原纠错上传通过。不能据复验通过推断旧超时根因或证明已修复。R221首次发送失败的原提交最终6281ms，原因仍未知。原5秒门槛、授权、拒绝与持久性不变。
 

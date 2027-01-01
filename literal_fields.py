@@ -595,7 +595,10 @@ _UNRESOLVED = _PLACEHOLDERS | {
 def _unresolved(value):
     # Classic spreadsheet errors survive plain-text exports as literal text.
     # Require an exact whole token; a label like "#REF!-2027" is evidence.
-    if value in _SHEET_ERROR_TOKENS:
+    # Exports can surround a whole error with layout spaces (NBSP, for
+    # example). Ignore those only for this withholding check, not for a
+    # published value, internal characters, or comparison of real values.
+    if value.strip() in _SHEET_ERROR_TOKENS:
         return True
     # This normalization is used only to withhold placeholders. It may not
     # make two non-placeholder values agree or rewrite what gets published.

@@ -17,7 +17,7 @@ from evidence.mobile.test_enrolled_native_browser_webkit import Input
 from mobile_first_party_chat import SEND_ROUTE
 from mobile_first_party_host import LoopbackAttachmentBatch, open_first_party_mobile_host
 from mobile_loopback_text_provider import LoopbackMobileTextProvider
-from mobile_first_party_attachment_protocol import ATTACHMENT_UPLOAD_ROUTE
+from mobile_first_party_attachment_protocol import ATTACHMENT_RESULT_READ_ROUTE, ATTACHMENT_UPLOAD_ROUTE
 
 
 class CorrectSlot(unittest.TestCase):
@@ -74,6 +74,38 @@ class CorrectSlot(unittest.TestCase):
             b.expect("document.querySelector('[data-el=draft]:not(:disabled)')","paired chat editor available")
             b.act("window.d=document.querySelector('[data-el=draft]');d.value='留给同一对话的草稿';"
                   "d.dispatchEvent(new Event('input',{bubbles:true}))")
+            # Correct the first staged original before the other two exist.
+            # A failed replacement must leave the old slot intact; selecting
+            # a new file via "choose" would append it instead.
+            b.act("d.setSelectionRange(1,5,'backward')")
+            b.pick([paths[2]])
+            b.expect("q('attachment-files').textContent==='说明.log'&&q('attachment-upload').hidden","partial batch")
+            self.assertTrue(ui.read("!!q('attachment-correction').getClientRects().length",
+                                    "correction available for first of three"),
+                            "first staged original cannot be replaced without discarding it or filling other slots")
+            b.activate("#attachment-correction summary")
+            b.expect("q('attachment-replace-options').children.length===1&&!q('attachment-move-caption').getClientRects().length&&q('attachment-move-options').hidden",
+                     "exactly one existing slot to replace; no other slot to move")
+            empty = root/'空稿.txt'
+            empty.write_bytes(b"")
+            b.pending=[empty]; b.activate("#attachment-replace-options button")
+            b.expect("q('attachment-status').textContent.includes('原文件仍保留')&&"
+                     "q('attachment-files').textContent==='说明.log'&&reads===0","bad replacement is non-destructive")
+            b.pending=[paths[3]]; b.activate("#attachment-replace-options button")
+            b.expect("q('attachment-files').textContent==='替换.txt'&&!q('attachment-choose').hidden&&"
+                     "q('attachment-upload').hidden&&!q('attachment-correction').open&&reads===0&&"
+                     "d.value==='留给同一对话的草稿'&&d.selectionStart===1&&d.selectionEnd===5&&d.selectionDirection==='backward'",
+                     "replacement occupies first slot while add stays available; unrelated draft is unchanged")
+            self.assertEqual(self.counts(task),(0,0,1,0))
+            b.activate("#attachment-correction summary")
+            b.defer_picker=True
+            b.activate("#attachment-replace-options button")
+            self.assertTrue(b.held_chooser)
+            b.act("q('attachment-cancel').click()")
+            b.finish_picker([paths[0]]); b.defer_picker=False
+            b.expect("!q('attachment-files').children.length&&q('attachment-upload').hidden&&reads===0",
+                     "a canceled partial selection cannot be resurrected by a delayed native picker")
+            self.assertFalse(any(route in (ATTACHMENT_UPLOAD_ROUTE,ATTACHMENT_RESULT_READ_ROUTE,SEND_ROUTE) for route,_ in wire))
             b.pick(paths[:3])
             b.expect("!q('attachment-upload').hidden&&q('attachment-files').children.length===3", "three originals selected")
             b.expect("q('attachment-correction')?.getClientRects().length", "a user can correct just one of three files without starting over")

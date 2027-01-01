@@ -11,7 +11,8 @@ from literal_fields import _NAT_QUOTED, _natural_label, _source_count, _unsafe
 # performance against a target, which may legitimately exceed 100%.
 _SAMPLE_RATIOS = frozenset(("合格率", "不合格率", "良品率", "不良率", "通过率"))
 _RATIO_SCALES = {"%": 100, "％": 100, "‰": 1000, "‱": 10000}
-_PLAIN = _SAMPLE_RATIOS | frozenset(("报价", "总价", "单价", "总额", "金额", "数量", "设备数量", "库存", "库存量", "人数"))
+_DURATION_FIELDS = ("交货周期", "交付周期", "交货时长", "交付时长", "工期")
+_PLAIN = _SAMPLE_RATIOS | frozenset((*_DURATION_FIELDS, "报价", "总价", "单价", "总额", "金额", "数量", "设备数量", "库存", "库存量", "人数"))
 _RESERVED = frozenset(label.casefold() for labels in _LABELS.values() for label in labels)
 _FIELD = rf"(?:{_NAT_QUOTED.pattern}|{'|'.join(sorted(_PLAIN))})"
 _ZH = re.compile(
@@ -42,7 +43,7 @@ _PRICE_QUESTION = re.compile(
 )
 # Shortest/longest applies only to an explicitly named duration, not a date,
 # a deadline, a best supplier, or a period inferred from two dates.
-_DURATION_FIELD = r"交货周期|交付周期|交货时长|交付时长|工期"
+_DURATION_FIELD = "|".join(_DURATION_FIELDS)
 _DURATION_QUESTION = re.compile(
     rf"(?:请问[，, ]*)?(?:{_ZH_FILES}[里中][，, ]*)?哪(?:一)?份(?:附件|文件)的"
     rf"(?:「(?P<quoted>{_DURATION_FIELD})」|(?P<plain>{_DURATION_FIELD}))"
@@ -238,7 +239,7 @@ class NumericComparison(EvidencePacket):
                        match["edge"] == "最贵", explicit_price=True)
         if match := _DURATION_QUESTION.fullmatch(text):
             return cls(match["plain"] or match["quoted"], _source_count(match["count"]),
-                       match["edge"] == "最长", duration=True)
+                       match["edge"] == "最长")
         total = CountTotal.parse(text)
         if total is not None:
             return total
@@ -261,14 +262,16 @@ class NumericComparison(EvidencePacket):
                 raise ValueError(_HELP) from None
         return None
 
-    def __init__(self, field, source_count, highest, *, duration=False, explicit_price=False):
+    def __init__(self, field, source_count, highest, *, explicit_price=False):
         super().__init__(field, source_count)
         folded = field.casefold()
         if (folded in _RESERVED or "版本" in field or "日期" in field
                 or re.search(r"\b(?:versions?|revisions?|dates?)\b", folded)):
             raise ValueError(_HELP)
         self.highest = highest
-        self.duration = duration
+        # Sorting or asking for a numeric extreme must not turn a delivery
+        # duration into a generic number (e.g. accept kg, reject workdays).
+        self.duration = field in _DURATION_FIELDS
         self.explicit_price = explicit_price
 
     def dimension_problem(self, number, units):

@@ -9011,8 +9011,19 @@ class AssistantWindow:
                         dialog.hint.configure(text="未能复制；可直接选择并复制上面的链接。")
                     else:
                         dialog.hint.configure(text="已复制，可粘贴到这台电脑的浏览器。")
-                self.ttk.Button(bar, text="复制链接", command=copy).pack(side="left")
-                self.ttk.Button(bar, text="关闭", command=dialog.cancel).pack(side="right")
+                copy_button = self.ttk.Button(bar, text="复制链接", command=copy)
+                close_button = self.ttk.Button(bar, text="关闭", command=dialog.cancel)
+                copy_button.pack(side="left")
+                close_button.pack(side="right")
+
+                # Do not make the address field a default copy or close action.
+                def activate(event):
+                    event.widget.invoke()
+                    return "break"
+
+                for button in (copy_button, close_button):
+                    button.bind("<Return>", activate)
+                    button.bind("<KP_Enter>", activate)
                 bar.pack(fill="x")
                 dialog.bind("<Escape>", dialog.cancel)
 

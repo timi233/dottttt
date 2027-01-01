@@ -96,6 +96,16 @@ ADVANCE_REMINDER = re.compile(ADVANCE_AMOUNT.pattern + r"\s*提醒(?:我)?")
 # A single elapsed interval, not two proposed reminders. Use the same
 # bounded compound quantities as explicit advance notices, but require 后.
 DURATION = re.compile(ADVANCE_AMOUNT.pattern + r"\s*后")
+# A single due_at cannot implement a conditionally moved alarm. Require
+# an explicit alarm object and a whole time/interval target, so moving a
+# meeting or reviewing a record of a time change stays literal task text.
+CONDITIONAL_RESCHEDULE = re.compile(
+    r"[,，;；。]\s*(?:如果|若是?|要是)\s*[^,，;；。]+?"
+    r"(?:[,，]\s*(?:就|则)?|就|则)\s*(?:把|将)\s*(?:这次|本次)?提醒(?:时间|时刻)?\s*"
+    r"(?:改[到为成]|调整[至到]|提前[至到]?|推迟[至到]?|延后[至到]?|顺延[至到]?)\s*"
+    rf"(?:(?:(?:{DATE.pattern})\s*)?(?:(?:{PERIOD.pattern})\s*)?(?:{COLON.pattern}|{O_CLOCK.pattern})"
+    rf"|{ADVANCE_AMOUNT.pattern})\s*(?:吧)?\s*(?=[,，;；。]|$)")
+
 # A single due_at cannot represent a second nudge or snooze. Only a
 # separate, whole delivery clause counts: “核对十分钟后再提醒一次的记录”
 # and “没完成就再检查一次” describe the work, not another alarm.
@@ -675,7 +685,7 @@ def _reminder(text, now, tz):
         return _clarify("reminder", "reminder_text_required")
     if any(m["again"] or m["delay"] or m["condition"] for m in REPEAT_NUDGE.finditer(task)):
         return _clarify("reminder", "extra_nudge_requires_time")
-    if CONDITIONAL_DELIVERY.search(task) or CALENDAR_DELIVERY.search(task):
+    if CONDITIONAL_DELIVERY.search(task) or CALENDAR_DELIVERY.search(task) or CONDITIONAL_RESCHEDULE.search(task):
         return _clarify("reminder", "conditional_delivery_not_supported")
     revisions = []
     for change in TIME_REVISION.finditer(task):

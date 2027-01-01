@@ -111,3 +111,84 @@ class TaskLinkRecovery(unittest.TestCase):
                 "server.ask_model", side_effect=AssertionError("no inference")) as model:
             native_case.run_app(sql, drive, discard_verified_text=True)
             model.assert_not_called()
+
+    def _exercise_handoff_keys(self, key):
+        """Drive the actual modal; no server/browser/owner clipboard is involved."""
+        import tkinter as tk
+        from tkinter import ttk
+        from types import SimpleNamespace
+        from assistant_desktop import AssistantWindow
+
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        opener = ttk.Button(root, text="打开任务")
+        opener.pack()
+        root.update()
+        opener.focus_force()
+        root.update()
+        root.clipboard_clear()
+        root.clipboard_append("保留原剪贴板")
+        app = SimpleNamespace(root=root, tk=tk, ttk=ttk, api=SimpleNamespace(port=8100),
+                              status=tk.StringVar(master=root))
+        expected = "http://127.0.0.1:8100/#task=synthetic-task"
+        errors, outcomes = [], []
+        def drive():
+            dialog = root.grab_current()
+            if not dialog or not dialog.winfo_viewable():
+                root.after(10, drive)
+                return
+            def walk(widget):
+                for child in widget.winfo_children():
+                    yield child
+                    yield from walk(child)
+            try:
+                entry, = [w for w in walk(dialog) if w.winfo_class() == "TEntry"]
+                buttons = {str(w.cget("text")):w for w in walk(dialog) if w.winfo_class() == "TButton"}
+                def press(widget):
+                    widget.focus_force()
+                    root.update()
+                    self.assertEqual(root.focus_get(), widget)
+                    widget.event_generate(key)
+                    root.update()
+                press(entry)
+                self.assertEqual(root.clipboard_get(), "保留原剪贴板")
+                self.assertTrue(dialog.winfo_exists())
+                press(buttons["复制链接"])
+                self.assertEqual(root.clipboard_get(), expected)
+                self.assertTrue(dialog.winfo_exists())
+                root.clipboard_clear()
+                root.clipboard_append("关闭不复制")
+                press(buttons["关闭"])
+                self.assertFalse(dialog.winfo_exists())
+                self.assertEqual(root.clipboard_get(), "关闭不复制")
+                outcomes.append(True)
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                if dialog.winfo_exists():
+                    dialog.cancel()
+        timer = root.after(10, drive)
+        def abort():
+            errors.append(AssertionError("task link dialog failed to become ready"))
+            for w in root.winfo_children():
+                if w.winfo_class() == "Toplevel":
+                    w.cancel()
+        deadline = root.after(3000, abort)
+        try:
+            with patch("assistant_desktop.webbrowser.open", return_value=False) as attempt:
+                AssistantWindow._open_workbench_task(app, "synthetic-task")
+            if errors:
+                raise errors[0]
+            self.assertEqual(outcomes, [True])
+            root.update()
+            self.assertEqual(root.focus_get(), opener)
+            attempt.assert_called_once_with(expected, new=2)
+        finally:
+            root.after_cancel(timer)
+            root.after_cancel(deadline)
+
+    def test_handoff_return_activates_only_focused_button(self):
+        self._exercise_handoff_keys("<Return>")
+
+    def test_handoff_keypad_enter_activates_only_focused_button(self):
+        self._exercise_handoff_keys("<KP_Enter>")
