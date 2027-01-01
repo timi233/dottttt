@@ -118,6 +118,15 @@ def _observe_first_send(wire):
         wire.first_send_probe = None
 
 
+def _keyboard_entry_snapshot(probe, captured):
+    # Independent host-side samples, not an atomic snapshot or proof of
+    # keyboard delivery. Playwright's synchronous event pump is not running
+    # during Event.wait; do not drain it or issue a browser/host request here.
+    stages = probe.close()
+    calls = len(captured())
+    return f"first_send_host={stages}; provider_calls_at_sample={calls}"
+
+
 class Fixture(host._Fixture):
     # Chromium opens concurrent TLS sockets for scripts/styles. Do not block
     # the accept loop on a browser connection that has not handshaken yet.
@@ -1324,8 +1333,11 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                             try:
                                 editor = self.box(page)
                                 editor.fill("焦点已经由本人移开。")
-                                editor.press("Control+Enter")
-                                self.assertTrue(entered.wait(4))
+                                with _observe_first_send(wire) as first_send:
+                                    editor.press("Control+Enter")
+                                    if not entered.wait(4):
+                                        self.fail("keyboard SEND: synthetic provider entry not observed within 4s; "
+                                                  + _keyboard_entry_snapshot(first_send, captured))
                                 summary = page.locator(".mc-help-panel summary")
                                 for _ in range(5):
                                     if summary.evaluate("n => n === document.activeElement"):
@@ -1947,6 +1959,27 @@ class FirstSendDiagnosticsTests(unittest.TestCase):
         # the completed probe here avoids racing the client's response read.
         self.assertEqual(probe.close(), ("handler", "dispatched", "adapter-entered",
                                          "returned-200", "prepared-200", "written"))
+
+    def test_keyboard_entry_evidence_distinguishes_no_send_from_denied_send(self):
+        # Two controls with no provider callback, not a reproduction of the
+        # hosted keyboard failure. Use the ordinary revoked permission path.
+        probe = _FirstSendProbe()
+        prior = self.app.history(self.shared)
+        with self.service() as (wire, workspace, controls, selected, captured):
+            device, payload, tokens = self.approved(wire, workspace, controls)
+            with _observe_first_send(wire) as no_send:
+                self.assertEqual(_keyboard_entry_snapshot(no_send, captured),
+                                 "first_send_host=(); provider_calls_at_sample=0")
+            phone, = workspace.pairing.snapshot().phones
+            self.assertTrue(controls.revoke(phone, self.shared, confirmed=True))
+            wire.first_send_probe = probe
+            self.assertTrue(self.post(wire, SEND_ROUTE, device, payload, proof=tokens["send_csrf"]) ==
+                            (403, host.DENIED), "revoked SEND did not remain denied")
+        # Fixture teardown joins handlers, so the normal 403 write is complete.
+        self.assertEqual(_keyboard_entry_snapshot(probe, captured),
+                         "first_send_host=('handler', 'dispatched', 'adapter-entered', 'returned-403', "
+                         "'prepared-403', 'written'); provider_calls_at_sample=0")
+        self.assertTrue(self.app.history(self.shared) == prior, "revoked control changed history")
 
     def test_real_early_frame_denial_not_dispatched(self):
         probe = _FirstSendProbe()

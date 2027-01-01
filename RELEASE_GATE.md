@@ -4,17 +4,17 @@
 
 ## 当前候选：能否交付
 
-**仍不能正式交付。** [R211 候选](https://github.com/timi233/dottttt/commit/1aa0fe56e41a026db575a62e49fb00e216aead6b) 托管验收已结束（北京时间 2027-01-01）。四平台普通源码回归零失败；Windows 合成手机与双 Linux 开发包通过，但 Mac 原生归档和 Windows 首写门槛仍未放行。
+**仍不能正式交付。** [R212 候选](https://github.com/timi233/dottttt/commit/ee1d9e4c305273a0d4082154e711e51d48ca9657) 托管验收已结束（北京时间 2027-01-01）。四平台普通源码回归零失败，但 Windows 合成手机键盘专项又出现实际失败。
 
 | 平台 | 已核实 | 仍不能据此认定 |
 | --- | --- | --- |
-| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53087534116/job/164391292131) 2593 通过、372 条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53087534116/job/164391291883) 2530 通过、435 条件跳过。安装专项各44项、9条件跳过、0失败。[Ubuntu](https://github.com/timi233/dottttt/actions/runs/53087534019/job/164391291563) 和 [Arch](https://github.com/timi233/dottttt/actions/runs/53087534019/job/164391291900) 双开发包 A→B→A 各199/199。 | 两平台普通作业后续专项取消；开发包不等同签名发行或独立实体机验收。 |
-| Windows x64 | [普通源码](https://github.com/timi233/dottttt/actions/runs/53087534009/job/164391291567) 3127项、1967通过、1160条件跳过、0失败。[安装组](https://github.com/timi233/dottttt/actions/runs/53087534009/job/164391291826) Edge32/32、合成手机35/35、Word3/3，独立首条回复2702 ms。 | R210手机失败本轮未重现，根因未知。旧首写候选仍被基线保护拒绝；workspace_not_proved。托管 Windows Server 管理员不是 Win11 标准用户或双构建真实回退。 |
-| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53087534116/job/164391292062) 2333通过、779条件跳过；实际安装专项44项、13条件跳过、0失败，普通作业成功。 | [冻结包](https://github.com/timi233/dottttt/actions/runs/53087534043/job/164391291672) 实际 Aqua 选择器仍为 rc=22, posted=0；无签名公证及分发验收。 |
+| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53089533791/job/164397605240) 2593通过、372条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53089533791/job/164397605055) 2530通过、435条件跳过。安装专项各44项、9条件跳过、0失败。 | 两平台后续专项取消。R212 未触发双 Linux 开发包；R211 A→B→A 各199/199仅为此前提交证据。 |
+| Windows x64 | [普通源码](https://github.com/timi233/dottttt/actions/runs/53089533788/job/164397605273) 3127项、1967通过、1160条件跳过、0失败。[安装组](https://github.com/timi233/dottttt/actions/runs/53089533788/job/164397605077) Edge32/32、手机38/39、Word3/3，独立首条回复2625 ms。 | 手机键盘焦点用例 revoke=True 在4秒内未观察到合成响应器进入，仍未移动焦点或撤权，不能认定是焦点或权限故障。旧首写候选基线保护仍拒绝；workspace_not_proved。托管 Windows Server 管理员不是 Win11 标准用户或双构建真实回退。 |
+| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53089533791/job/164397605271) 2333通过、779条件跳过；安装专项44项、13条件跳过、0失败，普通作业成功。 | R212 未触发冻结包；R211 实际 Aqua 选择器 rc=22, posted=0，无签名公证分发验收。 |
 
 真实 iPhone Safari 同会话续聊、真实模型附件准确率、Win11 标准用户、已安装 Mac 原生归档以及合法签名发行仍是独立门槛；见[五个未放行项](#五个未放行项)。不以模拟设备、条件跳过或开发包代替成品验收。
 
-上一轮 [R210](https://github.com/timi233/dottttt/commit/81889d327f23f6cb5db9d8cdcb563f3c3fde79ed) 四平台普通源码零失败，Windows 合成手机34/35；390px 丢发送回执用例中浏览器开始发送，适配器无已完成记录，预设丢回执尚未消耗，连接和输入均处于 sending，无脚本错误。这不能证明请求未到主机或定位网络、数据库、UI、资源问题。R211 本轮通过并不证明根因已修复。
+上一轮 [R211](https://github.com/timi233/dottttt/commit/1aa0fe56e41a026db575a62e49fb00e216aead6b) Windows 合成手机35/35、双 Linux 开发包各199/199；更早 [R210](https://github.com/timi233/dottttt/commit/81889d327f23f6cb5db9d8cdcb563f3c3fde79ed) 手机34/35，390px 丢发送回执用例中浏览器开始发送，适配器无已完成记录、预设丢回执未消耗。R212 仅新增分阶段观察（未修改产品），原例未重现但出现另一个失败，均不能据此确定根因。
 
 ### 历史对照：R181
 
