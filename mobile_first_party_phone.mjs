@@ -103,6 +103,14 @@ function render(state) {
   };
   detail.textContent = coordinated ? coordinatorCopy[state] || message : supportsHistory && state === 'unavailable'
     ? '这台手机暂不能发消息。查看最近对话需要电脑另行授权。' : message;
+  // Long replies put the page banner many screens above Continue. Repeat
+  // the existing check outcome at that action without another announcement.
+  if (!coordinated) {
+    const nextStep = state === 'recoveryNextChecking' ? '没有发送新消息。'
+      : state === 'recoveryNextOffline' ? '回复仍在。连接恢复后，再点「继续提问」。'
+      : state === 'recoveryNextInterrupted' ? '回复仍在。请再点「继续提问」。' : '';
+    composer.setContinuationNotice(nextStep ? label + '。' + nextStep : '');
+  }
   button.textContent = link ? '断开此页' : '检查连接';
   // Natively disabling a focused retry moves keyboard focus to the document.
   // Keep that control in place while the probe owns it; never call focus().

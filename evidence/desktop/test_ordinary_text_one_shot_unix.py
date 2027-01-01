@@ -280,6 +280,64 @@ class OrdinaryOneShot(unittest.TestCase):
         self.run_stock(scenario)
         self.assertEqual(self.peer.requests,[])
 
+    def test_remembered_target_correction_and_fallback_open_no_model_connection(self):
+        def ready(window, text):
+            return window and window.winfo_viewable() and any(
+                w.winfo_class() == "TButton" and w.winfo_viewable()
+                and str(w.cget("text")).startswith(text) and not w.instate(["disabled"])
+                for w in widgets(window))
+
+        def scenario(app):
+            yield lambda: app.snapshot and not app.active
+            yield from self.active(app, self.a)
+            entry = app._ordinary_native_text
+            yield lambda: (entry.button.cget("text") == "本机模型目标…"
+                           and entry.button.winfo_viewable() and not entry.button.instate(["disabled"]))
+            entry.button.invoke()
+            yield lambda: ready(entry.dialog, "关闭")
+            entry.model_var.set(MODEL)
+            entry.port_var.set(str(self.peer.server_port))
+            # Viewability of the Toplevel precedes mapping of its children on
+            # some X11/Tk combinations. Wait for each actual enabled control;
+            # these predicates share run_stock's existing deadline.
+            yield lambda: ready(entry.dialog, "记住此目标")
+            click(entry.dialog, "记住此目标")
+            yield lambda: ready(entry.dialog, "关闭")
+            click(entry.dialog, "关闭")
+            text = "请核对𠮷城。\n这个数值可信么？"
+            body = app.compose
+            body.focus_force()
+            yield lambda: app.root.focus_get() is body
+            app.root.clipboard_clear()
+            app.root.clipboard_append(text.replace("值", "值\u200b"))
+            body.event_generate("<<Paste>>")
+            yield lambda: body.get("1.0", "end-1c") == text.replace("值", "值\u200b")
+            self.assertTrue(entry.button.instate(["!disabled"]))
+            entry.button.invoke()
+            self.assertIsNone(entry.dialog)
+            self.assertEqual(body.get("sel.first", "sel.last"), "\u200b")
+            yield lambda: app.root.focus_get() is body
+            body.event_generate("<BackSpace>")
+            yield lambda: (body.get("1.0", "end-1c") == text and entry.button.cget("text") == "本条用本机模型…"
+                           and entry.button.winfo_viewable() and not entry.button.instate(["disabled"]))
+            entry.button.invoke()
+            yield lambda: ready(entry.dialog, "核对本条发送")
+            self.assertEqual((entry.model_var.get(), entry.port_var.get()),
+                             (MODEL, str(self.peer.server_port)))
+            click(entry.dialog, "核对本条发送")
+            yield lambda: ready(entry.dialog, "仅发送这一条") and ready(entry.dialog, "取消")
+            self.assertEqual(entry.offer.text, text)
+            self.assertEqual(self.peer.accepted, [])
+            self.assertEqual(self.rows(), [(self.a, "user", OLD)])
+            click(entry.dialog, "取消")
+            yield lambda: entry.dialog is None
+            self.assertEqual(body.get("1.0", "end-1c"), text)
+            app.send_button.invoke()
+            yield lambda: text in app.history.get("1.0", "end-1c") and not app.active
+            self.assertEqual(sum(r == (self.a, "user", text) for r in self.rows()), 1)
+        self.run_stock(scenario)
+        self.assertEqual((self.peer.accepted, self.peer.requests), ([], []))
+
     def test_admitted_once_late_result_returns_to_original_same_title(self):
         self.peer.release.clear()
         def scenario(app):

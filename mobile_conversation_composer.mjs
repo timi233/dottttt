@@ -434,6 +434,7 @@ const MARKUP = `
           <button type="button" data-el="retry" class="mc-button mc-secondary">重试原请求</button>
           <button type="button" data-el="revise" class="mc-button mc-secondary" hidden>取回为草稿</button>
           <button type="button" data-el="again" class="mc-button mc-secondary">继续提问</button>
+          <p data-el="nextNotice" class="mc-next-notice" hidden></p>
         </div>
       </section>
       <form class="mc-sheet mc-composer" data-el="form" autocomplete="off">
@@ -490,6 +491,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
   elements.label.htmlFor = elements.draft.id;
   elements.selectInvalid.setAttribute('aria-controls', elements.draft.id);
   elements.selectExcess.setAttribute('aria-controls', elements.draft.id);
+  elements.nextNotice.id = prefix + '-next-notice';
   elements.help.id = prefix + '-help';
   elements.detail.id = prefix + '-status';
   elements.count.id = prefix + '-remaining';
@@ -862,6 +864,12 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
   doc.addEventListener('visibilitychange', leaveVisibleView);
   return Object.freeze({
     connect: machine.connect,
+    setContinuationNotice(text) {
+      if (elements.nextNotice.textContent !== text) elements.nextNotice.textContent = text;
+      elements.nextNotice.hidden = !text;
+      if (text) elements.again.setAttribute('aria-describedby', elements.nextNotice.id);
+      else elements.again.removeAttribute('aria-describedby');
+    },
     requireScopeCheck: machine.requireScopeCheck,
     offerRecovery: machine.offerRecovery,
     disconnect: machine.disconnect,

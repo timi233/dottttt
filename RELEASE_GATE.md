@@ -4,17 +4,17 @@
 
 ## 当前候选：能否交付
 
-**仍不能正式交付。** [R217 候选](https://github.com/timi233/dottttt/commit/e7978afb7918ff042a9b8a8c158ad23b5c4744b8) 托管验收已结束（北京时间 2027-01-01）。Windows 独立安装物核对与安装专项均通过，普通源码出现一个手机历史撤销回执异常；三平台 Unix 普通源码零失败。
+**仍不能正式交付。** [R218 候选](https://github.com/timi233/dottttt/commit/b70686e5bbe60b6ed692d54c3927fb45630f062c) 托管验收已结束（北京时间 2027-01-01）。四平台普通源码零失败、Windows 安装专项全过、双 Linux 开发包通过；这不等于所有CI或正式发行通过。
 
 | 平台 | 已核实 | 仍不能据此认定 |
 | --- | --- | --- |
-| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53120352518/job/164493962298) 2597通过、372条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53120352518/job/164493962376) 2534通过、435条件跳过；安装专项各44项、9条件跳过、0失败。 | 两平台后续专项取消。R217未触发双开发包；R216 [Ubuntu](https://github.com/timi233/dottttt/actions/runs/53118519348/job/164488220826) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53118519348/job/164488220578) A→B→A各199/199仅为历史证据。 |
-| Windows x64 | [安装组](https://github.com/timi233/dottttt/actions/runs/53120352594/job/164493962100) 暂存核对13/13，包括真实双句柄与硬链接拒绝；Edge32/32、手机40/40、Word3/3、会话草稿10/10，记忆回执通过，独立首条回复2984 ms。 | [普通源码](https://github.com/timi233/dottttt/actions/runs/53120352594/job/164493962324) 3131项、1969通过、1161条件跳过、1错误：撤销历史访问后实际TLS在收到403前断开，15.037秒用例，未证实根因或回包内容。旧首写候选保护仍拒绝；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户或双构建真实回退。 |
-| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53120352518/job/164493962078) 2336通过、780条件跳过；安装专项44项、13条件跳过、0失败。 | 后续专项取消。R217未触发冻结包；R216 [冻结包](https://github.com/timi233/dottttt/actions/runs/53118519342/job/164488220597) 实际 Aqua 选择器仍 rc=22, posted=0，无签名公证分发验收。 |
+| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53123424063/job/164503613206) 2598通过、372条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53123424063/job/164503613691) 2535通过、435条件跳过；安装专项各44项、9条件跳过、0失败。双开发包 [Ubuntu](https://github.com/timi233/dottttt/actions/runs/53123424031/job/164503613708) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53123424031/job/164503613309) A→B→A各199/199，Arch普通作业成功。 | Ubuntu后续专项取消；开发包不等同签名发行或独立实体机验收。 |
+| Windows x64 | [普通源码](https://github.com/timi233/dottttt/actions/runs/53123424058/job/164503613321) 3132项、1971通过、1161条件跳过、0失败，历史撤销403用例本次通过。[安装组](https://github.com/timi233/dottttt/actions/runs/53123424058/job/164503613595) 独立安装物核对13/13、Edge32/32、手机页面40/40、Word3/3、会话草稿10/10，记忆回执通过，独立首条回复1968 ms。 | R217断连未复现，非根因已修证明。旧首写候选保护仍拒绝；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户或双构建真实回退。 |
+| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53123424063/job/164503613417) 2337通过、780条件跳过；安装专项44项、13条件跳过、0失败，普通作业成功。[冻结包](https://github.com/timi233/dottttt/actions/runs/53123424053/job/164503613591) 持有FD源端4/4。 | 实际 Aqua 选择器仍 rc=22, posted=0，无签名公证分发验收。 |
 
 真实 iPhone Safari 同会话续聊、真实模型附件准确率、Win11 标准用户、已安装 Mac 原生归档以及合法签名发行仍是独立门槛；见[五个未放行项](#五个未放行项)。不以模拟设备、条件跳过或开发包代替成品验收。
 
-R216 的 Windows 安装物正例拒绝在 R217 未重现；实际原生双句柄验证通过，不证明旧错误具体由哪项元数据差异导致。R218 只为历史撤销测试的断连保留三个合成阶段的诊断，不改原3秒交接等待、4秒结果等待、403及空结果断言、权限或TLS产品行为。Linux隔离实测原路径及诊断通过；不是对 Windows 原因或实际手机撤权放行的证明。
+R218 历史撤销诊断仅记录断连阶段；R217原有实际异常在本轮未重现，不宣称 Windows 已证实根因。独立字节核对不证明来源签名、实机首写、许可或安全安装。
 
 ### 历史对照：R181
 

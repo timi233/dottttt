@@ -5107,6 +5107,9 @@ function loadMemoryPointer(){
 }
 let memoryPointer=loadMemoryPointer(),memoryCreateNote='',memoryObserved=false,
  memorySeen=false,memorySeenStamp=null,memoryConflictWitness=false,memoryDeletionWitness=false;
+// Only this exact, unedited page-local draft belongs to a pending save. A
+// restored pointer verifies the row, never a subsequently retyped draft.
+let memoryOriginalEditor=null;
 const memoryProjection=(item,text)=>[memoryArea,item.epoch,item.id,text];
 function paintMemoryPointer(){
  const item=memoryPointer,busy=pending.has(memoryCreateLock),changed=item&&state.ready&&item.epoch!==state.memory_create_epoch;
@@ -5125,7 +5128,7 @@ function saveMemoryPointer(item){
 }
 function clearMemoryPointer(){
  try{sessionStorage.removeItem(reviewKey(memoryArea))}catch{/* a stale pointer can only be read */}
- memoryPointer=null;memoryCreateNote='';memoryObserved=memorySeen=memoryConflictWitness=memoryDeletionWitness=false;memorySeenStamp=null;
+ memoryPointer=null;memoryOriginalEditor=null;memoryCreateNote='';memoryObserved=memorySeen=memoryConflictWitness=memoryDeletionWitness=false;memorySeenStamp=null;
 }
 function usableMemoryOverview(rows){
  // Do not hide valid live records on partial/malformed overviews, and
@@ -5187,6 +5190,7 @@ async function memoryCreateOperation(form,text,checking){
    if(epoch!==state.memory_create_epoch){say('本机服务已变化，未新增记忆；请刷新后重新确认。');return}
    item={kind:memoryArea,epoch,id,digest};
    if(!saveMemoryPointer(item)){say('浏览器无法保留核对编号；本次未保存。');return}
+   memoryOriginalEditor=edited?null:item;
    ++version;renderKey='';draw();
   }
   noteMemoryCreate(checking?'正在只读核对当前原记忆，不会重新保存。':'正在等待一次性保存回执，不会重复提交。');
@@ -5202,8 +5206,11 @@ async function memoryCreateOperation(form,text,checking){
    noteMemoryCreate('原记忆回执与编号或原文摘要不匹配；尚不能核实是否存在且正文一致。没有重新保存。');
    void refresh().catch(()=>{});return
   }
-  let sameEditor=!checking;
-  if(checking&&text)try{sameEditor=await reviewDigest(JSON.stringify(memoryProjection(item,text)))===item.digest}catch{}
+  let sameEditor=memoryOriginalEditor===item;
+  if(checking&&sameEditor){
+   sameEditor=false;
+   if(text)try{sameEditor=await reviewDigest(JSON.stringify(memoryProjection(item,text)))===item.digest}catch{}
+  }
   if(!acceptMemoryCreate(item,receipt)){
    noteMemoryCreate('原记忆当前列表可能已变更或删除。此次回执未确认，不恢复旧记录；可停止核对后处理当前记录。');
    void refresh().catch(()=>{});return
@@ -5873,6 +5880,7 @@ function paintMemoryCreateProblem(field,problem){
  hint.hidden=!problem;if(hint.textContent!==problem)hint.textContent=problem;
 }
 $('memText').addEventListener('input',e=>{
+ memoryOriginalEditor=null;
  const field=e.currentTarget;
  if(field.hasAttribute('aria-invalid'))paintMemoryCreateProblem(field,memoryCreateDraftProblem(field.value.trim()));
 });

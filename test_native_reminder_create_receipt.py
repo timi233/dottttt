@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, sleep
 import tkinter as tk
 from types import SimpleNamespace
@@ -298,3 +298,86 @@ class NativeReminderCreate(unittest.TestCase):
         self.assertIsNotNone(self.button("新建提醒"))
         self.assertEqual(len(self.api.creates),1)
         self.assertEqual(self.local.request(desktop.BASE)["alerts"],[])
+
+    def _late_receipt_after_terminal_overview(self, *, late_read):
+        # A second local client or a due tick can change a reminder while the
+        # first window is still waiting for its creation POST / recovery GET.
+        captured, release = Event(), Event()
+        original = self.api.request
+        exact_prefix = ROUTE + "/"
+        receipts = []
+        block_overview = False
+        self.api.lose_create = late_read
+        self.api.bad_read = False
+
+        def wire(path, data=None):
+            if block_overview and path == desktop.BASE and data is None:
+                raise desktop.ClientError("合成：后续概览暂不可读")
+            reply = original(path, data)
+            if not captured.is_set() and ((late_read and path.startswith(exact_prefix) and data is None)
+                                       or (not late_read and path == ROUTE and data and "text" in data)):
+                receipts.append(reply)
+                captured.set()
+                if not release.wait(5):
+                    raise AssertionError("fixture did not release the actual receipt")
+            return reply
+
+        def wait_until(check):
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                self.root.update()
+                if check():
+                    return
+                sleep(.005)
+            self.fail("native reminder observation did not arrive")
+
+        with patch.object(self.api, "request", side_effect=wire):
+            try:
+                with patch.object(self.app, "prompt_text", return_value=TEXT), patch.object(
+                        self.app, "prompt_reminder_time", return_value="2099-07-09 10:00"):
+                    self.button("新建提醒").invoke()
+                if late_read:
+                    self.pump()
+                    with patch.object(self.app, "_review_pending_reminder", return_value="check"):
+                        self.button("查看并核对提醒…").invoke()
+                wait_until(captured.is_set)
+                initial, = receipts
+                rid = initial["id"]
+                self.assertEqual(initial["state"], "scheduled")
+                if late_read:
+                    with closing(AssistantStore(self.db)) as store:
+                        store.tick("2100-01-01T00:00:00Z")
+                else:
+                    self.local.request(ROUTE, {"id": rid, "cancel": True})
+                decoy_id = self.local.request(ROUTE, {"text": TEXT, "due_at": initial["due_at"]})["id"]
+                decoy = self.local.request(exact_prefix + decoy_id)
+                exact = self.local.request(exact_prefix + rid)
+                self.assertEqual(exact["state"], "fired" if late_read else "cancelled")
+                self.app.refresh()
+                wait_until(lambda: self.app.snapshot["reminders"] == [decoy])
+                if late_read:
+                    self.assertEqual([r["reminder_id"] for r in self.app.snapshot["alerts"]], [rid])
+                block_overview = True
+            finally:
+                release.set()
+            self.pump()
+            # An observed terminal state is not itself an exact receipt.
+            # Neither a poll nor a stale reply can add the old actionable row.
+            self.assertEqual(self.app.snapshot["reminders"], [decoy])
+            self.assertIsNotNone(self.app._pending_reminder_create)
+            self.assertIn("核对", self.app.status.get())
+            self.review(initial, "仅核对保存状态")
+            self.assertIsNone(self.app._pending_reminder_create)
+            self.assertEqual({r["id"]: r for r in self.app.snapshot["reminders"]},
+                             {rid: exact, decoy["id"]: decoy})
+            self.assertEqual(len(self.api.creates), 1)
+            self.assertEqual(self.api.reads, [exact_prefix + rid + "/epoch/" + self.epoch] *
+                             (1 + int(late_read)))
+            if late_read:
+                self.assertEqual([r["reminder_id"] for r in self.app.snapshot["alerts"]], [rid])
+
+    def test_late_create_receipt_cannot_offer_a_cancelled_reminder_as_scheduled(self):
+        self._late_receipt_after_terminal_overview(late_read=False)
+
+    def test_late_exact_read_cannot_offer_a_fired_reminder_as_scheduled(self):
+        self._late_receipt_after_terminal_overview(late_read=True)

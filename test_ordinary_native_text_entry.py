@@ -134,6 +134,46 @@ class NativeTextUI(unittest.TestCase):
         self.assertEqual(self.owner.writes, [])
         return e.offer
 
+    def test_pasted_body_can_correct_only_invalid_part_before_preview(self):
+        prefs = self.profile_window()
+        port = 23998 if self.app.api.port != 23998 else 23999
+        prefs.save("remembered", port, checked=prefs.load(), confirmed=True)
+        self.root.focus_force()  # Isolated X11 has no window manager.
+        body = self.app.compose
+        for before, bad, after, cue in (
+                ("请核对𠮷城。\n标点𠮷", "\u200b", "保留。", "隐藏"),
+                ("𠮷" * 7995 + "\n末尾正常", "𠮷余", "", "超出 2")):
+            with self.subTest(cue=cue):
+                body.delete("1.0", "end")
+                body.insert("1.0", before + bad + after)
+                self.root.update()
+                self.assertTrue(self.entry.button.instate(["!disabled"]),
+                                "invalid paste leaves a disabled model button with no way to locate the error")
+                self.entry.button.focus_force()
+                self.root.update()
+                self.entry.button.event_generate("<space>")
+                self.root.update()
+                self.assertIsNone(self.entry.dialog)
+                self.assertIn(cue, self.app.status.get())
+                self.assertIs(self.root.focus_get(), body)
+                self.assertEqual(body.get("sel.first", "sel.last"), bad)
+                self.assertEqual(body.get("1.0", "end-1c"), before + bad + after)
+                self.assertEqual(self.owner.writes, [])
+                self.assertEqual(self.owner.approved, [])
+                # Correct only the selected range using a real key event.
+                body.event_generate("<BackSpace>")
+                self.root.update()
+                self.assertEqual(body.get("1.0", "end-1c"), before + after)
+                self.assertEqual(self.entry.button.cget("text"), _TITLE)
+                self.entry.button.invoke()
+                self.root.update()
+                self.assertEqual(self.entry.model_var.get(), "remembered")
+                self.click("核对本条发送…")
+                self.assertEqual(self.entry.offer.text, before + after)
+                self.click("取消")
+                self.intact()
+                self.assertEqual(prefs.load().selection.name, "remembered")
+
     def test_keyboard_corrects_temporary_target_without_saving_or_sending(self):
         prefs = self.profile_window()
         body = "临时核对\n原稿保持不变  "

@@ -737,6 +737,7 @@ class Desktop:
         self._mapped_once = bool(root.winfo_ismapped())
         self._revisit_pending = False
         root.bind("<Map>", self._revisit_map, add="+")
+        root.bind("<Unmap>", self._dismiss_originals, add="+")
         self.paint()
         root.after(60, self.poll)
         root.after(5000, self.tick)
@@ -934,8 +935,8 @@ class Desktop:
         def show(text, paragraph_count=None):
             # The picker remains usable while reading an original. If the
             # owner changes their mind, do not open a stale source popup.
-            if not still_selected():
-                self.status.set("已切换附件或任务，未打开上一份原文。")
+            if not still_selected() or not self.win.winfo_viewable():
+                self.status.set("已离开原任务或切换附件，未打开上一份原文。")
                 self.paint()
                 return
             popup = self.tk.Toplevel(self.win)
@@ -1205,6 +1206,13 @@ class Desktop:
             pass
         self._refresh_revisit()
         self.win.after(80, self.poll)
+
+    def _dismiss_originals(self, event):
+        # The installed Workbench is withdrawn, not destroyed, on Close.
+        # A late checked read or save cannot resume on the next visit, even
+        # when the task and file are still selected. Ignore child layout events.
+        if event.widget is self.win and self.win.state() == "withdrawn":
+            self._source_epoch += 1
 
     def _revisit_map(self, event):
         if event.widget is not self.win:

@@ -87,12 +87,43 @@ class NativeTextEntry:
     def _raw(self):
         return self.app.compose.get("1.0", "end-1c")
 
-    def _text_ok(self, text):
-        # A literal, reviewable payload. No silent trimming or invisible direction overrides.
+    @staticmethod
+    def _text_problem(text):
+        # No silent trimming or invisible direction overrides. Return Python
+        # character offsets so the same rule also locates the correction.
         import unicodedata
-        return (0 < len(text) <= 8000 and bool(text.strip())
-                and not any(unicodedata.category(c) in ("Cf", "Cs") or
-                            (unicodedata.category(c) == "Cc" and c not in "\n\t") for c in text))
+        if len(text) > 8000:
+            return 8000, len(text), f"正文限 8000 字，超出 {len(text) - 8000} 字。"
+        if not text.strip():
+            return 0, len(text), "请输入可见正文。"
+        for i, c in enumerate(text):
+            category = unicodedata.category(c)
+            if category in ("Cf", "Cs") or (category == "Cc" and c not in "\n\t"):
+                return i, i + 1, "此字符不能在发送前完整显示（隐藏或控制字符）。"
+        return None
+
+    def _text_ok(self, text):
+        return self._text_problem(text) is None
+
+    def _correct_body(self, text, problem):
+        # Called only from open(), after validating the current thread and draft.
+        start, stop, cue = problem
+        editor = self.app.compose
+        def index(offset):
+            if offset == len(text):
+                return "end-1c"
+            prefix = text[:offset]
+            # Tcl 8 and 9 use different column counts for astral characters.
+            line_number = prefix.count("\n") + 1
+            column = editor.tk.call("string", "length", prefix.rsplit("\n", 1)[-1])
+            return f"{line_number}.{column}"
+        first, last = index(start), index(stop)
+        editor.focus_set()
+        editor.tag_remove("sel", "1.0", "end")
+        editor.tag_add("sel", first, last)
+        editor.mark_set("insert", first)
+        editor.see(first)
+        self.app.status.set(cue + " 已选中需修改的部分，未发送。")
 
     def _origin(self, thread, visit):
         return (not self.closed and self.app.chat_id == thread
@@ -141,9 +172,11 @@ class NativeTextEntry:
         elif self._can_manage():
             self.button.configure(text="本机模型目标…", state="normal" if self.dialog is None else "disabled")
         else:
-            self.button.configure(text=_TITLE, state="normal" if scope and self.dialog is None
-                                  and self.running is None and "send" not in a.active
-                                  and self._text_ok(self._raw()) else "disabled")
+            text = self._raw()
+            ready = bool(scope and self.dialog is None and self.running is None and "send" not in a.active)
+            correction = ready and bool(text) and not self._text_ok(text)
+            self.button.configure(text="修正本条文字…" if correction else _TITLE,
+                                  state="normal" if ready and text else "disabled")
 
     def open(self):
         a = self.app
@@ -158,8 +191,9 @@ class NativeTextEntry:
             if not self._scope() or "send" in a.active:
                 return
             text = self._raw()
-            if not self._text_ok(text):
-                a.status.set("请输入一条可完整显示的正文，不要包含隐藏控制符。")
+            problem = self._text_problem(text)
+            if problem is not None:
+                self._correct_body(text, problem)
                 return
             if propose(text, now=datetime.now(timezone.utc), tz=timezone.utc).get("status") != "abstain":
                 a.status.set("这句话属于提醒或跟进。请用普通「发送」查看本机提议。")

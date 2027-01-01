@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname -- "$0")/../.."
 fixture_python=python3
 case "${1:-relay-draft}" in
+  phone-next-check-feedback) module=evidence.mobile.test_phone_next_check_feedback_webkit ;;
   attachment-followup-excerpt) module=evidence.browser.check_attachment_followup_excerpt_webkit ;;
   enrolled-history) module=evidence.mobile.test_enrolled_history_reader_webkit ;;
   enrolled-readiness) module=evidence.mobile.test_enrolled_readiness_presenter_webkit ;;
@@ -116,6 +117,7 @@ case "${1:-relay-draft}" in
   memory-live-correction) module=evidence.browser.check_memory_live_correction_webkit ;;
   memory-multiline) module=evidence.browser.check_memory_multiline_webkit ;;
   memory-create-lines) module=evidence.browser.check_memory_create_lines_webkit ;;
+  memory-reconcile-identity) module=evidence.browser.check_memory_reconcile_identity_webkit ;;
   memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
   followup-completion-plan) module=evidence.browser.check_followup_completion_plan_webkit ;;
@@ -171,6 +173,7 @@ case "${1:-relay-draft}" in
   word-queue-receipt) module=evidence.browser.check_word_queue_receipt_webkit ;;
   word-table-source) module=evidence.browser.check_word_table_source_webkit ;;
   workbench-unadded-pick) module=evidence.browser.check_workbench_unadded_pick_webkit ;;
+  workbench-selection-formats) module=evidence.browser.check_workbench_selection_formats_webkit ;;
   upload-resume) module=evidence.browser.check_upload_resume_webkit ;;
   upload-pending) module=evidence.browser.check_upload_pending_webkit ;;
   relay-draft) module=evidence.mobile.run_webkit_relay_draft ;;

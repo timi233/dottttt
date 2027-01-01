@@ -2203,6 +2203,7 @@ class AssistantWindow:
         self._reminder_revision = 0
         self._pending_reminder_create = None
         self._pending_reminder_scope = None
+        self._pending_reminder_terminal = None
         self._confirmed_reminder_creates = {}
         self._unverified_reminders = {}  # (service scope, reminder ID) -> original plan
         self._followup_revision = 0
@@ -5266,7 +5267,15 @@ class AssistantWindow:
                 # A broad poll may contain the committed plan, but cannot
                 # settle the unknown create. Keep its real alerts visible:
                 # a reminder can already have fired while its create is uncertain.
-                ident = self._pending_reminder_create[0]
+                pending = self._pending_reminder_create
+                ident = pending[0]
+                # A final state from this service can disqualify an older
+                # receipt, but a broad read never confirms the creation.
+                if not stale_reminders and self._pending_reminder_terminal is None:
+                    matches = [row for row in observed_reminders if row_id(row) == ident]
+                    if (len(matches) == 1 and self._matches_reminder_create(pending, matches[0])
+                            and matches[0]["state"] in ("cancelled", "fired")):
+                        self._pending_reminder_terminal = matches[0]
                 snapshot = {**snapshot, "reminders": [row for row in snapshot.get("reminders", [])
                                                      if row_id(row) != ident]}
             observed_followups = snapshot.get("followups", [])
@@ -7958,9 +7967,12 @@ class AssistantWindow:
             self.refresh()
             return
         self._reminder_revision += 1
-        if self._matches_reminder_create(pending, receipt):
+        matches = self._matches_reminder_create(pending, receipt)
+        terminal = self._pending_reminder_terminal
+        if matches and (terminal is None or receipt == terminal):
             self._pending_reminder_create = None
             self._pending_reminder_scope = None
+            self._pending_reminder_terminal = None
             self._confirmed_reminder_creates[pending[0]] = receipt
             rows = [row for row in self.snapshot.get("reminders", []) if row_id(row) != pending[0]]
             rows.append(receipt)
@@ -7969,6 +7981,8 @@ class AssistantWindow:
             self.fill_panel("reminders")
             label = {"scheduled":"待触发", "fired":"已触发", "cancelled":"已撤回"}[receipt["state"]]
             self.status.set(("已核对原提醒" if checked else "提醒已保存") + f"（{label}）。")
+        elif matches:
+            self.status.set("回执与已看到的提醒状态不一致。请核对原记录，不要重复创建。")
         else:
             self.status.set("尚不能确认提醒是否保存。原内容已保留，请核对原记录，不要重复创建。")
         self._sync_reminder_create_controls()
@@ -8204,6 +8218,7 @@ class AssistantWindow:
             elif choice == "forget":
                 self._pending_reminder_create = None
                 self._pending_reminder_scope = None
+                self._pending_reminder_terminal = None
                 self._reminder_revision += 1
                 self.status.set("已停止本次核对。不会撤回提醒，请先检查原列表和通知。")
                 self.refresh()
@@ -8239,6 +8254,7 @@ class AssistantWindow:
         pending = (uuid4().hex, text, due)
         self._pending_reminder_create = pending
         self._pending_reminder_scope = scope
+        self._pending_reminder_terminal = None
         self._reminder_revision += 1
         self.run("create-reminder", lambda: self.api.request(BASE + "/reminders", {
                      "request_id": pending[0], "text": pending[1], "due_at": pending[2], "epoch": scope[0]}),

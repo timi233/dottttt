@@ -1483,6 +1483,18 @@ el('upload').onclick=()=>action(async()=>{
  const files=Array.from(el('picker').files),t=items.find(v=>v.batch_id===selected);
  if(t?.state!=='collecting'||t.inline_collecting)throw Error('这条任务当前不能添加附件。');
  if(!files.length)throw Error('请先选择文件。');
+ // The chooser's accept list is a hint, not enforcement (a user can pick
+ // All Files). Inspect the names of the entire pick before even the first
+ // read/write: correcting a bad last entry must not duplicate a saved prefix.
+ const offered=el('picker').accept.split(',');
+ const bad=files.findIndex(({name})=>{
+  const dot=name.lastIndexOf('.');
+  return dot<=0||!offered.includes(name.slice(dot).toLowerCase());
+ });
+ if(bad!==-1){
+  notice('第 '+(bad+1)+' 份「'+files[bad].name+'」不是当前支持的文件名或格式。本次未上传任何文件；先前已收到的文件不变。请更正后重新选择。');
+  return true;
+ }
  const oversized=files.find(f=>f.size>WORKBENCH_FILE_LIMIT);
  if(oversized)throw Error(oversized.name+' 超过 256 KiB。');
  let current=t,fresh=files;

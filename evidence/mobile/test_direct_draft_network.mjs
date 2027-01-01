@@ -43,7 +43,7 @@ async function mount({coordinated=false} = {}) {
     fetch, TextEncoder, clearTimeout, setTimeout});
   const adapter = new SyntheticModule(['mountMobileConversationComposer','SEND_NOT_STARTED'], function() {
     // Replace DOM painting only. State, dispatch and body handling are the real product modules.
-    this.setExport('mountMobileConversationComposer', () => composer);
+    this.setExport('mountMobileConversationComposer', () => ({...composer,setContinuationNotice(){}}));
     this.setExport('SEND_NOT_STARTED', SEND_NOT_STARTED);
   }, {context});
   const page = new SourceTextModule(source, {context});
