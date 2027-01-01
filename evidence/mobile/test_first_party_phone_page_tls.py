@@ -6,8 +6,10 @@ This fixture supplies only static asset hosting, a verified disposable socket,
 and a synthetic loopback model responder. Browser scripts and wire handlers
 are the real files. No injected browser credentials/transport or user data.
 """
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPSConnection
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -19,6 +21,7 @@ from threading import Event, Lock
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
@@ -46,6 +49,7 @@ CSP = ("default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors
 # Fixture-only evidence. The context belongs to one parsed POST on its handler
 # thread, never to the socket in general (Chromium opens several at startup).
 _STARTUP_REQUEST = ContextVar("phone_pre_pair_observer", default=None)
+_FIRST_SEND_REQUEST = ContextVar("phone_first_send_observer", default=None)
 _STARTUP_NET = frozenset(("net::ERR_CONNECTION_RESET", "net::ERR_CONNECTION_CLOSED",
                           "net::ERR_EMPTY_RESPONSE", "net::ERR_CONNECTION_REFUSED",
                           "net::ERR_TIMED_OUT", "net::ERR_CONNECTION_TIMED_OUT",
@@ -62,6 +66,9 @@ def _startup_error(raw):
 
 
 class _StartupProbe:
+    stages = frozenset(("dispatched", "returned-403", "returned-other", "prepared-403",
+                        "prepared-other", "written", "write-error"))
+
     def __init__(self):
         self._lock = Lock()
         self._events = []
@@ -76,15 +83,39 @@ class _StartupProbe:
 
     def note(self, stage):
         with self._lock:
-            if not self._closed and self._events and stage in (
-                    "dispatched", "returned-403", "returned-other", "prepared-403",
-                    "prepared-other", "written", "write-error") and stage not in self._events:
+            if not self._closed and self._events and stage in self.stages and stage not in self._events:
                 self._events.append(stage)
 
     def close(self):
         with self._lock:
             self._closed = True
             return tuple(self._events)
+
+
+class _FirstSendProbe(_StartupProbe):
+    # These labels belong to the first exact parsed SEND, not a browser
+    # request-start event, TCP socket, successful client receipt or REPLY.
+    # A late request in the same fixture can overlap a later observation
+    # window; the labels themselves are not operation/page identities.
+    stages = frozenset(("dispatched", "adapter-entered", "returned-200",
+                        "returned-403", "returned-other", "prepared-200",
+                        "prepared-403", "prepared-other", "written",
+                        "drop-selected", "drop-returned", "write-error"))
+
+
+def _status_stage(prefix, status):
+    return prefix + ("-200" if status == 200 else "-403" if status == 403 else "-other")
+
+
+@contextmanager
+def _observe_first_send(wire):
+    probe = _FirstSendProbe()
+    wire.first_send_probe = probe
+    try:
+        yield probe
+    finally:
+        probe.close()
+        wire.first_send_probe = None
 
 
 class Fixture(host._Fixture):
@@ -143,13 +174,24 @@ class Handler(host.Handler):
                     return super()._request()
                 finally:
                     _STARTUP_REQUEST.reset(token)
+        if self.command == "POST" and len(words) == 3 and words[1] == SEND_ROUTE:
+            probe = getattr(self.server, "first_send_probe", None)
+            if probe is not None and probe.claim():
+                token = _FIRST_SEND_REQUEST.set(probe)
+                try:
+                    return super()._request()
+                finally:
+                    _FIRST_SEND_REQUEST.reset(token)
         return super()._request()
 
     def _write_response(self, status, headers, body):
+        probe = _FIRST_SEND_REQUEST.get()
         drop = {SEND_ROUTE: self.server.drop_send_ack, REPLY_ROUTE: self.server.drop_reply_ack}.get(self.path)
         if status == 200 and self.command == "POST" and drop and drop.is_set():
             # Simulate a lost response only after (and independent of) the
             # real host's exact bound durable acknowledgement.
+            if probe is not None:
+                probe.note("drop-selected")
             drop.clear()
             self.close_connection = True
             try:
@@ -162,8 +204,13 @@ class Handler(host.Handler):
                 # Returned by the fixture's local socket, not proof the
                 # browser consumed a failure or painted an interruption.
                 self.server.send_ack_shutdown = "returned"
+            if probe is not None:
+                probe.note("drop-returned")
             return None
-        return super()._respond(status, headers, body)
+        result = super()._respond(status, headers, body)
+        if probe is not None:
+            probe.note("written")
+        return result
 
     def _respond(self, status, headers, body):
         probe = _STARTUP_REQUEST.get()
@@ -176,6 +223,14 @@ class Handler(host.Handler):
                 raise
             probe.note("written")
             return result
+        probe = _FIRST_SEND_REQUEST.get()
+        if probe is not None:
+            probe.note(_status_stage("prepared", status))
+            try:
+                return self._write_response(status, headers, body)
+            except OSError:
+                probe.note("write-error")
+                raise
         if self.path not in (CLAIM_ROUTE, REDEEM_ROUTE) or self.command != "POST":
             return self._write_response(status, headers, body)
         self.server.note_pair_response(self.path, status, "prepared")
@@ -289,14 +344,23 @@ class RecordedBrowserWire:
             self._wire = selected
 
     def reply(self, **kwargs):
+        first_send = _FIRST_SEND_REQUEST.get()
+        if first_send is not None:
+            # Host.Handler only calls reply after validating the framing
+            # and reading the requested body in full.
+            first_send.note("dispatched")
         with self._guard:
             handle = self._wire
         probe = _STARTUP_REQUEST.get()
         if probe is not None:
             probe.note("dispatched")
+        if first_send is not None:
+            first_send.note("adapter-entered")
         result = handle.reply(**kwargs)
         if probe is not None:
             probe.note("returned-403" if result.status == 403 else "returned-other")
+        if first_send is not None:
+            first_send.note(_status_stage("returned", result.status))
         target = kwargs["raw_target"]
         operation_id = None
         if target in (SEND_ROUTE, REPLY_ROUTE):
@@ -1424,7 +1488,8 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                     wire.drop_reply_ack.set()
                     message = f"宽度 {width}，已收到但未取回的回复。"
                     adapter_start = len(selected.turn_results())
-                    with _observe_turn(page, wire.chat.endpoint.origin) as trace:
+                    with (_observe_turn(page, wire.chat.endpoint.origin) as trace,
+                          _observe_first_send(wire) as first_send):
                         self.send(page, message)
                         check = page.locator("[data-el=check]")
                         try:
@@ -1434,6 +1499,8 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                             # two explanatory DOM reads. No new action, recovery,
                             # retry, or change to the original visibility budget.
                             events, script_error = trace()
+                            first_host = first_send.close()
+                            provider_calls_delta = len(captured()) - calls
                             adapter = selected.turn_results()[adapter_start:adapter_start + 8]
                             drop_consumed = not wire.drop_reply_ack.is_set()
                             connection = _observed_phase(page, "#connection-title", _CONNECTION_PHASE)
@@ -1445,6 +1512,7 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                             raise AssertionError(
                                 f"lost-reply check unavailable: width={width}; "
                                 f"drop_consumed={drop_consumed}; adapter={adapter}; browser={stages}; "
+                                f"first_send_host={first_host}; provider_calls_delta={provider_calls_delta}; "
                                 f"script_error={script_error}; connection={connection}; composer={composer}"
                             ) from None
                         expect(page.locator("[data-el=retry]")).to_be_hidden(timeout=1000)
@@ -1822,6 +1890,116 @@ class PhoneTLSFixtureLifecycleTests(unittest.TestCase):
                 wire.handle_request()
                 self.assertTrue(entered.wait(3), "TCP connection was not accepted")
             self.assertTrue(retired.is_set(), "accepted TLS worker outlived its fixture")
+
+
+class FirstSendDiagnosticsTests(unittest.TestCase):
+    """Real TLS, actual local adapter, synthetic provider; no browser needed."""
+
+    setUp = host.FirstPartyHostTextTLS.setUp
+    pair_programmatic = host.FirstPartyHostTextTLS.pair_programmatic
+    service = FirstPartyPhonePageTLS.service
+
+    def post(self, wire, route, device, payload, *, proof=None, extra=()):
+        # A synthetic HTTP client, not a browser acceptance. No credential
+        # shortcuts: use the same real TLS/bootstrap and owner grant.
+        trust = ssl.create_default_context(cafile=str(self.cert))
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        with closing(HTTPSConnection("127.0.0.1", wire.server_port, context=trust, timeout=5)) as client:
+            client.putrequest("POST", route, skip_accept_encoding=True)
+            for key, value in (
+                    ("Content-Length", str(len(raw))), ("Content-Type", "application/json"),
+                    ("Origin", wire.chat.endpoint.origin),
+                    ("Cookie", bootstrap_fixture.COOKIE_NAME + "=" + device.session_secret),
+                    ("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "same-origin"),
+                    ("Sec-Fetch-Dest", "empty"),
+                    ((bootstrap_fixture.BOOTSTRAP_HEADER, bootstrap_fixture.BOOTSTRAP_VALUE)
+                     if route == BOOTSTRAP_ROUTE else (bootstrap_fixture.BROWSER_CSRF_HEADER, proof)),
+                    *extra):
+                client.putheader(key, value)
+            client.endheaders(raw)
+            response = client.getresponse()
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            self.assertTrue(response.getheader("Set-Cookie") is None, "unexpected cookie response")
+            return response.status, json.loads(response.read())
+
+    def approved(self, wire, workspace, controls):
+        device, phone = self.pair_programmatic(workspace)
+        self.assertEqual(controls.allow(phone, self.shared, confirmed=True).state, "allowed")
+        status, tokens = self.post(wire, BOOTSTRAP_ROUTE, device, {})
+        self.assertEqual(status, 200)
+        self.assertTrue({"send_csrf", "reply_csrf"} <= set(tokens), "missing bootstrap proof")
+        request = {"thread_id": self.shared, "operation_id": str(uuid4()),
+                   "prompt": host.PROMPT}
+        return device, request, tokens
+
+    def test_real_completed_send_not_claimed_by_unrelated_reply(self):
+        probe = _FirstSendProbe()
+        with self.service() as (wire, workspace, controls, selected, captured):
+            device, payload, tokens = self.approved(wire, workspace, controls)
+            wire.first_send_probe = probe
+            self.assertTrue(self.post(wire, REPLY_ROUTE, device, payload, proof=tokens["reply_csrf"]) ==
+                            (403, host.DENIED), "unadmitted REPLY was not denied")
+            self.assertTrue(self.post(wire, SEND_ROUTE, device, payload, proof=tokens["send_csrf"]) ==
+                            (200, {"state": "complete"}), "approved SEND did not complete")
+            self.assertEqual(len(captured()), 1)
+            self.assertIn(("send", 200, "complete"), selected.turn_results())
+        # server_close already joined the finite fixture handlers. Reading
+        # the completed probe here avoids racing the client's response read.
+        self.assertEqual(probe.close(), ("handler", "dispatched", "adapter-entered",
+                                         "returned-200", "prepared-200", "written"))
+
+    def test_real_early_frame_denial_not_dispatched(self):
+        probe = _FirstSendProbe()
+        with self.service() as (wire, workspace, controls, selected, captured):
+            device, payload, tokens = self.approved(wire, workspace, controls)
+            wire.first_send_probe = probe
+            self.assertTrue(self.post(wire, SEND_ROUTE, device, payload, proof=tokens["send_csrf"],
+                                      extra=(("Expect", "unsupported"),)) == (403, host.DENIED),
+                            "unsupported request framing was not denied")
+            self.assertEqual((selected.turn_results(), captured()), ((), ()))
+        self.assertEqual(probe.close(), ("handler", "prepared-403", "written"))
+
+    def test_real_inflight_adapter_snapshot_is_frozen_before_return(self):
+        entered, release = Event(), Event()
+
+        def held_provider(_):
+            entered.set()
+            return 200 if release.wait(8) else 503
+
+        with self.service(held_provider) as (wire, workspace, controls, selected, captured):
+            device, payload, tokens = self.approved(wire, workspace, controls)
+            with _observe_first_send(wire) as probe, ThreadPoolExecutor(max_workers=1) as worker:
+                sent = worker.submit(self.post, wire, SEND_ROUTE, device, payload, proof=tokens["send_csrf"])
+                try:
+                    self.assertTrue(entered.wait(3))
+                    observed = ("handler", "dispatched", "adapter-entered")
+                    self.assertEqual(probe.close(), observed)
+                    self.assertEqual(selected.turn_results(), ())
+                    self.assertEqual(len(captured()), 1)
+                    self.assertFalse(probe.claim())
+                    probe.note("private-marker")  # never evidence
+                finally:
+                    release.set()
+                self.assertTrue(sent.result(timeout=5) == (200, {"state": "complete"}),
+                                "approved SEND did not complete after provider release")
+                self.assertIn(("send", 200, "complete"), selected.turn_results())
+        self.assertEqual(probe.close(), observed)
+        self.assertIsNone(wire.first_send_probe)
+
+    def test_real_intentional_drop_is_not_reported_as_written(self):
+        probe = _FirstSendProbe()
+        with self.service() as (wire, workspace, controls, selected, captured):
+            device, payload, tokens = self.approved(wire, workspace, controls)
+            wire.first_send_probe = probe
+            wire.drop_send_ack.set()
+            with self.assertRaises(OSError):
+                self.post(wire, SEND_ROUTE, device, payload, proof=tokens["send_csrf"])
+            self.assertFalse(wire.drop_send_ack.is_set())
+            self.assertIn(("send", 200, "complete"), selected.turn_results())
+            self.assertEqual(len(captured()), 1)
+        self.assertEqual(probe.close(), ("handler", "dispatched", "adapter-entered",
+                                         "returned-200", "prepared-200", "drop-selected",
+                                         "drop-returned"))
 
 
 class PrePairDiagnosticsTests(unittest.TestCase):
