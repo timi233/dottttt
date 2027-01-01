@@ -4,6 +4,7 @@ Standalone reader: doesn't run git, launch the package, search build outputs, or
 grant any authority. Use a trusted, quiescent, local staging directory.
 """
 import argparse
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -35,28 +36,120 @@ def stamp(st):
     return st.st_dev, st.st_ino, st.st_size, st.st_mode, st.st_mtime_ns, st.st_ctime_ns
 
 
+@contextmanager
+def _windows_open(path):
+    """Open only the named, plain disk file for reading and inspect its handles."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    import msvcrt
+
+    # CPython path stat and descriptor fstat do not always encode Windows
+    # timestamps and mode alike. Use native observations from both open handles.
+    # Microsoft GetFileInformationByHandleEx: FileBasicInfo, FileStandardInfo
+    # and FileIdInfo (volume serial + 128-bit identifier).
+    class Basic(c.Structure):
+        _fields_ = [(name, c.c_int64) for name in ("created", "accessed", "written", "changed")] + [
+            ("attributes", w.DWORD)]
+
+    class Standard(c.Structure):
+        _fields_ = [("allocated", c.c_int64), ("size", c.c_int64), ("links", w.DWORD),
+                    ("delete_pending", c.c_ubyte), ("directory", c.c_ubyte)]
+
+    class FileId(c.Structure):
+        _fields_ = [("volume", c.c_uint64), ("file", c.c_ubyte * 16)]
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    def bind(name, restype, *args):
+        method = getattr(kernel, name)
+        method.restype, method.argtypes = restype, args
+        return method
+
+    open_file = bind("CreateFileW", w.HANDLE, w.LPCWSTR, w.DWORD, w.DWORD, c.c_void_p,
+                     w.DWORD, w.DWORD, w.HANDLE)
+    close = bind("CloseHandle", w.BOOL, w.HANDLE)
+    file_type = bind("GetFileType", w.DWORD, w.HANDLE)
+    info = bind("GetFileInformationByHandleEx", w.BOOL, w.HANDLE, c.c_int, c.c_void_p, w.DWORD)
+    # GENERIC_READ, FILE_SHARE_READ (no write/delete sharing), OPEN_EXISTING,
+    # FILE_FLAG_OPEN_REPARSE_POINT. No creation, execution or policy changes.
+    handle = open_file(str(path), 0x80000000, 1, None, 3, 0x00200000, None)
+    if handle in (None, c.c_void_p(-1).value):
+        raise c.WinError(c.get_last_error())
+    try:
+        require(file_type(handle) == 1, "Received member is not a disk file")
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except BaseException:
+        close(handle)
+        raise
+    # The fd now owns the native handle.
+    try:
+        reader = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with reader:
+        def observe():
+            def get(kind, result):
+                if not info(handle, kind, c.byref(result), c.sizeof(result)):
+                    raise c.WinError(c.get_last_error())
+                return result
+
+            basic, standard, identity = get(0, Basic()), get(1, Standard()), get(18, FileId())
+            file_id = bytes(identity.file)
+            require(not (basic.attributes & (stat.FILE_ATTRIBUTE_REPARSE_POINT | 0x10))
+                    and not standard.directory and not standard.delete_pending and standard.links == 1
+                    and identity.volume and any(file_id) and standard.size > 0,
+                    "Received native member is not a single plain file with a stable identity")
+            # Last access can legitimately change on reads; creation, last
+            # write, metadata change, attributes and the real file ID cannot.
+            return (identity.volume, file_id, standard.size, basic.attributes,
+                    basic.created, basic.written, basic.changed)
+        yield reader, observe
+
+
+def _consume(reader, size, manifest):
+    digest = sha256()
+    if manifest:
+        data = reader.read(size + 1)
+        require(len(data) == size, "Received manifest changed")
+        digest.update(data)
+    else:
+        data = None
+        remaining = size
+        while remaining:
+            block = reader.read(min(remaining, 1024 * 1024))
+            require(block, "Received installer shortened")
+            digest.update(block)
+            remaining -= len(block)
+        require(not reader.read(1), "Received installer grew")
+    return digest.hexdigest(), data
+
+
+def _read_windows(path, size, manifest):
+    # Both the held byte stream and a new opening of the same name must agree.
+    # Keep the first handle open for all checks and fail on any native error.
+    with _windows_open(path) as (reader, observe):
+        before = observe()
+        require(before[2] == size, "Received file size differs")
+        result = _consume(reader, size, manifest)
+        require(observe() == before, "Received native file changed")
+        with _windows_open(path) as (_, witness):
+            require(witness() == before and observe() == before, "Received native file changed")
+        return result
+
+
 def read_member(path, size, *, manifest=False):
     before = plain(path)
     require(before.st_size == size, "Received file size differs")
-    digest = sha256()
-    with path.open("rb") as reader:
-        require(stamp(os.fstat(reader.fileno())) == stamp(before), "Received file changed")
-        if manifest:
-            data = reader.read(size + 1)
-            require(len(data) == size, "Received manifest changed")
-            digest.update(data)
-        else:
-            data = None
-            remaining = size
-            while remaining:
-                block = reader.read(min(remaining, 1024 * 1024))
-                require(block, "Received installer shortened")
-                digest.update(block)
-                remaining -= len(block)
-            require(not reader.read(1), "Received installer grew")
-        require(stamp(os.fstat(reader.fileno())) == stamp(before), "Received file changed")
+    if os.name == "nt":
+        result = _read_windows(path, size, manifest)
+    else:
+        with path.open("rb") as reader:
+            require(stamp(os.fstat(reader.fileno())) == stamp(before), "Received file changed")
+            result = _consume(reader, size, manifest)
+            require(stamp(os.fstat(reader.fileno())) == stamp(before), "Received file changed")
+    # Retain the original path/reparse/single-link checks before and after.
     require(stamp(plain(path)) == stamp(before), "Received file changed")
-    return digest.hexdigest(), data
+    return result
 
 
 def check_copy(directory, commit, installer_sha256, manifest_sha256):

@@ -40,7 +40,7 @@ if ($LASTEXITCODE -ne 0) { throw "安装包与本次验收不一致" }
 python -IB windows/verify_received_installer.py "C:\QA\qa-$commit" --commit $commit --expected-installer-sha256 $installerPin --expected-manifest-sha256 $manifestPin
 ```
 
-只有输出 `received_copy_matches_supplied_pins` 才说明两份文件与独立记录的字节相符；它不证明源码生成关系、签名、安装安全、正式发行或实机验收。不能用它代替构建端的原件与副本比较，也不能替代两个已安装候选的升级回退验证。
+只有输出 `received_copy_matches_supplied_pins` 才说明两份文件与独立记录的字节相符；它不证明源码生成关系、签名、安装安全、正式发行或实机验收。Windows 接收端核对需要支持稳定文件身份的本地文件系统；采用真实只读句柄比较卷序列、128 位文件标识、大小、属性和时间，不能核对时直接退出。目录在整个过程中必须无人改动，核对结果也不保证核对结束后文件保持不变。不能用它代替构建端的原件与副本比较，也不能替代两个已安装候选的升级回退验证。
 
 ## 使用
 
