@@ -123,9 +123,34 @@ class ColdEvidence(unittest.TestCase):
             plain, reason = fixture._dir_registration(work)
             self.assertIsNotNone(plain)
             self.assertEqual(reason, "registered")
-            self.assertEqual(fixture._dir_registration(work / ".." / work.name), (None, "noncanonical directory"))
+            self.assertEqual(fixture._dir_registration(work / ".." / work.name),
+                             (None, "noncanonical directory: resolved parent differs"))
             self.assertEqual(fixture._dir_registration(work / "absent"), (None, "directory metadata unavailable"))
             self.assertEqual(fixture._dir_identity(work / ".." / work.name), None)
+
+            self.assertEqual(fixture._dir_registration(Path(".")), (None, "noncanonical directory: relative path"))
+
+    def test_aliased_names_never_grant_catalog_access(self):
+        with TemporaryDirectory() as t:
+            work = Path(t).resolve()
+            alias, target = work / "alias", work / "target"
+            target.mkdir()
+            (target / "narrow").mkdir()
+            try:
+                alias.symlink_to(target, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("directory symlinks unavailable on this runner")
+            for path, reason in ((alias, "resolved name differs"), (alias / "narrow", "resolved parent differs")):
+                with self.subTest(reason=reason):
+                    owner, detail = fixture._dir_registration(path)
+                    self.assertIsNone(owner)
+                    self.assertEqual("noncanonical directory: " + reason, detail)
+                    # Neither a new filesystem lookup nor a catalog read is
+                    # permissible on this rejected fixture, even after reap.
+                    with patch.object(Path, "lstat", side_effect=AssertionError("unexpected filesystem access")), \
+                         patch.object(sqlite3, "connect", side_effect=AssertionError("unexpected DB access")):
+                        self.assertEqual("not-inspected (fresh empty workspace not proved)",
+                                         fixture._closed_schema_evidence(path, owner, SimpleNamespace(returncode=0)))
 
     def test_warm_and_preexisting_never_acquire_cold_evidence(self):
         with TemporaryDirectory() as t:

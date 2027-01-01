@@ -34,8 +34,15 @@ def _dir_registration(path):
     # Same proof as before, but preserve the fixed reason when issuance fails.
     try:
         info = path.lstat()
-        if not path.is_absolute() or path.resolve(strict=True) != path:
-            return None, "noncanonical directory"
+        if not path.is_absolute():
+            return None, "noncanonical directory: relative path"
+        resolved = path.resolve(strict=True)
+        if resolved != path:
+            # Describe the mismatch without revealing either path. Never use
+            # the resolved location to issue eligibility for a rejected input.
+            if resolved.parent != path.parent:
+                return None, "noncanonical directory: resolved parent differs"
+            return None, "noncanonical directory: resolved name differs"
         if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             return None, "not a plain directory"
         if not info.st_ino:

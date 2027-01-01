@@ -4,17 +4,17 @@
 
 ## 当前候选：能否交付
 
-**仍不能正式交付。** [R213 候选](https://github.com/timi233/dottttt/commit/52a0a3f9395707b63b2ea4f7f392b20d55b38cba) 托管验收已结束（北京时间 2027-01-01）。Windows 合成手机通过，但 Windows 普通回归与会话创建专项各有实际失败。
+**仍不能正式交付。** [R214 候选](https://github.com/timi233/dottttt/commit/ef3e1d862b3111c51f257b8c251d8feb9c2eb778) 托管验收已结束（北京时间 2027-01-01）。四平台普通源码零失败，Windows 手机专项及双 Linux 开发包通过，但 Windows 记忆专项服务启动超时。
 
 | 平台 | 已核实 | 仍不能据此认定 |
 | --- | --- | --- |
-| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53092309725/job/164406419360) 2593通过、372条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53092309725/job/164406419487) 2530通过、435条件跳过；安装专项各44项、9条件跳过、0失败，Arch 作业成功。 | Ubuntu 后续专项取消。R213 未触发双 Linux 开发包；R211 A→B→A 各199/199仅为此前提交证据。 |
-| Windows x64 | [普通源码](https://github.com/timi233/dottttt/actions/runs/53092309717/job/164406418922) 3127项、1966通过、1160条件跳过、1错误。C11 标签可移植测试实际编译在20秒时仍未结束，未进入原字节断言。[安装组](https://github.com/timi233/dottttt/actions/runs/53092309717/job/164406419184) Edge32/32、手机40/40、Word3/3，独立首条回复3391 ms。 | 会话创建专项9/10：延迟提交后503用例在原4983ms剩余窗口内仍显示创建中；快照在 SQLite COMMIT 4250ms，后续4687ms返回，线程 CPU 观测0微秒（精度未知），无活动同服务并发分发；栈不证明锁所有权。不能据此确定根因。旧首写候选保护仍拒绝；workspace_not_proved。托管 Windows Server 管理员不是 Win11 标准用户或双构建真实回退。 |
-| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53092309725/job/164406419137) 2333通过、779条件跳过；安装专项44项、13条件跳过、0失败，普通作业成功。 | R213 未触发冻结包；R211 实际 Aqua 选择器 rc=22, posted=0，无签名公证分发验收。 |
+| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53095478818/job/164416376302) 2594通过、372条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53095478818/job/164416376037) 2531通过、435条件跳过；安装专项各44项、9条件跳过、0失败。[Ubuntu](https://github.com/timi233/dottttt/actions/runs/53095478874/job/164416376945) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53095478874/job/164416376750) 双开发包 A→B→A 各199/199。 | 两平台后续专项取消；开发包不等同签名发行和独立实体机验收。 |
+| Windows x64 | [普通源码](https://github.com/timi233/dottttt/actions/runs/53095478809/job/164416377238) 3128项、1968通过、1160条件跳过、0失败。[安装组](https://github.com/timi233/dottttt/actions/runs/53095478809/job/164416377442) Edge32/32、手机40/40、Word3/3、会话草稿10/10，独立首条回复2500 ms。 | 记忆删除回执场景在浏览器步骤前12秒内未观测到服务就绪，子进程仍存活时无输出；目录证据未通过 canonical 检查，冷目录未证明，不读目录内数据库。这是诊断缺失而非已证实启动根因。旧首写候选保护仍拒绝；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户或双构建真实回退。 |
+| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53095478818/job/164416376470) 2334通过、779条件跳过；安装专项44项、13条件跳过、0失败，普通作业成功。 | [冻结包](https://github.com/timi233/dottttt/actions/runs/53095478794/job/164416376284) 实际 Aqua 选择器仍 rc=22, posted=0，无签名公证分发验收。 |
 
 真实 iPhone Safari 同会话续聊、真实模型附件准确率、Win11 标准用户、已安装 Mac 原生归档以及合法签名发行仍是独立门槛；见[五个未放行项](#五个未放行项)。不以模拟设备、条件跳过或开发包代替成品验收。
 
-上一轮 [R212](https://github.com/timi233/dottttt/commit/ee1d9e4c305273a0d4082154e711e51d48ca9657) 四平台普通源码零失败，Windows 手机38/39；revoke=True 键盘用例在4秒内未观察到合成响应器进入，仍未移动焦点或撤权。R213 手机40/40，该旧失败未重现但不证明根因已修复。
+上一轮 [R213](https://github.com/timi233/dottttt/commit/52a0a3f9395707b63b2ea4f7f392b20d55b38cba) Windows C 标签编译20秒超时及会话创建5秒验收失败，分别未进入字节断言与迟到回执检查。R214 两项本轮未重现；修复的是测试夹具迟到回执作用域与补充超时观察，不是 Windows 性能根因证明。
 
 ### 历史对照：R181
 
