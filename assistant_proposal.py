@@ -141,6 +141,13 @@ SEP = " \t,，;；：:"
 # Only the existing daily/single-weekday rule shapes. Explicit clock +
 # direct reminder prefix; no durations, ranges, start/end dates or conditions.
 RULE_CADENCE = re.compile(r"每\s*(?:一?天|一?日|(?:个\s*)?(?:周|星期)(?P<weekday>[一二三四五六日天]))")
+# A daily/weekly form has no occurrence count or end date. Match only
+# a complete trailing qualifier, not a duration inside the task name
+# (e.g. 核对连续三天的记录). Counts are recognized, never evaluated.
+_SERIES_COUNT = r"[0-9０-９零〇一二两三四五六七八九十百千万]+"
+RULE_FINITE_TAIL = re.compile(
+    rf"(?:连续|连着|共计?|总计|总共|一共)\s*(?:提醒(?:我)?\s*)?"
+    rf"{_SERIES_COUNT}\s*(?:次|天|日|周|星期|个?月|年)\s*(?:即可|就好|就行|为止)?\s*(?=[,，;；。！？!?？]|$)")
 RULE_TASK_CONSTRAINT = re.compile(
     r"[,，;；。！？!?]|(?:节假日|假期|周末|工作日).*(?:除外|不提醒|跳过)|"
     r"(?:直到|截止|开始|除外|不提醒|跳过|改为|仅在|只在|每逢|到期|时区|为期|持续|仅限|限于|只到|总共|一共|为止|只提醒|仅提醒)"
@@ -195,6 +202,7 @@ REASONS = {
     "local_clock_gap_or_fold": "这个本地时刻有夏令时歧义或并不存在，请换一个明确时刻。",
     "recurring_not_supported": "这条消息未安排提醒。要设置每天或每周某一天的提醒，请打开网页工作区的「周期提醒」，或在桌面端选「提醒 → 周期提醒」，核对时区和时刻后启用。其他频率不能在这里直接设置；只想设一次，请单独给出日期和时间。",
     "recurrence_preview_format": "可预览每天、周一到周五、每周某天、每月指定日期或每月最后一天的明确时刻；不含节假日规则。例如「预览每周一 09:00 的提醒日期」。未安排提醒。",
+    "recurrence_bound_not_supported": "未安排提醒。当前周期提醒不能在指定期限或次数后自动停止。要只安排一次，请给出那一次的日期和时间。",
     "timezone_not_supported": "请用当前工作台时区给出明确时刻；不会自行换算其它时区。",
     "conditional_delivery_not_supported": "这条提醒有触发条件，本机定时提醒不会检查条件是否成立，因此未安排。如需无条件定时提醒，请重新给出时间和事项。",
     "advance_time_required": "请明确一个实际提醒时刻，或在事项后写「，提前30分钟提醒」。不会按事项原定时间代为安排。",
@@ -472,6 +480,8 @@ def _recurring_rule_preview(text, tz):
         if not marker:
             return None
         tail = tail[marker.end():].strip(SEP)
+    if RULE_FINITE_TAIL.search(tail):
+        return _clarify("reminder", "recurrence_bound_not_supported")
     # Never quietly strip unsupported scope qualifiers from user text, or
     # turn a compound instruction into one indefinitely repeated rule.
     if (not tail or len(tail) > 160 or not tail.isprintable()

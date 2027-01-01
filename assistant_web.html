@@ -2795,6 +2795,9 @@ function loadScopedReviewPointer(area){
  return loadReviewPointer(area);
 }
 const reviewPointers=Object.fromEntries(reviewAreas.map(area=>[area,loadScopedReviewPointer(area)]));
+// Only this document knows which editor revision initiated a create. A
+// restored pointer can reconcile a receipt but cannot consume new input.
+const reviewEditorRevision={actions:0,drafts:0},reviewSubmittedRevision=new WeakMap();
 function reviewPointerBlocks(area,id,epoch=state.memory_create_epoch){
  const item=reviewPointers[area];
  // Legacy/missing scope remains conservative. A known different service's
@@ -2890,9 +2893,8 @@ async function createReview(form,area,payload){
  if(!current()){say('尚未核实本机服务；本次没有提交。');return}
  const fields=Array.from(form.querySelectorAll('input,textarea')),draft=fields.map(f=>f.value);
  const submit=form.querySelector('button'),label=submit.textContent;
- let edited=false;
- const changed=()=>{edited=true};
- pending.add(lock);form.addEventListener('input',changed);submit.disabled=true;submit.textContent='正在保存…';paintReviewPointers();
+ const editorRevision=reviewEditorRevision[area];
+ pending.add(lock);submit.disabled=true;submit.textContent='正在保存…';paintReviewPointers();
  try{
   let digest;
   try{digest=await reviewDigest(JSON.stringify(reviewProjection(area,payload)))}catch{
@@ -2919,6 +2921,7 @@ async function createReview(form,area,payload){
   }
   // Each explicit attempt requires a fresh read-only check if it loses its
   // receipt. The only repeat authority is a fresh human confirmation above.
+  reviewSubmittedRevision.set(item,editorRevision);
   reviewCanResume[area]=null;reviewNotes[area]='正在等待本机创建回执，不会重新发送。';renderKey='';draw();
   const unconfirmed=()=>{
    const note=(action?'写入预览':'待审批草稿')+'创建未确认。输入框内容仍保留；请只读核对原编号，不要重复提交。';
@@ -2930,11 +2933,11 @@ async function createReview(form,area,payload){
   if(!current()||reviewPointers[area]!==item||!await exactReview(area,item,receipt)){unconfirmed();return}
   let success=acceptReview(area,item,receipt,epoch,generation);
   if(!success){unconfirmed();return}
-  if(!edited&&fields.every((field,i)=>field.value===draft[i]))
+  if(reviewEditorRevision[area]===editorRevision&&fields.every((field,i)=>field.value===draft[i]))
    for(const field of fields)field.value='';
   else if(fields.some(field=>field.value.trim()))success+=' 输入框中的新内容尚未提交。';
   reviewRefresh(success);
- }finally{form.removeEventListener('input',changed);submit.disabled=false;submit.textContent=label;pending.delete(lock);paintReviewPointers()}
+ }finally{submit.disabled=false;submit.textContent=label;pending.delete(lock);paintReviewPointers()}
 }
 async function checkReview(area){
  const item=reviewPointers[area],lock=area+':new',prefix=reviewPrefix(area);
@@ -2947,9 +2950,7 @@ async function checkReview(area){
  if(!current()||item.epoch!==epoch){note('本机服务已变化或暂未核实，不能确认原保存请求。');return}
  const form=$(prefix+'Form'),fields=Array.from(form.querySelectorAll('input,textarea'));
  const values=fields.map(f=>f.value),payload=reviewFormPayload(area),submit=form.querySelector('button');
- let edited=false;
- const changed=()=>{edited=true};
- form.addEventListener('input',changed);pending.add(lock);submit.disabled=true;reviewCanResume[area]=null;
+ pending.add(lock);submit.disabled=true;reviewCanResume[area]=null;
  reviewNotes[area]='正在只读核对原编号，不会重新发送。';paintReviewPointers();
  try{
   let receipt;
@@ -2969,13 +2970,14 @@ async function checkReview(area){
   try{matchesEditor=await reviewDigest(JSON.stringify(reviewProjection(area,payload)))===item.digest}catch{}
   let success=acceptReview(area,item,receipt,epoch,generation);
   if(!success){note('本机记录与已显示状态冲突，未确认保存。');return}
-  if(matchesEditor&&!edited&&fields.every((f,i)=>f.value===values[i]))fields.forEach(f=>{f.value=''});
+  if(matchesEditor&&reviewSubmittedRevision.get(item)===reviewEditorRevision[area]&&fields.every((f,i)=>f.value===values[i]))fields.forEach(f=>{f.value=''});
   else if(fields.some(f=>f.value.trim()))success+=' 输入框中的内容尚未提交。';
   reviewRefresh('已按原编号核对：'+success);
- }finally{form.removeEventListener('input',changed);pending.delete(lock);submit.disabled=false;paintReviewPointers()}
+ }finally{pending.delete(lock);submit.disabled=false;paintReviewPointers()}
 }
 for(const area of reviewAreas){
  const prefix=reviewPrefix(area);
+ $(prefix+'Form').addEventListener('input',()=>{++reviewEditorRevision[area]});
  $(prefix+'ReviewCheck').onclick=()=>void checkReview(area);
  $(prefix+'ReviewForget').onclick=()=>{
   const item=reviewPointers[area];

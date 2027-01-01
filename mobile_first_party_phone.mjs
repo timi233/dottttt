@@ -282,9 +282,12 @@ function mountAttachmentPanel() {
     const action = resultUI['open-result'];
     const focused = box.contains(document.activeElement);
     box.hidden = !visible;
-    if (phase === 'done' && liveAccess() && !ui.panel.hidden && !message) {
-      ui.status.textContent = '电脑已收齐 ' + access.expected + ' 个附件。' + (retry ? '无需再次上传。' : visible
+    if (phase === 'done' && liveAccess() && !ui.panel.hidden) {
+      // Metadata polling isn't a new receipt. Keep the live region's text
+      // node (and a reader's selection) unless its actual meaning changed.
+      const receipt = message || '电脑已收齐 ' + access.expected + ' 个附件。' + (retry ? '无需再次上传。' : visible
         ? '已授权查看本批次结果。' : '收齐不代表处理完成，电脑端可以查看任务状态。');
+      if (ui.status.textContent !== receipt) ui.status.textContent = receipt;
     }
     const shown = visible && !retry && disclosed && disclosed.generation === resultAccess?.generation
       && performance.now() < disclosed.deadline;
@@ -634,12 +637,14 @@ function mountAttachmentPanel() {
       stalled: STOPPED,
       foreign: RECOVER,
       unsupported: DISABLED,
-      done: '电脑已收齐 ' + expected + ' 个附件。收齐不代表处理完成，电脑端可以查看任务状态。',
     };
-    const caption = message || copy[phase] || '';
-    if (ui.status.textContent !== caption) ui.status.textContent = caption;
-    if (phase !== 'done') clearResult();
-    else paintResult();
+    if (phase === 'done') {
+      paintResult(); // Choose the receipt and disclosure text together.
+    } else {
+      const caption = message || copy[phase] || '';
+      if (ui.status.textContent !== caption) ui.status.textContent = caption;
+      clearResult();
+    }
   }
 
   function forget(pause = false) {

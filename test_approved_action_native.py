@@ -145,7 +145,7 @@ class NativeApprovalSelection(TestCase):
 
     def start_new_preview(self):
         self.panel("drafts")
-        with patch.object(self.app, "prompt_text", return_value=TITLE):
+        with patch.object(self.app, "prompt_preview_title", return_value=TITLE):
             self.button("drafts", "生成写入预览").invoke()
         self.assertTrue(self.api.saved_new.wait(4), "did not reach the real API before holding the preview response")
         new = self.records()[NEW]

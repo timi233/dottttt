@@ -23,7 +23,7 @@ from urllib.parse import quote
 from uuid import uuid4
 from assistant_store import OFFLINE, MEMORY_CHANGED, MEMORY_SERVICE_CHANGED, PROPOSAL_ID, memory_create_id, memory_match
 from approved_action import (KIND as _MARKDOWN_KIND, _binding as _markdown_binding,
-                             _receipt_state as _markdown_receipt_state, _text as _markdown_text)
+                             _receipt_state as _markdown_receipt_state, _text as _markdown_text, markdown_title)
 from desktop import (EXTENSIONS, LIMIT, ClientError, LocalAPI, _WordTableCitation, _word_table_citations, _word_table_source_text,
                      incomplete_field_listing_label)
 from docx_evidence import read_docx
@@ -9350,6 +9350,53 @@ class AssistantWindow:
 
         return PendingReview(self.root, title="未确认的写入预览").result
 
+    def prompt_preview_title(self):
+        from tkinter import simpledialog, ttk
+
+        class PreviewTitle(simpledialog.Dialog):
+            def body(dialog, frame):
+                ttk.Label(frame, text="给这份交付物起个标题（不会作为路径）：").pack(anchor="w")
+                dialog.entry = ttk.Entry(frame, width=42)
+                dialog.entry.pack(fill="x", pady=6)
+                dialog.feedback = ttk.Label(frame, text="请输入 1 至 120 个字符的单行标题。",
+                                            wraplength=350, justify="left")
+                dialog.feedback.pack(anchor="w", fill="x")
+                return dialog.entry
+
+            def buttonbox(dialog):
+                bar = ttk.Frame(dialog, padding=(8, 4))
+                save = ttk.Button(bar, text="生成待确认预览", command=dialog.ok, default="active")
+                cancel = ttk.Button(bar, text="取消", command=dialog.cancel)
+                save.pack(side="left", padx=4)
+                cancel.pack(side="left", padx=4)
+                bar.pack()
+                # Return belongs to the focused control, including Cancel.
+                def activate(event):
+                    if event.widget is dialog.entry:
+                        dialog.ok()
+                    else:
+                        event.widget.invoke()
+                    return "break"
+                for widget in (dialog.entry, save, cancel):
+                    widget.bind("<Return>", activate)
+                    widget.bind("<KP_Enter>", activate)
+                dialog.bind("<Escape>", dialog.cancel)
+
+            def validate(dialog):
+                raw = dialog.entry.get()
+                try:
+                    dialog.result = markdown_title(raw)
+                except ValueError as exc:
+                    dialog.feedback.configure(text=f"{exc}。当前 {len(raw)} 个字符，可在此修改；未生成预览。")
+                    return False
+                return True
+
+            def destroy(dialog):
+                super().destroy()
+                dialog.entry = dialog.feedback = None
+
+        return PreviewTitle(self.root, "本机文件写入").result
+
     def preview_write(self):
         if "preview-write" in self.active:
             return
@@ -9381,7 +9428,7 @@ class AssistantWindow:
         scope = self._followup_receipt_scope()
         if scope is None or not self._draft_action_allowed(r):
             return
-        title = self.prompt_text("本机文件写入", "给这份交付物起个标题（不会作为路径）：")
+        title = self.prompt_preview_title()
         if (not title or self._pending_preview_create is not None or "preview-write" in self.active):
             return
         current_scope = self._followup_receipt_scope()

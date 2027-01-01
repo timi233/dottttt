@@ -19,7 +19,8 @@ from attachment_typed_sources import (TextLine, WordParagraph, XlsxCell, TypedSo
                                       TypedUnit, _office_units, _pack, _txt_units)
 from attachment_office_sources import _SECTION, _WORD_DEFAULTS, _W, _SPACE
 from docx_evidence import _MAIN, _MC, _known_parts
-from literal_fields import _KEY, _NAT_QUOTED, _literal_value, _natural_label, _record_parts, _source_count
+from literal_fields import (_KEY, _NAT_QUOTED, _SHEET_ERROR_TOKENS, _literal_value,
+                            _natural_label, _record_parts, _source_count, _unresolved)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -440,7 +441,7 @@ def _scan_field(field, sources, *, allow_typed=False, locate_ambiguity=False, lo
                 if label == field:
                     if kind != "text" and not allow_typed:
                         raise _NonText
-                    value = _literal_value(literal, len(literal.encode()) <= 256, comparison=True)
+                    value = _literal_value(literal, len(literal.encode()) <= 256, comparison=False)
                     # A sheet value has no field separator/padding. Never strip
                     # a meaningful leading/trailing space to manufacture agreement.
                     if value and (not value.isprintable() or tabular and value != literal):
@@ -467,8 +468,10 @@ def _scan_field(field, sources, *, allow_typed=False, locate_ambiguity=False, lo
                 if len(shown) < len(hits):
                     message += f"另有 {len(hits)-len(shown)} 处未列出。"
             issues.append(("ambiguous", message))
-        elif hits[0][0] is None:
-            issues.append(("incomplete", _label(src) + f" · {hits[0][1]}：值为空、占位或不符合文字限制。"))
+        elif hits[0][0] is None or _unresolved(hits[0][0]):
+            value, where, _, _ = hits[0]
+            reason = "原文是电子表格错误标记。" if value in _SHEET_ERROR_TOKENS else "值为空、占位或不符合文字限制。"
+            issues.append(("incomplete", _label(src) + f" · {where}：{reason}"))
         else:
             value, where, locator, kind = hits[0]
             confirmed.append((value, _label(src) + " · " + where, (src.slot, locator), kind))

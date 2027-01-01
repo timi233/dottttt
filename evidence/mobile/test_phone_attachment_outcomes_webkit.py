@@ -4,12 +4,14 @@ from ctypes import CDLL, c_uint, c_void_p
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 import unittest
 
 from evidence.mobile import test_matching_originals_webkit as fixture
 from evidence.mobile.run_webkit_relay_draft import bind
 from evidence.mobile.test_enrolled_native_browser_webkit import Input
-from mobile_first_party_attachment_protocol import ATTACHMENT_RESULT_READ_ROUTE, ATTACHMENT_UPLOAD_ROUTE
+from mobile_first_party_attachment_protocol import (
+    ATTACHMENT_RESULT_BOOTSTRAP_ROUTE, ATTACHMENT_RESULT_READ_ROUTE, ATTACHMENT_UPLOAD_ROUTE)
 from mobile_first_party_chat import SEND_ROUTE
 from mobile_first_party_host import LoopbackAttachmentBatch, open_first_party_mobile_host
 from mobile_loopback_text_provider import LoopbackMobileTextProvider
@@ -19,7 +21,7 @@ class OutcomeReader(unittest.TestCase):
     setUp = fixture.PhoneUX.setUp
     counts = fixture.PhoneUX.counts
 
-    def check_outcome(self, labels, summaries, displays, *, large_reader=False):
+    def check_outcome(self, labels, summaries, displays, *, large_reader=False, copy_receipt=False):
         task = self.work.new({"instruction": "查原文字段：" + "、".join(labels), "expected": 2})["batch_id"]
         self.work.link_chat_task(self.shared, {"task_id": task})
         with ExitStack() as stack:
@@ -130,13 +132,44 @@ class OutcomeReader(unittest.TestCase):
                             "first verified value and its citation must fit below the title without a second scroll")
                         self.assertEqual(read[3:], ["A007", "附件 1 · 第 1 行", "attachment-result-title", True, True],
                             "desktop instructions remain available after fields, not before them")
+            if copy_receipt:
+                # A person copies a receipt while the separately authorized fields are on
+                # screen. A routine metadata poll must not replace its selected text node
+                # or announce a transient "unknown" in the polite live region.
+                reader = Input(stack, b)
+                b.act("""window.receipt=el('attachment-status');window.original=receipt.firstChild;
+                    window.reading='已收齐 2 个附件';
+                    const at=original.data.indexOf(reading);const r=document.createRange();
+                    r.setStart(original,at);r.setEnd(original,at+reading.length);
+                    const sel=getSelection();sel.removeAllRanges();sel.addRange(r);
+                    window.receiptChanges=0;
+                    new MutationObserver(records=>{receiptChanges+=records.length}).observe(
+                        receipt,{childList:true,characterData:true,subtree:true});""")
+                b.expect("getSelection().toString()===reading&&receipt.innerText.includes('已授权查看')&&"
+                         "receipt.getAttribute('aria-live')==='polite'","selected part of the actual collection receipt")
+                poll_count = "count(" + json.dumps(ATTACHMENT_RESULT_BOOTSTRAP_ROUTE) + ")"
+                baseline = reader.read(poll_count, "completed metadata requests before reading")
+                end = monotonic() + 13
+                while reader.read(poll_count, "ordinary result metadata poll") == baseline and monotonic() < end:
+                    b.spin(.15)
+                self.assertGreater(reader.read(poll_count, "new completed metadata request"), baseline)
+                self.assertEqual(reader.read("[receiptChanges,receipt.firstChild===original,getSelection().toString()]",
+                                             "unchanged receipt after passive poll"),
+                                 [0, True, "已收齐 2 个附件"])
+                # A genuine change must still replace the stale authorization message
+                # and retire the displayed fields without another result read.
+                self.assertTrue(host.attachment_controls.revoke_result(phone, confirmed=True))
+                b.activate("#connection-action")
+                b.expect("receipt.innerText.includes('收齐不代表处理完成')&&"
+                         "!el('attachment-result-fields').children.length&&el('attachment-result').hidden&&"
+                         "receiptChanges>0","revoke clears the previous caption and disclosure")
             for route, times in ((ATTACHMENT_UPLOAD_ROUTE, 2), (ATTACHMENT_RESULT_READ_ROUTE, 1), (SEND_ROUTE, 0)):
                 b.expect("count(" + json.dumps(route) + ")===" + str(times), "no implicit operation")
             self.assertEqual(model(), ())
             self.assertEqual(self.app.history(self.shared), [])
 
     def test_all_fields(self):
-        self.check_outcome(["编号", "负责人"], "原值可核对：2/2 个字段。", ["A007", "乙"])
+        self.check_outcome(["编号", "负责人"], "原值可核对：2/2 个字段。", ["A007", "乙"], copy_receipt=True)
 
     def test_partial(self):
         self.check_outcome(["编号", "遗漏", "多选", "空值"], "原值可核对：1/4 个字段；未找到 1 个，多处匹配 1 个，手机端不显示 1 个。",

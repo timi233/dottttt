@@ -62,10 +62,15 @@ def _receipt_state(row):
     return _receipt_time(written) and written >= decided
 
 
-def _text(title, body):
+def markdown_title(title):
     if not isinstance(title, str) or not title.strip() or len(title) > 120 or any(
             unicodedata.category(c).startswith("C") or c in "\u2028\u2029" for c in title):
         raise ValueError("标题须为 1–120 个字符的单行文本")
+    return title.strip()
+
+
+def _text(title, body):
+    title = markdown_title(title)
     if not isinstance(body, str):
         raise ValueError("缺少 Markdown 正文")
     body = body.replace("\r\n", "\n").replace("\r", "\n")
@@ -73,7 +78,7 @@ def _text(title, body):
             any(unicodedata.category(c) in ("Cc", "Cs") and c not in "\n\t" for c in body) or
             len(body.encode("utf-8")) > MAX_BYTES):
         raise ValueError("正文应为不超过 32 KiB 的 UTF-8 文本")
-    return title.strip(), body
+    return title, body
 
 
 def _binding(row):

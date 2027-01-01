@@ -166,7 +166,7 @@ class NativeDraftCreate(TestCase):
                     # enter its dialog until exact readback establishes it.
                     with (patch.object(app, 'require_selection', return_value=actual_receipt[0]),
                           patch('tkinter.messagebox.askyesno', side_effect=AssertionError('approval prompt')),
-                          patch.object(app, 'prompt_text', side_effect=AssertionError('preview prompt'))):
+                          patch.object(app, 'prompt_preview_title', side_effect=AssertionError('preview prompt'))):
                         app.approve(True)
                         app.preview_write()
                     mode = 'real'
