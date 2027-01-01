@@ -13,6 +13,39 @@ class PhoneHistorySelection(unittest.TestCase):
     setUp = fixture.RecentHistoryPosition.setUp
     long_history = fixture.RecentHistoryPosition.long_history
 
+    def test_escape_puts_away_only_the_focused_disclosure(self):
+        with self.long_history() as (b, ui, draft, wire, _original, _control, _phone):
+            def escape():
+                code = ui.keysym(ui.d, 0xff1b)
+                for down in (1, 0):
+                    self.assertTrue(ui.key(ui.d, code, down, 0))
+                ui.sync(ui.d, 0)
+                b.spin(.12)
+
+            for index, (width, height) in enumerate(((320, 568), (390, 844))):
+                b.size(width, height)
+                b.activate('#history-action')
+                b.expect("!hist.hidden&&hist.children.length===6", "explicit read")
+                b.act("d.focus();d.setSelectionRange(2,6)")
+                escape()
+                b.expect("!hist.hidden&&document.activeElement===d", "editor Escape belongs to the editor")
+                b.act("action.focus()")
+                b.tab()
+                b.expect("document.activeElement===hist&&hist.scrollHeight>hist.clientHeight*4",
+                         "reader is deep in a long transcript")
+                b.act("window.was=hist.firstElementChild;getSelection().selectAllChildren(hist)")
+                start = len(wire)
+                escape()
+                state = ui.read("[hist.hidden,hist.childElementCount,was.isConnected,document.activeElement===action]",
+                                "after real Escape while reading the private transcript")
+                self.assertEqual(state, [True, 0, False, True],
+                                 "Escape should put the displayed history away without another read")
+                b.expect("action.getAttribute('aria-expanded')==='false'&&d.value===" + json.dumps(draft) +
+                         "&&d.selectionStart===2&&d.selectionEnd===6&&!getSelection().toString()",
+                         "no disclosure or selection remains; draft selection is preserved")
+                self.assertTrue(all(path == BOOT for path in wire[start:]))
+                self.assertEqual(wire.count(READ), index+1)
+
     def test_select_all_stays_inside_focused_history_but_not_the_draft(self):
         with self.long_history() as (b, ui, draft, wire, original, _control, _phone):
             def select_all():

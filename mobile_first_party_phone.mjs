@@ -1538,7 +1538,7 @@ function mountHistoryReader() {
       // draft focus, or a reader's position during metadata-only checks.
       if (rows.length) list.scrollTop = list.scrollHeight;
       action.textContent = '收起记录'; action.setAttribute('aria-expanded', 'true');
-      status.textContent = rows.length ? '电脑授权的最近 ' + rows.length + ' 条文字。收起、切到后台或授权到期后清除。'
+      status.textContent = rows.length ? '电脑授权的最近 ' + rows.length + ' 条文字。阅读记录时可按 Esc 收起；切到后台或授权到期后也会清除。'
         : '这次授权中没有可显示的文字。';
       // Keep no body, request proof or server-response objects in polling callbacks.
       schedule(op,{thread:grant.thread,scope:grant.scope,until:grant.until,limit:Math.min(grant.limit,now.limit)});
@@ -1549,8 +1549,16 @@ function mountHistoryReader() {
   // only the rows already displayed; copying is still a separate user action.
   list.addEventListener('keydown', event => {
     if (list.hidden || event.target !== list || document.activeElement !== list || event.defaultPrevented ||
-        event.isComposing || event.key.toLowerCase() !== 'a' || event.altKey || event.shiftKey ||
-        event.ctrlKey === event.metaKey) return;
+        event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape' && !event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+      // Hide the already-read snapshot locally using the same close path as
+      // the button. No read, regrant or global editor shortcut.
+      event.preventDefault();
+      close();
+      action.focus();
+      return;
+    }
+    if (event.key.toLowerCase() !== 'a' || event.altKey || event.shiftKey || event.ctrlKey === event.metaKey) return;
     const selection = window.getSelection();
     if (!selection) return;
     event.preventDefault();

@@ -4233,19 +4233,45 @@ function drawAlerts(rows,rule){
   }
  }
 }
+const trackedCards=new Map();
 function resetTracked(){++trackedRevision;trackedRows=[];paintTracked()}
 function paintTracked(){
- const tray=$('turnTray'), list=$('turnList');list.replaceChildren();
+ const tray=$('turnTray'),list=$('turnList');
  const rows=state.turn_resume_enabled&&active?trackedRows.filter(r=>r.thread_id===active&&Object.hasOwn(trackedLabels,r.state)).slice(0,3):[];
+ const ids=new Set(rows.map(r=>r.id));
+ for(const [id,card] of trackedCards)if(card.thread!==active||!ids.has(id)){
+  card.row.remove();trackedCards.delete(id);
+ }
  tray.hidden=!rows.length;
+ let cursor=list.firstElementChild;
  for(const r of rows){
-  const row=tag('li',null,'proposal-card');
-  row.append(tag('p',trackedLabels[r.state]),tag('p',textOf(r.user_message||{}).slice(0,180),'meta wrap'));
-  if(r.retryable===true){
-   const button=btn('继续这条回复',()=>retryTracked(r.thread_id,r.id,r.attempts));button.disabled=sending||threadBusy;
-   row.append(button);
+  const raw=textOf(r.user_message||{});
+  let card=trackedCards.get(r.id);
+  if(card&&card.raw!==raw){if(cursor===card.row)cursor=cursor.nextElementSibling;card.row.remove();card=null}
+  if(!card){
+   const row=tag('li',null,'proposal-card'),status=tag('p'),chars=Array.from(raw);
+   row.append(status);
+   if(chars.length<=180)row.append(tag('p',raw,'meta wrap'));
+   else{
+    const details=tag('details'),whole=tag('p',raw,'meta wrap');
+    whole.style.whiteSpace='pre-wrap';
+    row.append(tag('p',chars.slice(0,180).join('')+'…','meta wrap'),details);
+    details.append(tag('summary','查看这条消息的完整原文（'+chars.length+' 字）'),whole);
+   }
+   card={row,status,thread:r.thread_id,raw,button:null,attempts:null};trackedCards.set(r.id,card);
   }
-  list.append(row);
+  if(card.status.textContent!==trackedLabels[r.state])card.status.textContent=trackedLabels[r.state];
+  if(card.button&&(r.retryable!==true||r.attempts!==card.attempts)){card.button.remove();card.button=null}
+  if(r.retryable===true){
+   if(!card.button){
+    card.attempts=r.attempts;
+    card.button=btn('继续这条回复',()=>retryTracked(r.thread_id,r.id,r.attempts));card.row.append(card.button);
+   }
+   card.button.disabled=sending||threadBusy;
+  }
+  // Inserting a new turn ahead of an open review must not detach its
+  // summary, native focus, selection or disclosure state.
+  if(card.row===cursor)cursor=cursor.nextElementSibling;else list.insertBefore(card.row,cursor);
  }
 }
 async function loadTracked(thread){

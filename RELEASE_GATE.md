@@ -4,13 +4,13 @@
 
 ## 当前候选：能否交付
 
-**仍不能正式交付。** [R224 候选](https://github.com/timi233/dottttt/commit/075128273304db866203261944e51e17d9a7a43a) 托管验收已结束（北京时间 2027-01-01）。四平台普通源码零失败；Windows 安装组及两种 Linux 开发安装包通过。Ubuntu 后续专项被取消；不能表述为所有 CI 通过。
+**仍不能正式交付。** [R225 候选](https://github.com/timi233/dottttt/commit/36d6cb88d805b5c2c64731238774425d80ab5015) 托管验收已结束（北京时间 2027-01-02）。四平台普通源码零失败；Windows 安装组及两种 Linux 开发安装包通过。Unix 后续专项被取消；不能表述为所有 CI 通过。
 
 | 平台 | 已核实 | 仍不能据此认定 |
 | --- | --- | --- |
-| Ubuntu、Arch x86_64 | [Ubuntu 普通源码](https://github.com/timi233/dottttt/actions/runs/53152436774/job/164594431875) 2618通过、375条件跳过；[Arch 普通源码](https://github.com/timi233/dottttt/actions/runs/53152436774/job/164594431602) 2555通过、438条件跳过。Linux安装专项各44项、9条件跳过、0失败。开发包 [Ubuntu](https://github.com/timi233/dottttt/actions/runs/53152436322/job/164594430056) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53152436322/job/164594430457) 各199/199。 | Ubuntu后续专项取消；开发包不等同签名发行或独立实体机验收。 |
-| Windows x64 | [安装组](https://github.com/timi233/dottttt/actions/runs/53152436480/job/164594430977) Edge 32/32、手机40/40、会话10/10、Word 3/3；独立首条回复3718ms。[普通源码](https://github.com/timi233/dottttt/actions/runs/53152436480/job/164594430478) 3155项、1986通过、1169条件跳过、0失败。 | 旧首写候选保护仍拒绝（assistant_store.py基线已变）；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户或双构建真实回退。 |
-| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53152436774/job/164594431879) 2352通过、788条件跳过；安装专项44项、13条件跳过、0失败，普通作业成功。[冻结包](https://github.com/timi233/dottttt/actions/runs/53152436300/job/164594430144) 持有FD源端4/4。 | 实际 Aqua 选择器 rc=22, posted=0，无签名公证分发验收。 |
+| Ubuntu、Arch x86_64 | [Ubuntu 普通源码](https://github.com/timi233/dottttt/actions/runs/53157918115/job/164611631117) 2625通过、376条件跳过；[Arch 普通源码](https://github.com/timi233/dottttt/actions/runs/53157918115/job/164611631248) 2562通过、439条件跳过。Linux安装专项各44项、9条件跳过、0失败。开发包 [Ubuntu](https://github.com/timi233/dottttt/actions/runs/53157918125/job/164611631071) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53157918125/job/164611631132) 各199/199。 | 后续专项取消；开发包不等同签名发行或独立实体机验收。 |
+| Windows x64 | [安装组](https://github.com/timi233/dottttt/actions/runs/53157918099/job/164611631029) Edge 32/32、手机40/40、会话10/10、Word 3/3；独立首条回复3702ms。[普通源码](https://github.com/timi233/dottttt/actions/runs/53157918099/job/164611630696) 3163项、1993通过、1170条件跳过、0失败。 | 旧首写候选保护仍拒绝（assistant_store.py基线已变）；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户或双构建真实回退。 |
+| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53157918115/job/164611630783) 2359通过、789条件跳过；安装专项44项、13条件跳过、0失败，后续专项取消。[冻结包](https://github.com/timi233/dottttt/actions/runs/53157918286/job/164611630840) 持有FD源端4/4。 | 实际 Aqua 选择器 rc=22, posted=0，无签名公证分发验收。 |
 
 R222纠错上传失败是在已选文件之后，第一份POST由浏览器在47ms记录为请求出发，5047ms时仍未观察到响应头或结束。R223仅对原合成验收增添失败阶段及真实写入提交观察；隔离HTTP定向6/6，WebKitGTK实际纠错1/1。随后[R223 Windows安装](https://github.com/timi233/dottttt/actions/runs/53150017617/job/164586859449)和R224均Edge 32/32，原纠错上传通过。不能据复验通过推断旧超时根因或证明已修复。R221首次发送失败的原提交最终6281ms，原因仍未知。原5秒门槛、授权、拒绝与持久性不变。
 

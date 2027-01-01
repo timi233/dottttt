@@ -96,6 +96,15 @@ ADVANCE_REMINDER = re.compile(ADVANCE_AMOUNT.pattern + r"\s*提醒(?:我)?")
 # A single elapsed interval, not two proposed reminders. Use the same
 # bounded compound quantities as explicit advance notices, but require 后.
 DURATION = re.compile(ADVANCE_AMOUNT.pattern + r"\s*后")
+# A single due_at cannot represent a second nudge or snooze. Only a
+# separate, whole delivery clause counts: “核对十分钟后再提醒一次的记录”
+# and “没完成就再检查一次” describe the work, not another alarm.
+REPEAT_NUDGE = re.compile(
+    r"[,，;；。]\s*(?:(?P<condition>(?:如果|若)?(?:还|仍然?)?(?:没(?:有)?|未)(?:完成|处理|确认))"
+    r"(?:的话)?\s*(?:[,，]\s*)?(?:就|则)?\s*)?"
+    rf"(?:(?P<delay>(?:再过|再隔|间隔|过|隔)?\s*{ADVANCE_AMOUNT.pattern})\s*(?:以后|之后|后)?\s*)?"
+    r"(?P<again>再(?:次)?)?提醒(?:我)?(?:[一1１](?:次|遍|下))?(?:吧)?\s*(?=[,，;；。]|$)")
+SINGLE_NUDGE = re.compile(r"([^,，;；。]+)[,，;；。]\s*(?:只|仅)提醒(?:我)?[一1１]次(?:即可|就好|就行)?")
 POLITE = re.compile(r"^(?:请(?:你)?(?:帮我)?|麻烦(?:你)?(?:帮我)?|可以(?:帮我)?|能(?:不能)?(?:帮我)?|帮我)s*")
 REMINDER = re.compile(
     r"提醒(?:一下)?我(?:一下)?|(?:给我)?(?:设(?:置|定)?|定|加|建|安排)(?:一个|个)?(?:本机|本地)?提醒")
@@ -214,6 +223,7 @@ REASONS = {
     "clock_ambiguous": "请说明上午或下午，或改用明确的 24 小时时间。",
     "date_invalid": "这个日期不存在，请核对日期。",
     "weekday_scope_required": "改到哪一周？请写明本周、下周或下下周的星期和时刻；未按原时间安排。",
+    "extra_nudge_requires_time": "这项请求含有另一次提醒或未完成时的提醒，不能用一个闹钟代替。请单独指定每次提醒，或重发只含一个时刻的请求。未安排提醒。",
     "weekday_mismatch": "日期和括号中的星期不一致。请核对后重新给出日期和时间；未安排提醒。",
     "minute_precision_required": "这项提醒只能设到分钟，不会取整。请去掉秒数，明确选择要提醒的那一分钟；未安排提醒。",
     "clock_invalid": "这不是有效的时刻，请核对小时、分钟和上午／下午。",
@@ -663,6 +673,8 @@ def _reminder(text, now, tz):
         return _clarify("reminder", reason)
     if not task:
         return _clarify("reminder", "reminder_text_required")
+    if any(m["again"] or m["delay"] or m["condition"] for m in REPEAT_NUDGE.finditer(task)):
+        return _clarify("reminder", "extra_nudge_requires_time")
     if CONDITIONAL_DELIVERY.search(task) or CALENDAR_DELIVERY.search(task):
         return _clarify("reminder", "conditional_delivery_not_supported")
     revisions = []
@@ -751,6 +763,8 @@ def _reminder(text, now, tz):
         if due <= now.astimezone(UTC):
             return _clarify("reminder", "future_time_required")
         task = f"{task[:lead.start()].rstrip()}（事项时间：{event}）"
+    if single := SINGLE_NUDGE.fullmatch(task):
+        task = single[1].rstrip()
     if len(task) > 2048 or REMINDER.search(task):
         return _clarify("reminder", "one_item_required")
     return _proposal("reminder", {"text": task}, due, tz)

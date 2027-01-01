@@ -20,10 +20,10 @@ class QuotedWordLabel(TestCase):
         model = self.enterContext(patch("server.ask_model", side_effect=AssertionError("offline only")))
         api = LocalAPI(self.srv.server_port)
         source = api.create("这两处展架应该怎样安排？", 2)["batch_id"]
-        key = "展架 𠮷-7"
+        key = "展架  𠮷-7"
         for num, value in enumerate(("东侧", "西侧"), 1):
             api.request(api.path(source) + "/files", item(f"清单{num}.docx",
-                        document("展厅", f"{key}：{value}", "展架：不可代替"), num))
+                        document("展厅", f"{key}：{value}", "展架 𠮷-7：不可代替"), num))
         original = wait_complete(api, source)
         self.assertTrue(original["word_check_available"])
         self.b.navigate(f"http://127.0.0.1:{self.srv.server_port}/#task={source}")
@@ -61,6 +61,24 @@ class QuotedWordLabel(TestCase):
             self.b.expect("el('wordCheckField').value===" + json.dumps(key) +
                           "&&!el('wordCheckSubmit').disabled&&document.activeElement===el('wordCheckField')",
                           "the exact internal label did not survive explicit correction")
+            # A label copied out of a formatted paragraph may have ordinary
+            # layout padding. It remains invalid until a separate local edit.
+            padded = "\u3000\t" + key + "\u00a0 "
+            replace(padded)
+            self.b.act("el('wordCheckSubmit').click()")
+            self.b.expect("el('wordCheckSubmit').disabled&&!el('wordCheckUseLabel').hidden&&"
+                          "el('wordCheckUseLabel').textContent.includes('首尾')",
+                          "no explicit local correction for a padded literal field")
+            for invalid in (" " + key + "\n", "\ufeff" + key, " " + key + "\u200b ",
+                            " " + key.replace("  ", "\u00a0") + " ", " " * 260 + key, " \t "):
+                replace(invalid)
+                self.b.expect("el('wordCheckSubmit').disabled&&el('wordCheckUseLabel').hidden",
+                              "non-layout, multiline, oversized or empty key was guessed")
+            replace(padded)
+            self.b.act("el('wordCheckUseLabel').click()")
+            self.b.expect("el('wordCheckField').value===" + json.dumps(key) +
+                          "&&document.activeElement===el('wordCheckField')&&!el('wordCheckSubmit').disabled",
+                          "padding removal changed internal spacing or submitted a lookup")
             self.assertFalse([p for m,p,_ in traffic if m == "POST" or "/sources/" in p])
             self.assertEqual(len(api.tasks()), 1)
             self.b.act("el('wordCheckSubmit').click()")

@@ -7,7 +7,11 @@ from attachment_evidence_packet import EvidencePacket, _EN_END, _MATCH_ZH_END
 from literal_fields import _NAT_QUOTED, _natural_label, _source_count, _unsafe
 
 
-_PLAIN = frozenset(("报价", "总价", "单价", "总额", "金额", "数量", "设备数量", "库存", "库存量", "人数"))
+# These labels are fractions of an observed population, unlike growth or
+# performance against a target, which may legitimately exceed 100%.
+_SAMPLE_RATIOS = frozenset(("合格率", "不合格率", "良品率", "不良率", "通过率"))
+_RATIO_SCALES = {"%": 100, "％": 100, "‰": 1000, "‱": 10000}
+_PLAIN = _SAMPLE_RATIOS | frozenset(("报价", "总价", "单价", "总额", "金额", "数量", "设备数量", "库存", "库存量", "人数"))
 _RESERVED = frozenset(label.casefold() for labels in _LABELS.values() for label in labels)
 _FIELD = rf"(?:{_NAT_QUOTED.pattern}|{'|'.join(sorted(_PLAIN))})"
 _ZH = re.compile(
@@ -106,6 +110,12 @@ _PRICE_CURRENCIES = frozenset((*_ISO_CODES, "RMB", "€"))
 def _rank_dimension_problem(field, number, units):
     # The parser already accepts only supported currency prefixes. Preserve
     # bare values as bare; never infer a currency or exchange rate.
+    if field in _SAMPLE_RATIOS:
+        prefix, suffix = units
+        if prefix is not None or suffix not in _RATIO_SCALES:
+            return "此样本占比须标明百分比、千分比或万分比，不推断无单位小数或其他量纲。"
+        if not 0 <= number <= _RATIO_SCALES[suffix]:
+            return "此样本占比超出原单位的零至全量范围，不能据此排名。"
     if field in _MONEY_FIELDS and units[1] not in _MONEY_SUFFIXES:
         return "原文标注的单位不是金额单位，不能据此排名。"
 

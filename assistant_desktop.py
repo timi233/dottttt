@@ -5575,6 +5575,13 @@ class AssistantWindow:
         clipped_followups = _followup_clipped_cues(rows) if key == "followups" else {}
         followup_short_counts = (Counter(row_id(r)[:8] for r in rows if _TASK_ID.fullmatch(row_id(r)))
                                  if key == "followups" else {})
+        if key == "drafts":
+            # Choosing a pending draft should not require opening every
+            # lookalike. Use original distinguishing words, and identify
+            # separate records when their displayed captions still match.
+            captions = _distinct_list_captions(row_text(r) for r in rows)
+            draft_counts = Counter(captions[row_text(r)] for r in rows)
+            draft_short_ids = Counter(row_id(r)[:8] for r in rows if _history_identity(row_id(r)))
         if key == "reminders":
             box._twin_ids = _reminder_twin_ids(rows)
             clipped_plans = _reminder_clipped_captions(rows)
@@ -5605,7 +5612,11 @@ class AssistantWindow:
                         prefix = f"{clipped_followups[ident]}    ·    {state} · {cue}"
                     else:
                         prefix = f"{state} · {cue} · 下一步：{brief(r.get('next_step'), 24)}"
-            caption = captions[row_text(r)] if key == "memory" else brief(r["title"] if key == "actions" else row_text(r))
+            caption = captions[row_text(r)] if key in ("memory", "drafts") else brief(r["title"] if key == "actions" else row_text(r))
+            if key == "drafts" and draft_counts[caption] > 1 and _history_identity(row_id(r)):
+                ident = row_id(r)
+                cue = ident[:8] if draft_short_ids[ident[:8]] == 1 else ident
+                prefix += f" · #{cue}"
             label = (prefix + "    " if prefix else "") + caption
             if key == "reminders" and row_id(r) in clipped_plans:
                 # Show the distinguishing words before a long clock at minimum

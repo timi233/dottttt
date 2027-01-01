@@ -1011,6 +1011,15 @@ function wordCheckCopiedKey(field){
  const key=field.slice(0,cut).replace(/^[ \t\u00a0\u3000]+|[ \t\u00a0\u3000]+$/g,'');
  return wordCheckLiteralKey(key)?key:'';
 }
+// Offer only an explicit correction for one bare label with layout padding.
+function wordCheckPaddedKey(field){
+ if(field.length>256)return '';
+ const key=field.replace(/^[ \t\u00a0\u3000]+|[ \t\u00a0\u3000]+$/g,'');
+ return key!==field&&wordCheckLiteralKey(key)?key:'';
+}
+function wordCheckSuggestedKey(field){
+ return wordCheckCopiedKey(field)||wordCheckQuotedKey(field)||wordCheckPaddedKey(field);
+}
 function wordCheckFieldProblem(field){
  // Preserve the exact pasted label: a text input folds line breaks, and native
  // maxlength counts UTF-16 units instead of the service's Unicode code points.
@@ -1025,9 +1034,9 @@ function wordCheckFieldProblem(field){
 }
 function updateWordCheckPrompt(){
  const input=el('wordCheckField'),field=input.value,problem=wordCheckFieldProblem(field);
- const use=el('wordCheckUseLabel'),key=wordCheckCopiedKey(field)||wordCheckQuotedKey(field);
+ const use=el('wordCheckUseLabel'),key=wordCheckSuggestedKey(field);
  use.hidden=!key;use.disabled=input.disabled||!key;
- const label=key?(wordCheckPreviewPrefix(field)?'去掉预览段号，只填字段名「':'只填字段名「')+key+'」':'';
+ const label=key?(wordCheckPreviewPrefix(field)?'去掉预览段号，只填字段名「':wordCheckPaddedKey(field)?'去掉首尾空白，只填字段名「':'只填字段名「')+key+'」':'';
  if(use.textContent!==label)use.textContent=label;
  if(problem)input.setAttribute('aria-invalid','true');else input.removeAttribute('aria-invalid');
  el('wordCheckPreview').textContent=problem||(field?'新任务将核对：'+wordCheckPrompt(field):'请输入原文上写的字段名。');
@@ -1044,7 +1053,7 @@ el('wordCheckField').oninput=()=>{
 el('wordCheckUseLabel').onclick=()=>{
  const input=el('wordCheckField');
  if(busy||el('wordCheck').hidden||input.disabled||wordCheckDraftTask!==selected)return;
- const key=wordCheckCopiedKey(input.value)||wordCheckQuotedKey(input.value);
+ const key=wordCheckSuggestedKey(input.value);
  if(!key)return;
  input.value=key;input.dispatchEvent(new Event('input'));input.focus();
 };
