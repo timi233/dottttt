@@ -52,7 +52,7 @@ async function json(url){
  const list=tag('ul'),tray={};
  const outputs=()=>nodes(list).filter(x=>x.type==='a'&&typeof x.download==='string').map(x=>x.href);
  const returns=()=>nodes(list).filter(x=>x.type==='button'&&Object.hasOwn(x.dataset,'inlineWordReturn'));
- const expected=[1,2].map(i=>'/api/assistant/threads/'+thread+'/tasks/'+task+'/word-results/'+i+'.docx');
+ const expected=[1,2].map(i=>'/api/assistant/threads/'+thread+'/tasks/'+task+'/word-results/'+i+'.docx?name=pair');
  let timer=null,first=true,hideTerminalMarker=false;
  const reads=[],details=[];
  const states=Object.fromEntries(['collecting','queued','running','complete','failed'].map(x=>[x,x]));

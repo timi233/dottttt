@@ -74,6 +74,7 @@ case "${1:-relay-draft}" in
   reconciled-turn-wire) module=evidence.browser.check_reconciled_turn_wire_webkit ;;
   thread-handoff-tail) module=evidence.browser.check_thread_handoff_tail_webkit ;;
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;
+  thread-create-reading-focus) module=evidence.browser.check_thread_create_reading_focus_webkit ;;
   thread-exact-title) module=evidence.browser.check_thread_exact_title_webkit ;;
   thread-list-clock-cost) module=evidence.browser.check_thread_list_clock_cost_webkit ;;
   first-overview-reconnect) module=evidence.browser.check_first_overview_reconnect_webkit ;;
@@ -179,6 +180,7 @@ case "${1:-relay-draft}" in
   review-id-identity) module=evidence.browser.check_review_id_identity_webkit ;;
   preflight-deadline) module=evidence.browser.check_preflight_deadline_webkit ;;
   rejected-preview-race) module=evidence.browser.check_rejected_preflight_race_webkit ;;
+  word-download-names) module=evidence.browser.check_word_download_names_webkit ;;
   word-delivery-focus) module=evidence.browser.check_word_delivery_focus_webkit ;;
   word-delivery-return) module=evidence.browser.check_word_delivery_return_webkit ;;
   word-queue-receipt) module=evidence.browser.check_word_queue_receipt_webkit ;;

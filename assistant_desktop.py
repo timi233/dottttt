@@ -6115,11 +6115,20 @@ class AssistantWindow:
 
         def enter_results(_event):
             if matches:
+                ix = box.curselection()
+                # Looking back at unchanged search terms does not choose a
+                # different conversation. Only resume a still-reviewed match;
+                # a changed query/overview has already invalidated its identity.
+                reviewed = bool(ix and ix[0] < len(matches) and matches[ix[0]] == painted)
+                pos = ix[0] if reviewed else 0
                 box.focus_set()
-                box.selection_clear(0, "end")
-                box.selection_set(0)
-                box.activate(0)
-                select()
+                if not reviewed:
+                    box.selection_clear(0, "end")
+                    box.selection_set(pos)
+                    select()
+                box.activate(pos)
+                box.selection_anchor(pos)
+                box.see(pos)
             return "break"
 
         go = ttk.Button(buttons, text="打开会话", command=open_selected)

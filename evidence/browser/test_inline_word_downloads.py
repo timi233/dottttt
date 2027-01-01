@@ -12,7 +12,7 @@ from desktop import LocalAPI
 from docx_evidence import read_docx
 from evidence.browser.inline_word_upload_phases import InlineWordUploadPhases
 from evidence.browser.run_inline_word_browser import browser_binary
-from record_word_pair import RecordedWordPair
+from record_word_pair import RecordedWordPair, word_pair_save_name
 from server import Workbench
 from test_task_alerts import running_httpd
 
@@ -188,14 +188,14 @@ class InlineWordDownloads(unittest.TestCase):
         self.assertEqual(links(thread), [{"task_id": task, "state": "complete", "inline": True, "word_pair": True}])
         blobs = []
         for slot, title in enumerate(titles, 1):
-            path = f"{route_prefix}/{thread}/tasks/{task}/word-results/{slot}.docx"
+            path = f"{route_prefix}/{thread}/tasks/{task}/word-results/{slot}.docx?name=pair"
             link = card.get_by_role("link", name=f"下载{title}（Word）", exact=True)
             expect(link).to_have_attribute("href", path)
             with page.expect_download() as event:
                 link.click()
             file = event.value
             self.assertEqual(file.url, origin + path)
-            self.assertEqual(file.suggested_filename, f"document-{slot}.docx")
+            self.assertEqual(file.suggested_filename, word_pair_save_name(task, slot))
             with file.path().open("rb") as stream:
                 blob = stream.read(128 * 1024 + 1)
             self.assertTrue(0 < len(blob) <= 128 * 1024)
@@ -208,7 +208,7 @@ class InlineWordDownloads(unittest.TestCase):
         select(other)
         expect(card).to_have_count(0)
         self.assertEqual(links(other), [])
-        wrong_paths = [f"{route_prefix}/{other}/tasks/{task}/word-results/{slot}.docx" for slot in (1, 2)]
+        wrong_paths = [f"{route_prefix}/{other}/tasks/{task}/word-results/{slot}.docx?name=pair" for slot in (1, 2)]
         statuses = page.evaluate("""async paths => {
             const results = [];
             for (const path of paths) {

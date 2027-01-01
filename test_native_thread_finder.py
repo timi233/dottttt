@@ -300,6 +300,83 @@ class NativeThreadFinder(unittest.TestCase):
         self.assertEqual(self.app.compose.get("1.0", "end-1c"), "只留在 A 的草稿")
         self.assertEqual(self.paths, [])  # already open: no redundant history reload
 
+    def test_reenter_results_keeps_reviewed_same_title_conversation_in_view(self):
+        # A short look back at the search terms must not quietly substitute
+        # the first of several identical titles for the one already reviewed.
+        peer = AssistantAPI(self.api.port)
+        title = "返程核对 单号"
+        for _ in range(10):
+            peer.request(BASE + "/threads", {"title": title})
+        self.app.refresh(False)
+        self.settle(lambda: len(self.app.thread_rows) == 13 and not self.app.active)
+        targets = [row["id"] for row in self.app.thread_rows if row["title"] == title]
+        self.paths.clear()
+        w, query, rows, go = self.show()
+        w.geometry("360x235")
+        self.root.update()
+        query.focus_force()
+        query.insert(0, title)
+        query.event_generate("<Down>")
+        self.root.update()
+        for _ in range(8):
+            rows.event_generate("<Down>")
+            self.root.update()
+        self.assertEqual(rows.curselection(), (8,))
+        self.assertIsNotNone(rows.bbox(8))
+        self.assertTrue(go.instate(["!disabled"]))
+        reverse = ("<ISO_Left_Tab>" if self.root.tk.call("tk", "windowingsystem") == "x11"
+                   else "<Shift-Tab>")
+        rows.event_generate(reverse)
+        self.root.update()
+        self.assertIs(w.focus_get(), query)
+        self.assertEqual(query.get(), title)
+        query.event_generate("<Down>")
+        self.root.update()
+        self.assertIs(w.focus_get(), rows)
+        self.assertEqual(rows.curselection(), (8,))
+        self.assertEqual(rows.index("active"), 8)
+        self.assertIsNotNone(rows.bbox(8), "reviewed result must be visible")
+        self.assertEqual(self.app.chat_id, self.a)
+        self.assertEqual(self.paths, [])
+        rows.event_generate("<Return>")
+        self.settle(lambda: self.app.chat_id == targets[8] and not self.app.active)
+        self.assertTrue(self.paths)
+        self.assertTrue(all(path.startswith(thread_path(targets[8])) and data is None
+                            for path, data in self.paths))
+
+    def test_replacing_finder_query_clears_reviewed_result_before_down(self):
+        w, query, rows, go = self.show()
+        self.settle(w.winfo_viewable)
+        query.focus_force()
+        self.settle(lambda: w.focus_get() is query)
+        query.insert(0, "BETA")
+        query.event_generate("<Down>")
+        self.root.update()
+        rows.event_generate("<Down>")
+        self.root.update()
+        self.assertEqual(rows.curselection(), (1,))
+        query.focus_set()
+        query.delete(0, "end")
+        query.insert(0, "未匹配标题")
+        query.event_generate("<Down>")
+        self.root.update()
+        self.assertIs(w.focus_get(), query)
+        self.assertEqual(rows.size(), 0)
+        self.assertTrue(go.instate(["disabled"]))
+        query.delete(0, "end")
+        query.insert(0, "ALPHA")
+        self.root.update()
+        self.assertFalse(rows.curselection())
+        query.event_generate("<Down>")
+        self.root.update()
+        self.assertEqual(rows.curselection(), (0,))
+        self.assertTrue(rows.get(0).startswith(self.a[:8]))
+        self.assertTrue(go.instate(["!disabled"]))
+        w.event_generate("<Escape>")
+        self.settle(lambda: not w.winfo_exists())
+        self.assertEqual(self.paths, [])
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), "只留在 A 的草稿")
+
     def test_compact_dialog_renamed_same_id_fails_closed_and_destroys_query_trace(self):
         w, query, rows, go = self.show()
         w.geometry("360x235")

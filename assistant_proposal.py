@@ -40,7 +40,11 @@ CLOCK_ZONE = re.compile(
     r"(?:UTC|GMT|[PMCE][SD]T|BST|CEST?|CET|JST|KST|HKT|SGT|IST|AE[DS]T|NZ[DS]T)(?![a-z0-9_])|"
     r"(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)/[a-z0-9_+/-]+"
     r"|[+-][0-9]", re.I | re.ASCII)
-O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)(半|整|一刻(?:钟)?|三刻(?:钟)?|{NUMBER}分?)?")
+# “三点过十分钟” means 03:10/15:10. The short form “过十分” can
+# also begin a task; consume it only at a visible clock boundary.
+PAST_MINUTE = rf"过\s*{NUMBER}\s*(?:分钟|分(?=\s|[,，;；。！？!?？]|提醒|$))"
+O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)({PAST_MINUTE}|半|整|一刻(?:钟)?|三刻(?:钟)?|{NUMBER}分?)?")
+PAST_UNCLEAR = re.compile(rf"过\s*(?:几\s*(?:分钟?|秒钟?)|一会[儿兒]?|一刻钟?|半个?小时|[0-9０-９零〇一二两三四五六七八九十百]+\s*分)")
 # A revision like “改到周五上午九点” names no week. Never keep the old
 # alarm and save this correction as task text. A noun directly qualified
 # by the clock (“改到周五九点的资料夹”) remains literal, as for dated clocks.
@@ -51,6 +55,7 @@ UNSCOPED_WEEKDAY_TIME = re.compile(
 # in an afternoon context, not 15:45 with “秒” left in the reminder.
 SUBMINUTE_CLOCK = re.compile(
     rf"{NUMBER}(?:点|时)\s*(?:(?:{NUMBER}\s*分|半|[一三]刻(?:钟)?)\s*)?{NUMBER}\s*秒"
+    rf"|{NUMBER}(?:点|时)过\s*(?:{NUMBER}\s*分(?:钟)?\s*)?{NUMBER}\s*秒"
     rf"|{DIGIT}{{1,2}}[:：]{DIGIT}{{2}}[:：]{DIGIT}{{2}}(?!{DIGIT})")
 # Printed en/em dashes (including Chinese double em dash), minus, and
 # slashes and list separators indicate multiple instants only when followed
@@ -338,6 +343,8 @@ def _clock_tail(clock, day=None):
     if SUBMINUTE_CLOCK.match(clock.string, clock.start()):
         return "", "", "minute_precision_required"
     raw = clock.string[clock.end():]
+    if clock.re is O_CLOCK and PAST_UNCLEAR.match(raw):
+        return "", "", "single_time_required"
     suffix = MERIDIEM.match(raw)
     rest = raw[suffix.end():] if suffix else raw
     if day is not None:
@@ -371,7 +378,11 @@ def _clock_tail(clock, day=None):
 def _clock_values(clock, colon, period, implied="", meridiem=""):
     try:
         hour = _number(clock[1])
-        minute_part = clock[2] if colon else (clock[2] or "").removesuffix("分")
+        minute_part = clock[2] or ""
+        if not colon:
+            if minute_part.startswith("过"):
+                minute_part = minute_part[1:].removesuffix("钟")
+            minute_part = minute_part.removesuffix("分").strip()
         special = {"": 0, "半": 30, "整": 0, "一刻": 15, "三刻": 45, "一刻钟": 15, "三刻钟": 45}
         minutes = special[minute_part] if minute_part in special else _number(minute_part)
         if not (0 <= hour <= 23 and 0 <= minutes <= 59):

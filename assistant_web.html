@@ -1299,8 +1299,8 @@ function drawLinkedTasks(){
      const outputs=tag('div',null,'line');
      for(const [index,label] of ['原文核对报告','待复核清单'].entries()){
       const file=tag('a','下载'+label+'（Word）');file.dataset.inlineWordDelivery='';
-      file.href='/api/assistant/threads/'+active+'/tasks/'+task_id+'/word-results/'+(index+1)+'.docx';
-      file.download='document-'+(index+1)+'.docx';outputs.append(file);
+      file.href='/api/assistant/threads/'+active+'/tasks/'+task_id+'/word-results/'+(index+1)+'.docx?name=pair';
+      file.download='';outputs.append(file);
      }
      // Go straight back to the existing draft, not through other batches'
      // downloads. This is navigation only; it must never compose or send.
@@ -5590,10 +5590,16 @@ $('title').oninput=()=>{if($('title').hasAttribute('aria-invalid'))validManualTh
 $('newForm').onsubmit=async e=>{e.preventDefault();if(!state.ready||sending||threadBusy)return;
  const title=$('title').value.trim()||'新会话';
  if(!validManualThreadTitle(title)){$('title').focus();return}
+ const form=e.currentTarget;
+ // The receipt selects the new thread, not the person's next editing destination.
+ // A different field may be active even if a redraw later detaches that node.
+ let movedOn=false;
+ const moved=event=>{if(event.target!==document.body&&!form.contains(event.target))movedOn=true};
+ document.addEventListener('focusin',moved);
  threadBusy=true;draw();
- const button=$('newForm').querySelector('button'),label=button.textContent;
+ const button=form.querySelector('button'),label=button.textContent;
  button.textContent='正在新建…';say('正在新建会话，收到确认后会切换。');
- try{await makeThread(title);$('title').value='';say('已新建会话。');$('prompt').focus()}
+ try{await makeThread(title);$('title').value='';say('已新建会话。');if(!movedOn)$('prompt').focus()}
  catch(error){
   if(error.serverRejection&&error.status>=400&&error.status<500&&error.status!==408){say(error.message)}
   else{
@@ -5603,7 +5609,7 @@ $('newForm').onsubmit=async e=>{e.preventDefault();if(!state.ready||sending||thr
    say('没能确认是否已新建会话。请先核对会话列表，不要重复创建。');
    void refresh().catch(()=>{});
   }
- }finally{button.textContent=label;threadBusy=false;draw()}};
+ }finally{document.removeEventListener('focusin',moved);button.textContent=label;threadBusy=false;draw()}};
 function clearSeparateText(park=false){
  const editor=separateEditor,raw=$('chatSeparateText').value;
  if(editor?.attempt&&!editor.pending){

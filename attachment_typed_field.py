@@ -154,6 +154,7 @@ class MixedFieldInventory:
     exclusive_only: bool = False
     required_labels: tuple[str, ...] = ()
     within_file_duplicates: bool = False
+    partial_only: bool = False
 
     @classmethod
     def parse(cls, instruction):
@@ -188,13 +189,23 @@ class MixedFieldInventory:
                 r"(?:please )?list only the field names found in exactly one of these "
                 r"(two|three|four|five|six|seven|eight|[2-8]) attachments and their locations[.]?",
                 text, re.I | re.ASCII)
+        # Schema differences are the complement of the all-slot intersection,
+        # not just fields unique to one slot. Confirm the whole question: this
+        # operation neither compares values nor infers required or blank fields.
+        partial = re.fullmatch(
+            rf"这{count}份附件[里中][，, ]*哪些字段(?:名)?不是每份都有[？?](?:分别缺在哪份[？?])?", text)
+        if partial is None:
+            partial = re.fullmatch(
+                r"which fields are missing from some but not all of these "
+                r"(two|three|four|five|six|seven|eight|[2-8]) attachments"
+                r"\?(?: show which files lack each field\.)?", text, re.I | re.ASCII)
         repeated = re.fullmatch(rf"(?:请问[，,]?)?这{count}份附件中[，,]?每份有哪些重复出现的字段名[？?](?:请)?标出位置[。.]?", text)
         if repeated is None:
             repeated = re.fullmatch(
                 r"which field names repeat within each of these "
                 r"(two|three|four|five|six|seven|eight|[2-8]) attachments\? cite their locations[.]?",
                 text, re.I | re.ASCII)
-        match = common or exclusive or repeated or re.fullmatch(rf"(?:请)?这{count}份附件(?:中|里)(?:都)?有哪些原文字段名[。？?]?", text)
+        match = common or exclusive or partial or repeated or re.fullmatch(rf"(?:请)?这{count}份附件(?:中|里)(?:都)?有哪些原文字段名[。？?]?", text)
         if match is None:
             match = re.fullmatch(rf"(?:请)?逐份列出这{count}份附件中(?:的)?(?:全部)?原文字段名(?:及出现位置)?[。？?]?", text)
         if match is None:
@@ -203,7 +214,7 @@ class MixedFieldInventory:
         if not 2 <= number <= 8:
             raise ValueError("字段名清单须明确指定 2–8 份本机附件。")
         return cls(number, common_only=common is not None, exclusive_only=exclusive is not None,
-                   within_file_duplicates=repeated is not None)
+                   within_file_duplicates=repeated is not None, partial_only=partial is not None)
 
 
 class _Layout(ValueError):
@@ -482,11 +493,12 @@ def check_mixed_field_inventory(request, originals, *, sealed_manifest):
     """Complete field-label coverage, not a value read, recommendation or grant."""
     if (type(request) is not MixedFieldInventory or type(request.source_count) is not int
             or type(request.common_only) is not bool or type(request.exclusive_only) is not bool
-            or type(request.within_file_duplicates) is not bool
+            or type(request.within_file_duplicates) is not bool or type(request.partial_only) is not bool
             or type(request.required_labels) is not tuple or len(request.required_labels) > 8
             or any(type(k) is not str or not _KEY.fullmatch(k) or k != k.strip() for k in request.required_labels)
             or len(set(request.required_labels)) != len(request.required_labels)
-            or sum((request.common_only, request.exclusive_only, request.within_file_duplicates, bool(request.required_labels))) > 1
+            or sum((request.common_only, request.exclusive_only, request.within_file_duplicates, request.partial_only,
+                    bool(request.required_labels))) > 1
             or not 2 <= request.source_count <= 8):
         return FieldCheck("unavailable", "")
     try:
@@ -552,6 +564,10 @@ def check_mixed_field_inventory(request, originals, *, sealed_manifest):
         groups = {k: hits for k, hits in groups.items()
                   if len({slot for slot, _ in hits}) == len(sources)}
         heading = (f"共同原文字段名清单 · {len(sources)} 份附件 · 共同字段 {common} 个 · "
+                   f"共 {sum(len(hits) for hits in groups.values())} 处。")
+    elif request.partial_only:
+        groups = {k: hits for k, hits in groups.items() if len({slot for slot, _ in hits}) < len(sources)}
+        heading = (f"原表字段差异 · {len(sources)} 份附件 · 部分附件有的字段 {len(groups)} 个 · "
                    f"共 {sum(len(hits) for hits in groups.values())} 处。")
     elif request.exclusive_only:
         # One ORIGINAL, not one occurrence and not merely fewer than all originals.

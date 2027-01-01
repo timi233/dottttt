@@ -30,7 +30,7 @@ from weakref import WeakSet
 
 from inbox import Inbox, MAX_FILES, _filename, _NativeAttachmentReservation, _scope_key
 from result_export import render_markdown
-from record_word_pair import (WORD_PAIR_MAX_BYTES, WORD_PAIR_TITLES, RecordedWordPair, WordPairRequest)
+from record_word_pair import (WORD_PAIR_MAX_BYTES, WORD_PAIR_TITLES, RecordedWordPair, WordPairRequest, word_pair_save_name)
 from literal_fields import (CountedComparison, Lookup, desktop_lookup as field_lookup, natural_field_intent,
                             requested as requested_fields, validate_mobile_rows, _unsafe)
 from attachment_answer_verifier import GroundedFieldAnswer
@@ -67,7 +67,7 @@ TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files|result\.md))
 SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(?:/(download|cell|cells|row|relation|relation-compare))?\Z")
 CHAT_TASK_LINKS_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/task-links\Z")
 CHAT_ATTACHMENT_BATCH_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/attachment-batches\Z")
-CHAT_WORD_RESULT_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/tasks/([a-f0-9]{32})/word-results/([0-9]{1,2})\.docx\Z")
+CHAT_WORD_RESULT_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/tasks/([a-f0-9]{32})/word-results/([0-9]{1,2})\.docx(\?name=pair)?\Z")
 CHAT_RELATION_FOLLOWUP_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/tasks/([a-f0-9]{32})/relation-followup\Z")
 CHAT_ATTACHMENT_BATCH_LIMIT = 8
 CHAT_ATTACHMENT_RECOVERY_LIMIT = 8
@@ -259,6 +259,8 @@ def _mixed_field_selector(lookup):
             return ("field-inventory-within-duplicates/1", lookup.source_count)
         if lookup.required_labels:
             return ("field-inventory-required/1", lookup.source_count, lookup.required_labels)
+        if lookup.partial_only:
+            return ("field-inventory-partial/1", lookup.source_count)
         if lookup.exclusive_only:
             return ("field-inventory-exclusive/1", lookup.source_count)
         return ("field-inventory-common/1" if lookup.common_only else "field-inventory/1", lookup.source_count)
@@ -2765,11 +2767,20 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def download_chat_word(self, slot, body):
+    def download_chat_word(self, slot, body, *, named_task=None):
         self._ordinary_release_storage()  # complete in-memory bytes
         self.send_response(200)
         self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-        self.send_header("Content-Disposition", f"attachment; filename=document-{slot}.docx")
+        # Native clients validate the legacy header literally. Only the exact
+        # browser link opts into a name derived from a verified task and slot,
+        # never from original filenames, user text, or query-provided names.
+        disposition = f"attachment; filename=document-{slot}.docx"
+        if named_task is not None:
+            name = word_pair_save_name(named_task, slot)
+            role = ("source-review", "review-checklist")[slot - 1]
+            fallback = role + "-" + name.split("-", 1)[1]
+            disposition = f"attachment; filename={fallback}; filename*=UTF-8''{quote(name, safe='')}"
+        self.send_header("Content-Disposition", disposition)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
@@ -2899,9 +2910,10 @@ class Handler(BaseHTTPRequestHandler):
                     site = self.headers.get_all("Sec-Fetch-Site", [])
                     if site and site != ["same-origin"]:
                         raise Problem(403, "请从本机助理原会话下载。")
-                    thread, key, raw_slot = chat_word.groups()
+                    thread, key, raw_slot, named = chat_word.groups()
                     slot = int(raw_slot) if raw_slot in ("1", "2") else 0
-                    return self.download_chat_word(slot, wb.chat_word_result(thread, key, slot))
+                    return self.download_chat_word(slot, wb.chat_word_result(thread, key, slot),
+                                                   named_task=key if named else None)
                 if chat_links:
                     return self.reply(200, wb.chat_task_links(chat_links[1]))
                 if chat_batch:

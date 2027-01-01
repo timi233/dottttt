@@ -84,6 +84,35 @@ class InvalidCharacter(unittest.TestCase):
                     b.expect("d.value.length===("+text+").length-1","one explicit user deletion")
                 b.expect("d.value===before+'甲'+after&&!q('send').disabled&&q('selectInvalid').hidden&&"
                          "d.getAttribute('aria-invalid')==='false'","all legitimate punctuation, emoji and lines survive")
+            # A pasted document may be many screens long. Finding its first
+            # invalid character must reveal that position, not just choose an
+            # invisible range while leaving the editor scrolled elsewhere.
+            for width in (320,390):
+                b.size(width,568)
+                for at_end in (True,False):
+                    b.act("window.block=('较长的合成交接行。'+'\\n').repeat(80);"+
+                          ("write(block+bad+'终');d.focus();d.setSelectionRange(0,0);d.scrollTop=0" if at_end
+                           else "write('首'+bad+'\\n'+block);d.focus();d.setSelectionRange(d.value.length,d.value.length);d.scrollTop=d.scrollHeight"))
+                    b.activate("[data-el=selectInvalid]")
+                    pos=ui.read("[d.scrollTop,d.scrollHeight,d.clientHeight,d.selectionStart,d.value.indexOf(bad)]",
+                                "actual editor viewport after finding first invalid character")
+                    self.assertEqual(pos[3],pos[4])
+                    self.assertGreater(pos[1],5*pos[2])
+                    self.assertTrue(pos[0]+pos[2]>=pos[1]-2 if at_end else pos[0]<=2,
+                                    f"offscreen selection is not a visible correction: {pos}, at_end={at_end}")
+                # One physical line, wrapped across many rows: a source line
+                # number or a UTF-16 offset is not a viewport coordinate.
+                b.act("window.half='甲𠮷'.repeat(220);window.soft=half+bad+half;write(soft);"
+                      "d.focus();d.setSelectionRange(0,0);d.scrollTop=0")
+                b.activate("[data-el=selectInvalid]")
+                b.expect("d.scrollHeight>10*d.clientHeight&&d.scrollTop<d.scrollHeight/2&&"
+                         "d.scrollTop+d.clientHeight>d.scrollHeight/2&&document.activeElement===d&&"
+                         "d.value===soft&&d.selectionStart===half.length&&d.selectionEnd===half.length+1&&"
+                         "q('send').disabled&&document.querySelectorAll('textarea').length===1",
+                         "middle soft-wrapped offender visible; no copied editor, text change, or send")
+                self.assertTrue(ui.key(ui.d,remove,1,0) and ui.key(ui.d,remove,0,0))
+                ui.sync(ui.d,0)
+                b.expect("d.value===half+half&&!q('send').disabled", "one explicit deletion repairs that exact range")
             self.assertEqual(wire,before_wire)
             self.assertEqual(calls(),())
             self.assertEqual(self.app.history(self.shared),[])

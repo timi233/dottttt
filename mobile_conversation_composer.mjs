@@ -631,6 +631,30 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     if (at < 0) return;
     editor.focus();
     editor.setSelectionRange(at, at + 1);
+    if (editor.scrollHeight <= editor.clientHeight) return;
+    // WebKit can select the right UTF-16 range and leave the editor many
+    // screens away. Measure the rendered prefix, including soft wraps, in a
+    // one-use native textarea. Never rewrite the real buffer or its undo stack.
+    const style = host.getComputedStyle(editor);
+    const probe = doc.createElement('textarea');
+    probe.tabIndex = -1;
+    probe.setAttribute('aria-hidden', 'true');
+    probe.inert = true;
+    probe.dir = style.direction;
+    Object.assign(probe.style, {position:'fixed', visibility:'hidden',
+      boxSizing:'content-box', width:(editor.clientWidth - parseFloat(style.paddingLeft)
+        - parseFloat(style.paddingRight)) + 'px', height:'0', minHeight:'0', overflow:'hidden'});
+    try {
+      editor.after(probe);
+      probe.value = editor.value.slice(0, at + 1);
+      const bottom = probe.scrollHeight - parseFloat(style.paddingBottom);
+      const top = bottom - parseFloat(style.lineHeight);
+      if (top < editor.scrollTop || bottom > editor.scrollTop + editor.clientHeight)
+        editor.scrollTop = Math.max(0, (top + bottom - editor.clientHeight) / 2);
+    } finally {
+      probe.value = '';
+      probe.remove();
+    }
   });
   elements.selectExcess.addEventListener('click', () => {
     const editor = elements.draft;
