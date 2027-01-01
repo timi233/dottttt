@@ -2923,6 +2923,28 @@ class AssistantWindow:
             detail.bind("<Escape>", back_to_steps)
         self.panels[key] = (frame, title, box, detail)
         box.bind("<<ListboxSelect>>", lambda _event: self.panel_detail(key))
+        if key == "memory":
+            # Make the query and its local matches a keyboard round trip,
+            # without traversing the intervening create/edit/delete buttons.
+            def visit_matches(_event):
+                if box.size():
+                    selected = box.curselection()
+                    pos = selected[0] if selected else 0
+                    if not selected:
+                        box.selection_set(pos)
+                        self.panel_detail("memory")
+                    box.activate(pos)
+                    box.selection_anchor(pos)
+                    box.see(pos)
+                    box.focus_set()
+                return "break"
+
+            def return_to_query(_event):
+                self._memory_search_entry.focus_set()
+                return "break"
+
+            self._memory_search_entry.bind("<Down>", visit_matches)
+            box.bind("<Escape>", return_to_query)
         if key == "alerts":
             # This contextual action never replaces the ordinary task workbench link.
             self._notice_attachment_button = self.ttk.Button(

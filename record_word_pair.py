@@ -10,8 +10,16 @@ from paired_docx import WORD_PAIR_MAX_BYTES, WordSection, _render_literal_review
 WORD_PAIR_EXAMPLE = "生成两份 Word：核对「负责人」"
 # Match the explicit two-document request, optionally phrased politely.
 # Do not search within prose or normalize the sealed instruction or field.
-_PREFIX = re.compile(r"(?:请帮我|帮我|请)?生成[ \u3000]*[两2２][ \u3000]*份[ \u3000]*(?ai:word)")
-_COMMAND = re.compile(_PREFIX.pattern + rf"(?:[ \u3000]*文档)?[ \u3000]*[：:][ \u3000]*核对({_NAT_QUOTED.pattern})[。]?")
+_POLITE = r"(?:请帮我|帮我|请)?"
+_GENERATE = r"生成[ \u3000]*[两2２][ \u3000]*份[ \u3000]*(?ai:word)"
+_DOC = r"(?:[ \u3000]*文档)?"
+_PREFIX = re.compile(_POLITE + _GENERATE)
+_COMMAND = re.compile(_PREFIX.pattern + _DOC + rf"[ \u3000]*[：:][ \u3000]*核对({_NAT_QUOTED.pattern})[。]?")
+# Swapping the two explicit clauses does not change the requested deliverable.
+# Require the complete literal and a comma: a question about creating documents
+# or a negated request is not an instruction to create them.
+_FIELD_FIRST = re.compile(_POLITE + rf"核对[ \u3000]*({_NAT_QUOTED.pattern})[ \u3000]*[,，][ \u3000]*并?" + _GENERATE)
+_FIELD_FIRST_END = re.compile(_DOC + r"[。]?")
 WORD_PAIR_TITLES = ("原文核对报告", "待复核清单")
 _INCOMPLETE = {
     "blank": "第 {line} 行的字段值为空",
@@ -57,12 +65,16 @@ class WordPairRequest(EvidencePacket):
     @classmethod
     def parse(cls, instruction, expected=None):
         text = instruction.strip()
-        if not _PREFIX.match(text):
+        field_first = _FIELD_FIRST.match(text)
+        if not field_first and not _PREFIX.match(text):
             return None
         if expected is not None and (type(expected) is not int or not 2 <= expected <= 8):
             raise ValueError("请添加 2–8 份文本附件，再核对原文字段。")
         guide = f"请用一对匹配的引号指定一个完整原文字段，例如：{WORD_PAIR_EXAMPLE}。"
-        match = _COMMAND.fullmatch(text)
+        if field_first:
+            match = field_first if _FIELD_FIRST_END.fullmatch(text, field_first.end()) else None
+        else:
+            match = _COMMAND.fullmatch(text)
         if match is None or not 1 <= len(match[1]) - 2 <= 48:
             raise ValueError(guide)
         try:

@@ -80,7 +80,7 @@ body{margin:0}
 .fp-result-fields p{margin:1px 0;font-size:.95rem;font-weight:600}
 /* These are original literals, not prose: collapsing spaces can make two
    different filenames, labels or identifiers look and copy identically. */
-.fp-attachment-files li,.fp-result-fields strong,.fp-result-fields p{white-space:pre-wrap}
+.fp-attachment-status,.fp-attachment-files li,.fp-result-fields strong,.fp-result-fields p{white-space:pre-wrap}
 /* Preserve the original reading direction of each literal, independently of
    the surrounding Chinese interface and LTR source location. */
 .fp-result-fields :is(strong,p){unicode-bidi:plaintext}

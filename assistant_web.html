@@ -5488,7 +5488,7 @@ function acceptFirstReceipt(doc,w,start){
  let keptEditedDraft=false,clearedActiveDraft=false;
  if(w.newDraft&&w.newDraft===unboundDraft&&(!bind||active!==null)){
   const currentRaw=active===null?$('prompt').value:unboundDraft.raw;
-  if(currentRaw===w.raw&&!composingUnbound){
+  if(currentRaw===w.raw&&!w.edited&&!composingUnbound){
    if(active===null){$('prompt').value='';clearedActiveDraft=true}
    else unboundDraft.raw='';
   }else if(currentRaw.trim()||composingUnbound){
@@ -5498,19 +5498,20 @@ function acceptFirstReceipt(doc,w,start){
    if(active===null)state.autoCreateUnconfirmed=true;
   }
  }
- if(bind&&active===null)moveChatComposer(w.thread,true,composingUnbound);
+ const keepEditor=active===null&&(composingUnbound||w.edited&&unboundDraft===w.newDraft);
+ if(bind&&active===null)moveChatComposer(w.thread,true,keepEditor);
  firstOfflinePending=null;observedThreadIds.add(w.thread);++version;
  state.threads=[doc.thread,...state.threads.filter(r=>idOf(r)!==w.thread)];
  if(bind){
   const wasNew=active===null;
   active=w.thread;localActive(active);++historyVersion;
   if(wasNew){resetProposals(active);resetTracked();resetLinkedTasks();messageKey='';msgList(doc.messages,true)}
-  if(wasNew&&!composingUnbound&&$('prompt').value===w.raw)$('prompt').value='';
+  if(wasNew&&!keepEditor&&$('prompt').value===w.raw)$('prompt').value='';
   if(!wasNew)reopenHistory(active,doc.turn.user_message);
  }
  say(keptEditedDraft?'原离线消息已保存，另有未发送改稿。已保留，须先明确选择目的地。':
      clearedActiveDraft?'已核对原离线消息保存成功，已移除相同的待发原稿。未切换会话。':
-     bind?'已核对：第一条文字已保存在新会话中，没有调用模型。'+(composingUnbound?' 当前输入法编辑已保留。':''):
+     bind?'已核对：第一条文字已保存在新会话中，没有调用模型。'+(composingUnbound?' 当前输入法编辑已保留。':keepEditor?' 后来编辑的草稿已保留，尚未发送。':''):
      '原会话的第一条文字已保存。当前会话和草稿未改动。');
  return true;
 }
@@ -5718,6 +5719,9 @@ const sameNewPromptNote='重新编辑的同文草稿仍在输入框，尚未再�
 function sameNewPrompt(draft,raw){return draft?.edited&&!promptComposing&&$('prompt').value===raw}
 function notePromptDraftEdit(){
  if(submittingPromptDraft)submittingPromptDraft.edited=true;
+ // A first-offline receipt belongs to the submitted edit, not a later edit
+ // with identical text. Typing in another thread must not mark this draft.
+ if(firstOfflinePending&&active===null&&unboundDraft===firstOfflinePending.newDraft)firstOfflinePending.edited=true;
  const pending=unacknowledgedTurns.get(active);
  if(pending?.promptDraft)pending.promptDraft.edited=true;
 }

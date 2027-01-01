@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 import unittest
+from urllib.parse import unquote
 from unittest.mock import patch
 
 from evidence.mobile import test_matching_originals_webkit as fixture
@@ -33,6 +34,8 @@ class SelectionError(unittest.TestCase):
             saved,good,last,empty,large,bad=(root/n for n in ("已选.txt",".下一份.TXT","第三份.LOG","现场记录 <五月>.txt","会议纪要 第二版.txt","格式错误.csv"))
             for f,data in ((saved,b"one"),(good,b"two"),(last,b"three"),(empty,b""),(large,b"x"*(256*1024+1)),(bad,b"not txt")):
                 f.write_bytes(data)
+            spaced = root / "会议纪要  第二版.txt"
+            spaced.write_bytes(b"")
             suffix_only = [root / ".txt", root / ".LoG"]
             for f in suffix_only:
                 f.write_bytes(b"would be rejected by the desktop")
@@ -97,18 +100,26 @@ class SelectionError(unittest.TestCase):
             for width,choices,reason in (
                     (320,[good,empty],"第 2 个文件是空文件（0 字节）"),
                     (390,[large],"第 1 个文件超过 256 KiB"),
+                    (320,[spaced],"第 1 个文件是空文件（0 字节）"),
                     (320,[bad],"第 1 个文件的名称或扩展名不符合要求"),
                     (390,[good,last,empty],"本次选了 3 个，还能添加 2 个"),
                     (320,[good,suffix_only[0]],"第 2 个文件只有扩展名"),
                     (390,[suffix_only[1]],"第 1 个文件只有扩展名"),
                     (390,[unsafe],"第 1 个文件的名称或扩展名不符合要求")):
                 b.size(width,568);b.pick(choices)
-                status=ui.read("q('attachment-status').innerText","actual correction notice")
+                status=unquote(ui.read("encodeURIComponent(q('attachment-status').innerText)","actual correction notice"))
                 self.assertIn(reason,status)
-                named = empty if choices == [good,empty] else large if choices == [large] else None
+                named = empty if choices == [good,empty] else large if choices == [large] else spaced if choices == [spaced] else None
                 if named:
                     self.assertIn(named.name, status,
                                   "ordinal alone gives no way to locate the rejected original after the picker closes")
+                    if named == spaced:
+                        self.assertNotIn(large.name, status, "two different picker basenames must not render as one")
+                        copied = ui.read("""(()=>{const range=document.createRange(), selection=getSelection();
+                            range.selectNodeContents(q('attachment-status'));selection.removeAllRanges();
+                            selection.addRange(range);const value=selection.toString();selection.removeAllRanges();
+                            return encodeURIComponent(value)})()""", "actual selectable correction caption")
+                        self.assertIn(spaced.name, unquote(copied))
                     self.assertNotIn(good.name, status)
                     self.assertNotIn(str(root), status)
                     self.assertFalse(ui.read("!!q('attachment-status').firstElementChild", "filename is literal text"))
