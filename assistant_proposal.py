@@ -43,7 +43,12 @@ CLOCK_ZONE = re.compile(
 # “三点过十分钟” means 03:10/15:10. The short form “过十分” can
 # also begin a task; consume it only at a visible clock boundary.
 PAST_MINUTE = rf"过\s*{NUMBER}\s*(?:分钟|分(?=\s|[,，;；。！？!?？]|提醒|$))"
-O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)({PAST_MINUTE}|半|整|一刻(?:钟)?|三刻(?:钟)?|{NUMBER}分?)?")
+# In “三点一起复盘”, 一 belongs to the task, not to an abbreviated
+# minute field. Keep explicit 分 and quarter-hours unambiguous. Restrict
+# the exception to complete, common task-word prefixes, not every 一.
+TASK_ONE_PREFIX = r"一(?:起|同|并|对一)"
+O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)({PAST_MINUTE}|半|整|一刻(?:钟)?|三刻(?:钟)?|"
+                     rf"{NUMBER}分|(?!{TASK_ONE_PREFIX}){NUMBER})?")
 PAST_UNCLEAR = re.compile(rf"过\s*(?:几\s*(?:分钟?|秒钟?)|一会[儿兒]?|一刻钟?|半个?小时|[0-9０-９零〇一二两三四五六七八九十百]+\s*分)")
 # A revision like “改到周五上午九点” names no week. Never keep the old
 # alarm and save this correction as task text. A noun directly qualified

@@ -30,7 +30,7 @@ class SelectionError(unittest.TestCase):
         self.work.link_chat_task(self.shared,{"task_id":task})
         with ExitStack() as stack:
             root=Path(stack.enter_context(TemporaryDirectory()))
-            saved,good,last,empty,large,bad=(root/n for n in ("已选.txt",".下一份.TXT","第三份.LOG","空白.txt","过大.txt","格式错误.csv"))
+            saved,good,last,empty,large,bad=(root/n for n in ("已选.txt",".下一份.TXT","第三份.LOG","现场记录 <五月>.txt","会议纪要 第二版.txt","格式错误.csv"))
             for f,data in ((saved,b"one"),(good,b"two"),(last,b"three"),(empty,b""),(large,b"x"*(256*1024+1)),(bad,b"not txt")):
                 f.write_bytes(data)
             suffix_only = [root / ".txt", root / ".LoG"]
@@ -89,16 +89,32 @@ class SelectionError(unittest.TestCase):
             b.expect("!q('attachment-status').textContent.includes('空文件')","a genuine correction clears the reason")
             b.expect("q('attachment-files').children.length===1","first local original")
             b.act("window.original=q('attachment-files').firstElementChild")
+            # The picker may order a multi-selection differently from the user.
+            # Nothing from a rejected group is staged: the status is the only
+            # place to identify which otherwise valid original needs correcting.
+            unsafe = root / "不可回显\u202e误导.txt"
+            unsafe.write_bytes(b"fixture")
             for width,choices,reason in (
                     (320,[good,empty],"第 2 个文件是空文件（0 字节）"),
                     (390,[large],"第 1 个文件超过 256 KiB"),
                     (320,[bad],"第 1 个文件的名称或扩展名不符合要求"),
                     (390,[good,last,empty],"本次选了 3 个，还能添加 2 个"),
                     (320,[good,suffix_only[0]],"第 2 个文件只有扩展名"),
-                    (390,[suffix_only[1]],"第 1 个文件只有扩展名")):
+                    (390,[suffix_only[1]],"第 1 个文件只有扩展名"),
+                    (390,[unsafe],"第 1 个文件的名称或扩展名不符合要求")):
                 b.size(width,568);b.pick(choices)
                 status=ui.read("q('attachment-status').innerText","actual correction notice")
                 self.assertIn(reason,status)
+                named = empty if choices == [good,empty] else large if choices == [large] else None
+                if named:
+                    self.assertIn(named.name, status,
+                                  "ordinal alone gives no way to locate the rejected original after the picker closes")
+                    self.assertNotIn(good.name, status)
+                    self.assertNotIn(str(root), status)
+                    self.assertFalse(ui.read("!!q('attachment-status').firstElementChild", "filename is literal text"))
+                else:
+                    self.assertNotIn("文件名：",status,"do not echo unvalidated metadata or guess after a count rejection")
+                    self.assertNotIn("不可回显",status)
                 self.assertIn("本次均未加入",status)
                 self.assertIn("已保留之前选择的 1 个",status)
                 b.expect("q('attachment-files').children.length===1&&q('attachment-files').firstElementChild===original&&"
@@ -109,7 +125,7 @@ class SelectionError(unittest.TestCase):
             b.expect("q('attachment-files').children.length===3&&"
                      "[...q('attachment-files').children].map(e=>e.innerText).join('|')==='已选.txt|.下一份.TXT|第三份.LOG'&&"
                      "!q('attachment-upload').hidden&&document.activeElement===q('attachment-upload')&&"
-                     "!q('attachment-status').innerText.includes('均未加入')&&reads===0","explicit correction, not submission")
+                     "!q('attachment-status').innerText.includes('均未加入')&&!q('attachment-status').innerText.includes('现场记录')&&reads===0","explicit correction, not submission")
             self.assertFalse(any(route in (ATTACHMENT_UPLOAD_ROUTE,SEND_ROUTE) for route,_ in wire))
             self.assertEqual(self.counts(task),(0,0,1,0))
             self.assertEqual(calls(),())

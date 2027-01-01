@@ -869,8 +869,12 @@ function mountAttachmentPanel() {
       const reason = extensionOnly(file.name) ? '只有扩展名，请先改为完整文件名（如「笔记.txt」）'
         : !safeName(file.name) ? '的名称或扩展名不符合要求，请选择名称有效的 .txt 或 .log'
         : file.size < 1 ? '是空文件（0 字节）' : '超过 256 KiB';
-      message = replacement ? '第 ' + (replacement.at + 1) + ' 份的新文件' + reason + '，原文件仍保留。'
-        : '第 ' + (invalid + 1) + ' 个文件' + reason + unchanged;
+      // The chooser is closed and none of this group will appear in the
+      // list. Identify a size error by its safe local basename as well as
+      // its ordinal, but never echo malformed names or read original bytes.
+      const which = safeName(file.name) ? '。文件名：' + file.name : '';
+      message = replacement ? '第 ' + (replacement.at + 1) + ' 份的新文件' + reason + which + '。原文件仍保留。'
+        : '第 ' + (invalid + 1) + ' 个文件' + reason + which + unchanged;
     } else {
       // Folder names aren't exposed by the system picker. Equal public metadata
       // does not prove the originals are the same. Do not read bytes on selection.

@@ -69,3 +69,42 @@ class ExportErrorEvidence(TestCase):
                 self.assertEqual(self.call(port, task+"/result.md"), (200, export))
                 self.assertEqual(self.call(port, task+"/sources/2/cell", cell)[0], 409 if withheld else 200)
         model.assert_not_called()
+
+    def test_dynamic_array_errors_cannot_confirm_agreement(self):
+        db = Path(self.enterContext(TemporaryDirectory())) / "array.sqlite"
+        model = self.enterContext(patch("server.ask_model", side_effect=AssertionError("local only")))
+        sender = self.enterContext(patch("attachment_model_transport.PreparedRequest.send",
+                                         side_effect=AssertionError("no transport")))
+        saved = []
+        field = "调度结果"
+        with running_service(db) as port:
+            for token, bad_count in (("#SPILL!", 3), ("#CALC!", 3),
+                                           ("only-one", 1),
+                                           ("archive/#SPILL!", 0), ("#CALC!-A", 0)):
+                with self.subTest(token=token):
+                    values = ("ready-736", "#CALC!", "ready-736") if token == "only-one" else (token,) * 3
+                    docs = (txt(f"批次：甲\r\n{field}：{values[0]}"), word("批次：乙", f"{field}：{values[1]}"),
+                            book(cols(27, field, values[2])))
+                    task, _, result = self.start(port, docs, prompt='What is "调度结果" across all three attachments?')
+                    text = result["text"]
+                    self.assertEqual(result["mode"], "literal-fields")
+                    self.assertEqual(result["files"], [{"filename": n, "sha256": h} for n, _, h in docs])
+                    if bad_count:
+                        for value in values:
+                            self.assertNotIn(value, text)
+                        self.assertEqual(text.count("原文是电子表格错误标记"), bad_count)
+                        for loc in (("第 2 行", "正文第 2 段", "字段 A27 / 值 B27") if bad_count == 3 else ("正文第 2 段",)):
+                            self.assertIn(loc, text)
+                    else:
+                        self.assertIn(token, text)
+                        self.assertNotIn("错误标记", text)
+                    code, export = self.call(port, task + "/result.md")
+                    self.assertEqual(code, 200)
+                    self.assertIn(text.encode(), export)
+                    saved.append((task, result, export))
+        with running_service(db) as port:
+            for task, result, export in saved:
+                self.assertEqual(self.call(port, task)[1]["result"], result)
+                self.assertEqual(self.call(port, task + "/result.md"), (200, export))
+        model.assert_not_called()
+        sender.assert_not_called()

@@ -5850,7 +5850,7 @@ class AssistantWindow:
             detail.configure(state="normal")
             detail.delete("1.0", "end")
             detail.insert("end", value)
-            if key in ("memory", "reminders", "drafts", "actions") or notice_changed:
+            if key in ("memory", "reminders", "followups", "drafts", "actions") or notice_changed:
                 # Start a newly rendered record at its beginning, not Tk's
                 # post-insert end mark. Unchanged notes stay put across polls.
                 detail.mark_set("insert", "1.0")

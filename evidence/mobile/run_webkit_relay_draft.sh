@@ -72,6 +72,7 @@ case "${1:-relay-draft}" in
   chat-withheld-disposition) module=evidence.browser.check_chat_withheld_disposition_webkit ;;
   inline-evidence-refresh) module=evidence.browser.check_inline_evidence_refresh_webkit ;;
   reconciled-turn-wire) module=evidence.browser.check_reconciled_turn_wire_webkit ;;
+  chat-paragraph-direction) module=evidence.browser.check_chat_paragraph_direction_webkit ;;
   thread-handoff-tail) module=evidence.browser.check_thread_handoff_tail_webkit ;;
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;
   thread-create-reading-focus) module=evidence.browser.check_thread_create_reading_focus_webkit ;;

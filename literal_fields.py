@@ -469,9 +469,21 @@ class _Matches:
 
 def blank_field_original(name, raw):
     """Only classify supported, named flat text (after the caller checks integrity)."""
-    return (not _unsafe(name) and "\t" not in name
-            and PurePath(name).suffix.lower() in {".txt", ".log", ".md"}
-            and not raw.removeprefix(b"\xef\xbb\xbf").strip(b" \t\r\n"))
+    if _unsafe(name) or "\t" in name or PurePath(name).suffix.lower() not in {".txt", ".log", ".md"}:
+        return False
+    body = raw.removeprefix(b"\xef\xbb\xbf").strip(b" \t\r\n")
+    if not body:
+        return True
+    # Exported blank cells may contain typographic spaces, not just ASCII.
+    # Do not strip any of these from a real value, treat other controls as
+    # whitespace, or decode a whole ordinary nonblank original a second time.
+    first = body[:4].decode("utf-8", errors="replace")[0]
+    if unicodedata.category(first) != "Zs":
+        return False
+    try:
+        return all(c in "\t\r\n" or unicodedata.category(c) == "Zs" for c in body.decode("utf-8"))
+    except UnicodeDecodeError:
+        return False
 
 
 def _record_parts(line, *, question, markdown=False):
@@ -580,7 +592,8 @@ class Lookup:
 
 
 # Never call a set of empty/placeholder records a confirmed common value.
-_SHEET_ERROR_TOKENS = frozenset(("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A"))
+_SHEET_ERROR_TOKENS = frozenset(("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A",
+                                 "#SPILL!", "#CALC!"))
 _PLACEHOLDERS = {"", "-", "--", "—", "/", "?", "？", "n/a", "na", "none", "null", "unknown",
                  "tbd", "未填写", "未填", "未知", "未提供", "暂无", "待定", "缺失", "待补"}
 _UNRESOLVED = _PLACEHOLDERS | {
@@ -593,7 +606,7 @@ _UNRESOLVED = _PLACEHOLDERS | {
 
 
 def _unresolved(value):
-    # Classic spreadsheet errors survive plain-text exports as literal text.
+    # Both classic and dynamic-array spreadsheet errors survive text exports.
     # Require an exact whole token; a label like "#REF!-2027" is evidence.
     # Exports can surround a whole error with layout spaces (NBSP, for
     # example). Ignore those only for this withholding check, not for a

@@ -4,6 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from docx_evidence import read_docx
+from literal_fields import blank_field_original
 from record_word_pair import WordPairRequest
 from test_task_alerts import running_service
 from test_word_pair_workbench import RID, SAME_NAME, WordPairWorkbench as _Workbench
@@ -12,6 +13,53 @@ from test_word_pair_workbench import RID, SAME_NAME, WordPairWorkbench as _Workb
 class WordReviewReasons(TestCase):
     setUp, call, thread = _Workbench.setUp, _Workbench.call, _Workbench.thread
     scope, batch, slot, result = staticmethod(_Workbench.scope), _Workbench.batch, _Workbench.slot, _Workbench.result
+
+    def test_typeset_blank_diagnostic_requires_supported_text_without_other_content(self):
+        for space in ("\u00a0", "\u1680", "\u2002", "\u2007", "\u202f", "\u205f", "\u3000"):
+            with self.subTest(space=space):
+                original = ("\ufeff \r\n" + space + "\t").encode()
+                self.assertTrue(blank_field_original("a.MD", original))
+                self.assertFalse(blank_field_original("a.pdf", original))
+        for tail in (b"x", b"\xff", b"\x0b", "\u2028".encode(), "\u200b".encode(), "\ufeff".encode()):
+            with self.subTest(tail=tail):
+                self.assertFalse(blank_field_original("a.txt", "\u3000".encode() + tail))
+
+    def test_typeset_blank_source_and_blank_field_get_distinct_review_actions(self):
+        value = "\u3000Équipe 東京\u00a0"
+        docs = [source.encode() for source in (
+            "\ufeff\u3000\t\r\n\u00a0\u202f", "编号：甲\r\n负责人：\u3000\u00a0\u202f",
+            "负责人：" + value, "负责人：\u3000待确认\u00a0", "备注：非空",
+            "负责人：\u200b",
+        )]
+        with running_service(self.db) as port:
+            owner, other = self.thread(port), self.thread(port)
+            key, files = self.batch(port, owner, docs=docs)
+            for i, raw in enumerate(docs):
+                self.assertEqual(self.call(port, f"/api/tasks/{key}/files", {
+                    "event_id": f"{RID}:{i}", "filename": SAME_NAME, "data": b64encode(raw).decode(),
+                })[0], 200)
+            self.assertEqual(self.result(port, key)["result"]["files"], files)
+            saved = []
+            for slot in (1, 2):
+                code, payload, _ = self.slot(port, owner, key, slot)
+                self.assertEqual(code, 200)
+                self.assertEqual(self.slot(port, other, key, slot)[0], 404)
+                saved.append(payload)
+            report, review = map(read_docx, saved)
+            self.assertIn(f"附件 3 · {SAME_NAME} · 第 1 行 · 原文字段值：{value}", report)
+            for i, action in ((1, "请补交有正文的原件。"), (2, "第 2 行的字段值为空"),
+                              (4, "第 1 行仍是占位内容"), (5, "请补齐原件中的字段。"),
+                              (6, "请提供普通正文 UTF-8")):
+                with self.subTest(attachment=i):
+                    entry = next(p for p in review if p.startswith(f"附件 {i} · "))
+                    self.assertIn(action, entry)
+                    self.assertEqual(review[review.index(entry)+1], "原件 SHA-256：" + files[i-1]["sha256"])
+                    self.assertIn(f"附件 {i} · {SAME_NAME}：无法确认可引用的值。", report)
+            self.assertNotIn(value, "".join(review))
+        with patch.object(WordPairRequest, "outputs", side_effect=AssertionError("unexpected rerender")), running_service(self.db) as port:
+            for slot, original in enumerate(saved, 1):
+                self.assertEqual(self.slot(port, owner, key, slot)[:2], (200, original))
+        self.inference.assert_not_called()
 
     def test_exported_spreadsheet_errors_with_layout_spaces_never_become_verified_values(self):
         # Spreadsheet/plain-text exports can put non-ASCII layout spaces

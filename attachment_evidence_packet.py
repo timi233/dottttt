@@ -223,7 +223,10 @@ def _row(field, entry, position):
                 kind = "oversize"
             else:
                 content = re.split(r"[:：]", incomplete.original, maxsplit=1)[1]
-                kind = "placeholder" if content.strip(" \t") else "blank"
+                # Only classify this already-withheld row. _record_parts
+                # excluded controls/line separators; typographic spaces
+                # alone do not mean the author supplied a placeholder.
+                kind = "placeholder" if content.strip() else "blank"
         return EvidenceRow(*source, "conflict" if hits.conflict else "incomplete",
                            conflict_lines=(hits.first.line, hits.second.line) if hits.conflict else None,
                            incomplete_line=incomplete.line if incomplete else None, incomplete_kind=kind)
