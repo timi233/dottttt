@@ -3,10 +3,12 @@ import os
 from pathlib import Path
 import select
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 BASE = Path(__file__).resolve().parent / "evidence" / "desktop"
 HOST = (sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true"
@@ -14,7 +16,53 @@ HOST = (sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true"
         and os.environ.get("RUNNER_OS") == "macOS")
 
 
+def _label_output_state(path):
+    # Sample only the two expected output names in this fresh private directory.
+    # No read/execute of a possibly partial binary, and no following links.
+    try:
+        result = path.lstat()
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return "unavailable"
+    if not stat.S_ISREG(result.st_mode):
+        return "not-regular"
+    return "nonempty" if result.st_size else "empty"
+
+
+def _compile_label(exe, source):
+    try:
+        subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror","-I",str(BASE),"-x","c","-",
+                        "-o",str(exe)],input=source,check=True,timeout=20)
+    except subprocess.TimeoutExpired:
+        # run() killed/waited for its direct child. Either output spelling may
+        # exist at this point; neither its presence nor absence proves the
+        # stage of that child at the deadline, or a successful completed link.
+        raise TimeoutError("portable label cc exceeded 20s; post-timeout output: "
+                           f"labels={_label_output_state(exe)}, "
+                           f"labels.exe={_label_output_state(exe.with_suffix('.exe'))}; "
+                           "byte checks not run") from None
+
+
 class PortableReviewLabel(unittest.TestCase):
+    def test_compile_timeout_reports_only_output_shape_and_still_fails(self):
+        for suffix, content, expected in (
+                (None, None, "labels=absent, labels.exe=absent"),
+                ("", b"", "labels=empty, labels.exe=absent"),
+                (".exe", b"synthetic partial output", "labels=absent, labels.exe=nonempty")):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp:
+                exe = Path(tmp) / "labels"
+                if suffix is not None:
+                    exe.with_suffix(suffix).write_bytes(content)
+                error = subprocess.TimeoutExpired("synthetic compiler command", 20)
+                with patch.object(subprocess, "run", side_effect=error) as run:
+                    with self.assertRaises(TimeoutError) as caught:
+                        _compile_label(exe, b"fixture")
+                run.assert_called_once()
+                self.assertEqual(run.call_args.kwargs, dict(input=b"fixture", check=True, timeout=20))
+                self.assertEqual(str(caught.exception), "portable label cc exceeded 20s; "
+                                 "post-timeout output: " + expected + "; byte checks not run")
+
     @unittest.skipUnless(shutil.which("cc"), "local C compiler needed for portable label-only check")
     def test_actual_c_label_accepts_unambiguous_target_and_rejects_confusing_bytes(self):
         code = ('#include "macos_archive_picker_label.h"\n#include <stdio.h>\n'
@@ -22,8 +70,7 @@ class PortableReviewLabel(unittest.TestCase):
                 'return !(c==2 && pa_picker_label((char*)b,n,v[1][0]==\'p\')); }')
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "labels"
-            subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror","-I",str(BASE),"-x","c","-",
-                            "-o",str(exe)],input=code.encode(),check=True,timeout=20)
+            _compile_label(exe, code.encode())
             valid = [("p", "/Users/test/Application Support/工作区/archives"),("f","聊天记录-7.json")]
             invalid = [("f", "/tmp/a"),("f","a b.json"),("f","a\u202eb.json"),("p","/a\nb"),
                        ("f",b"a\0b"),("f",b"\xe4"),("f",b"\xe4\xff\xff"),

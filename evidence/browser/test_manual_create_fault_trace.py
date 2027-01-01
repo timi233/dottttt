@@ -1,8 +1,9 @@
 """Actual private HTTP diagnostics, no Edge/product acceptance substituted."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from io import StringIO
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from unittest import TestCase
@@ -38,6 +39,40 @@ class ManualCreateFaultTraceTests(TestCase):
                               "store-create-exit", "assistant-dispatch-exit"])
         self.assertEqual(output.getvalue(), "")
         self.assertEqual(len(store.threads()), 2)
+
+    def test_admitted_create_keeps_503_if_commit_outlives_fault_scope(self):
+        path, service = self.fixture()
+        store, title = service.assistant.store, "Synthetic duplicate"
+        old = store.new_thread(title)
+        # A real independent reader holds COMMIT. This is a control, not
+        # evidence that the Windows incident involved a SQLite reader.
+        with closing(sqlite3.connect(path)) as reader, ThreadPoolExecutor(max_workers=1) as pool:
+            reader.execute("BEGIN")
+            reader.execute("SELECT id FROM assistant_threads").fetchall()
+            try:
+                with observe_manual_create(service) as trace, hold_create_reply(
+                        service, title, old["id"], "unavailable") as (_, phases):
+                    create = pool.submit(request, service.server_port, "/api/assistant/threads",
+                                         {"title": title})
+                    until = monotonic() + 2
+                    while not trace.commit.snapshot().startswith("inside commit;") and monotonic() < until:
+                        sleep(.005)
+                    self.assertTrue(trace.commit.snapshot().startswith("inside commit;"))
+                    self.assertFalse(create.done())
+                    self.assertEqual(phases, [])
+                # In the browser test a failing UI assertion unwinds both
+                # scopes without waiting for this worker or repeating its POST.
+            finally:
+                reader.rollback()
+            self.assertEqual(create.result(3), (503, {"error": "Synthetic late 503"}))
+            self.assertEqual(phases, ["committed", "unavailable"])
+        rows = store.threads()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual([r["title"] for r in rows], [title, title])
+        self.assertEqual(len({r["id"] for r in rows}), 2)
+        # A *separate* explicit request after scope exit has no injected fault.
+        self.assertEqual(request(service.server_port, "/api/assistant/threads", {"title": title})[0], 200)
+        self.assertEqual(phases, ["committed", "unavailable"])
 
     def test_unobserved_dispatch_never_claims_a_store_or_lock_cause(self):
         _, service = self.fixture()
