@@ -2,7 +2,7 @@
 from time import monotonic
 
 
-def check_corrected_upload(page, url, click, assert_notice, *, clock=monotonic):
+def check_corrected_upload(page, url, click, assert_notice, *, clock=monotonic, host_trace=None):
     # No routes, payloads, response/body reads, new requests or waits. Times
     # are Python callback observations, not wire, server or commit timings.
     start = clock()
@@ -40,6 +40,8 @@ def check_corrected_upload(page, url, click, assert_notice, *, clock=monotonic):
                 parts.append(f"upload-{i}[" + ",".join(f"{k}={v}ms" for k, v in row.items()) + "]")
             error.add_note("Corrected upload (browser events only; no server/commit conclusion): "
                            + "; ".join(parts))
+            if host_trace is not None:
+                error.add_note("Corrected first upload (server): " + host_trace.snapshot(failed=True))
             raise
     finally:
         for event, fn in events:

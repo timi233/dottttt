@@ -4,15 +4,15 @@
 
 ## 当前候选：能否交付
 
-**仍不能正式交付。** [R221 候选](https://github.com/timi233/dottttt/commit/c06b47250ca74d969c3e5e0f58da93a923c27252) 托管验收已结束（北京时间 2027-01-01）。四平台普通源码零失败，Windows 安装组 Edge 31/32，首发仍有超时；不应把普通回归的通过等同正式交付。
+**仍不能正式交付。** [R222 候选](https://github.com/timi233/dottttt/commit/81a6380a6110ba9aaec30ada9b50b3db5fa93ae1) 托管验收已结束（北京时间 2027-01-01）。普通四平台零失败；Windows安装组Edge 31/32，上一版首发失败用例复验通过，纠错附件提交未达到5秒门槛。
 
 | 平台 | 已核实 | 仍不能据此认定 |
 | --- | --- | --- |
-| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53137566201/job/164547781305) 2610通过、372条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53137566201/job/164547781629) 2547通过、435条件跳过；Ubuntu安装44项、9条件跳过、0失败。双开发包 [Ubuntu](https://github.com/timi233/dottttt/actions/runs/53137566200/job/164547781452) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53137566200/job/164547781694) 各199/199。 | Arch源码安装专项取消前没有小结；Ubuntu后续专项取消；开发包不等同签名发行或独立实体机验收。 |
-| Windows x64 | [安装组](https://github.com/timi233/dottttt/actions/runs/53137566198/job/164547781229) 手机40/40、会话10/10、安装附件及Word步骤通过，独立首条回复3515ms；[普通源码](https://github.com/timi233/dottttt/actions/runs/53137566198/job/164547781461) 3144项、1979通过、1165条件跳过、0失败。 | Edge 31/32，空会话首次发送失败于5秒验收门槛。旧首写候选保护仍拒绝（assistant_store.py基线已变）；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户或双构建真实回退。 |
-| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53137566201/job/164547781570) 2345通过、784条件跳过；安装专项44项、13条件跳过、0失败，普通作业成功。[冻结包](https://github.com/timi233/dottttt/actions/runs/53137566199/job/164547781281) 持有FD源端4/4。 | 实际 Aqua 选择器 rc=22, posted=0，无签名公证分发验收。 |
+| Ubuntu、Arch x86_64 | [Ubuntu 普通回归](https://github.com/timi233/dottttt/actions/runs/53144332831/job/164568963896) 2610通过、375条件跳过；[Arch 普通回归](https://github.com/timi233/dottttt/actions/runs/53144332831/job/164568964284) 2547通过、438条件跳过。Linux安装专项各44项、9条件跳过、0失败。双开发包 [Ubuntu](https://github.com/timi233/dottttt/actions/runs/53144332844/job/164568963699) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53144332844/job/164568964084) 各199/199。 | Ubuntu/Arch后续专项取消；开发包不等同签名发行或独立实体机验收。 |
+| Windows x64 | [安装组](https://github.com/timi233/dottttt/actions/runs/53144332898/job/164568964359) 手机40/40、会话10/10、安装附件及Word步骤通过，独立首条回复3703ms；[普通源码](https://github.com/timi233/dottttt/actions/runs/53144332898/job/164568964100) 3147项、1979通过、1168条件跳过、0失败。 | Edge 31/32；纠错后第一份附件仍在等待本机确认。旧首写候选保护仍拒绝（assistant_store.py基线已变）；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户或双构建真实回退。 |
+| macOS Apple silicon | [普通源码](https://github.com/timi233/dottttt/actions/runs/53144332831/job/164568964249) 2345通过、787条件跳过；安装专项44项、13条件跳过、0失败，普通作业成功。[冻结包](https://github.com/timi233/dottttt/actions/runs/53144332870/job/164568963845) 持有FD源端4/4。 | 实际 Aqua 选择器 rc=22, posted=0，无签名公证分发验收。 |
 
-R221 Windows首发失败时，新会话提交等待2734ms（之前的插入耗时2281ms），首条消息尚未进入处理，界面如实等待。相同提交最终返回耗时6281ms，工作线程CPU计数0微秒不能证明锁、磁盘或调度原因，未证实后来界面收到消息。独立Linux WebKit正常首次发送观察到一次创建、单次插入及提交，无重复写入，不能据此判定Windows根因；保持5秒及持久化门槛不变。
+R222纠错上传失败是在已选文件之后，第一份POST由浏览器在47ms记录为请求出发，5047ms时仍未观察到响应头或结束。真实界面等待第一份确认，不能据此断定是否执行收件提交或归因于数据库；与R219尚未选文件的建任务失败不同。本轮仅对该合成验收的原请求增添失败阶段及真实写入提交观察，保留一次原请求、原断言和5秒门槛，无新增读写、重试或延长等待。隔离HTTP定向6/6，WebKitGTK实际纠错路径1/1；非Windows复现，不宣称故障已修复。R221首次发送失败的原提交最终6281ms，原因仍未知。
 
 真实 iPhone Safari 同会话续聊、真实模型附件准确率、Win11 标准用户、已安装 Mac 原生归档以及合法签名发行仍是独立门槛；见[五个未放行项](#五个未放行项)。不以模拟设备、条件跳过或开发包代替成品验收。
 
