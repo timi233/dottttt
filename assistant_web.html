@@ -3200,6 +3200,10 @@ function loadFollowupPointer(){
  return loadReviewPointer(followupArea);
 }
 let followupPointer=loadFollowupPointer(),followupNote='',pendingFollowupObserved=null,pendingFollowupLatest=null;
+// The recoverable pointer identifies the request, not the current editor.
+// Only the originating document's still-untouched form may be cleared.
+let followupOriginalEditor=null;
+$('followupForm').addEventListener('input',()=>{followupOriginalEditor=null});
 // The local service counts Unicode code points. Use the same limits when
 // preparing the plan and when validating the exact durable receipt.
 function withinFollowupLimit(value,limit){
@@ -3436,7 +3440,7 @@ function saveFollowupPointer(item){
 }
 function clearFollowupPointer(){
  try{sessionStorage.removeItem(reviewKey(followupArea))}catch{/* stale pointer may only be checked */}
- followupPointer=null;pendingFollowupObserved=null;pendingFollowupLatest=null;followupNote='';
+ followupPointer=null;followupOriginalEditor=null;pendingFollowupObserved=null;pendingFollowupLatest=null;followupNote='';
 }
 function terminalConflict(a,b){
  if(a.followup.state==='done'&&b.followup.state==='done'&&a.followup.completed_at!==b.followup.completed_at)return true;
@@ -3488,6 +3492,7 @@ async function followupOperation(form,payload,checking){
    }
    item={kind:followupArea,id,digest,epoch};
    if(!saveFollowupPointer(item)){say('浏览器无法保留核对编号；本次没有提交。');return}
+   followupOriginalEditor=edited?null:item;
    renderKey='';draw();
   }
   noteFollowup(checking?'正在只读核对原编号，不会重新提交。':'正在等待跟进与关联提醒回执，不会重新提交。');
@@ -3502,8 +3507,11 @@ async function followupOperation(form,payload,checking){
   if(!current()||followupPointer!==item||!await exactFollowupReceipt(item,receipt)){
    noteFollowup('本次'+(checking?'读取':'创建回执')+'与原编号、内容时间摘要或关联提醒不匹配；未确认保存，不会重发。');return
   }
-  let matchesEditor=!checking;
-  if(checking&&payload)try{matchesEditor=await reviewDigest(JSON.stringify(followupProjection(payload)))===item.digest}catch{}
+  let matchesEditor=followupOriginalEditor===item;
+  if(checking&&matchesEditor){
+   matchesEditor=false;
+   if(payload)try{matchesEditor=await reviewDigest(JSON.stringify(followupProjection(payload)))===item.digest}catch{}
+  }
   let success=acceptFollowupReceipt(item,receipt,epoch,generation);
   if(!success){noteFollowup('跟进回执与已观察的关联提醒身份或终态冲突，未确认保存；请只读核对原编号。');return}
   if(matchesEditor&&!edited&&fields.every((field,i)=>field.value===values[i]))for(const field of fields)field.value='';

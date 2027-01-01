@@ -159,7 +159,7 @@ class FollowupCreate(DashboardPollWebKit):
             self.b.expect("document.querySelector('#followupReviewPending').hidden&&"
                           "document.querySelector('#notice').textContent.includes('已按原编号核对')",
                           "exact terminal pair did not recover")
-            self.fields("","","");self.terminal_cards(f,plan,sibling,original_alert,sibling_alert)
+            self.fields(TEXT,STEP,TIME);self.terminal_cards(f,plan,sibling,original_alert,sibling_alert)
             for conflict in ("missing","wrong","old"):
                 stale=conflict;self.poll();self.terminal_cards(f,plan,sibling,original_alert,sibling_alert)
             stale=None;self.poll()
@@ -170,6 +170,44 @@ class FollowupCreate(DashboardPollWebKit):
         self.assertEqual(self.srv.assistant.store.followup_receipt(f["id"]),terminal)
         self.assertEqual(self.srv.assistant.store.alerts(),[sibling_alert])
         self.assertEqual(len(self.srv.assistant.store.followups()),2)
+
+    def test_identically_reentered_draft_survives_read_only_reconciliation(self):
+        # Two editing acts can have the same title, text and time (templates,
+        # recurring work). A READ of the old create cannot consume a later edit.
+        self.fill();writes=[];reads=[]
+        original=Handler.reply
+        def reply(handler,status,body,html=False):
+            if handler.server is self.srv:
+                if handler.command=="POST" and handler.path==ROUTE and status==200:
+                    writes.append(body);handler.connection.shutdown(socket.SHUT_RDWR)
+                    handler.close_connection=True;return
+                if handler.command=="GET" and handler.path.startswith(ROUTE+"/") and status==200:
+                    reads.append(handler.path)
+            return original(handler,status,body,html)
+        with patch.object(Handler,"reply",reply):
+            self.submit()
+            self.b.expect("document.querySelector('#notice').textContent.includes('跟进保存未确认')&&"
+                          "!document.querySelector('#followupForm button').disabled","lost create not flagged")
+            f=writes[0]["followup"];self.pointer(f)
+            # Explicitly clear and repaste the user's template before
+            # pressing the read-only recovery control. These are normal WebKit
+            # editor commands that emit input, not mutations of receipt state.
+            self.b.act("const f=document.getElementById('followStep');f.focus();f.select();"
+                       "document.execCommand('delete');document.execCommand('insertText',false,"+
+                       json.dumps(STEP)+");f.setSelectionRange(2,5)")
+            self.fields(TEXT,STEP,TIME)
+            self.check()
+            self.b.expect("document.querySelector('#followupReviewPending').hidden&&"
+                          "document.querySelector('#notice').textContent.includes('已按原编号核对')",
+                          "read-only reconciliation did not settle the old create")
+            self.fields(TEXT,STEP,TIME)
+            self.b.expect("$('followStep').selectionStart===2&&$('followStep').selectionEnd===5&&"
+                          "$('notice').textContent.includes('尚未提交')",
+                          "replacement draft or its selection was consumed by the old receipt")
+        self.assertEqual(len(writes),1)
+        self.assertEqual(reads,[ROUTE+"/"+f["id"]+"/epoch/"+self.srv.assistant._memory_create_epoch])
+        self.assertEqual(self.srv.assistant.store.followups(),[f])
+        self.assertEqual(self.srv.assistant.store.reminders(),[writes[0]["reminder"]])
 
     def test_untimed_lost_exact_read_and_explicit_distinct_new_create(self):
         self.fill(time="");writes=[];reads=[]
@@ -270,7 +308,8 @@ class FollowupCreate(DashboardPollWebKit):
 
 if __name__=="__main__":
     private_display()
-    names=("test_timed_lost_reload_pending_link_stale_exact_terminal_and_sibling_alert",
+    names=("test_identically_reentered_draft_survives_read_only_reconciliation",
+           "test_timed_lost_reload_pending_link_stale_exact_terminal_and_sibling_alert",
            "test_untimed_lost_exact_read_and_explicit_distinct_new_create",
            "test_missing_after_reload_only_read_then_abandon_new_timed_request",
            "test_late_long_linked_body_releases_pair_without_overwriting_new_editor")

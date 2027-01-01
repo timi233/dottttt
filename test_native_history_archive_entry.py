@@ -215,6 +215,40 @@ class NativeArchiveUITest(unittest.TestCase):
         self.assertEqual(self.events, [])
         self.click(viewer, "关闭")
 
+    def test_readonly_archive_keyboard_selection_starts_at_visible_title(self):
+        title = "归档核对样例"
+        message = "\n".join(f"合成记录 {n:03d}" for n in range(80))
+        write_archive(self.path, encode_history(title, (("user", message),)))
+        original_bytes = self.path.read_bytes()
+        self.app.compose.insert("1.0", "保留草稿")
+        with patch("tkinter.filedialog.askopenfilename", return_value=str(self.path)), \
+                patch.object(self.app.api, "request", wraps=self.app.api.request) as request:
+            self.entry.menu.invoke(1)
+            viewer = self.entry.viewer
+            box, = [w for w in self.descendants(viewer) if w.winfo_class() == "Text"]
+            viewer.geometry("400x280")
+            self.root.update()
+            viewer.focus_force()
+            box.focus_set()
+            self.root.update()
+            self.assertIs(viewer.focus_get(), box)
+            self.assertEqual(box.yview()[0], 0)
+            self.assertLess(box.yview()[1], 1)
+            box.event_generate("<Shift-Right>")
+            self.root.update()
+            selection = box.tag_ranges("sel")
+            self.assertEqual(box.get(*selection) if selection else "", title[0],
+                             (box.index("insert"), box.yview()))
+            self.assertEqual(box.yview()[0], 0)
+            self.assertEqual(box.cget("state"), "disabled")
+            box.event_generate("<Escape>")
+            self.root.update()
+            self.assertFalse(viewer.winfo_exists())
+            self.assertEqual(request.call_count, 0)
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), "保留草稿")
+        self.assertEqual(self.path.read_bytes(), original_bytes)
+        self.assertEqual(self.events, [])
+
     def test_desktop_close_during_save_chooser_retires_callbacks(self):
         def shutdown(**_):
             self.entry.close()

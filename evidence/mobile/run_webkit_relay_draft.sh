@@ -19,6 +19,7 @@ case "${1:-relay-draft}" in
   phone-long-reply-jump) module=evidence.mobile.test_phone_long_reply_jump_webkit ;;
   phone-reference-reading) module=evidence.mobile.test_phone_reference_reading_webkit ;;
   phone-connection-layout) module=evidence.mobile.test_phone_connection_layout_webkit ;;
+  pair-install-readiness) module=evidence.mobile.test_pair_install_readiness_webkit ;;
   pair-text-size) module=evidence.mobile.test_pair_text_size_webkit ;;
   phone-attachment-selection-error) module=evidence.mobile.test_phone_selection_error_webkit ;;
   phone-invalid-character) module=evidence.mobile.test_phone_invalid_character_webkit ;;
@@ -38,6 +39,7 @@ case "${1:-relay-draft}" in
   manual-relation-exact-keys) module=evidence.browser.check_manual_relation_exact_keys_webkit; fixture_python="$(type -P python3)" ;;
   workbench-full-instruction) module=evidence.browser.check_workbench_full_instruction_webkit ;;
   word-refinement-exact-label) module=evidence.browser.check_word_refinement_exact_label_webkit ;;
+  word-refinement-pasted-pair) module=evidence.browser.check_word_refinement_pasted_pair_webkit ;;
   workbench-word-draft-return) module=evidence.browser.check_workbench_word_draft_return_webkit ;;
   workbench-word-withheld-focus) module=evidence.browser.check_workbench_word_withheld_focus_webkit ;;
   workbench-unanswered-history) module=evidence.browser.check_workbench_unanswered_history_webkit ;;

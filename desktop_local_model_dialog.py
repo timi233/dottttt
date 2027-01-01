@@ -315,6 +315,8 @@ class LocalModelDialog:
             self.layout.labels.append(widget)
             if var is self.detail:
                 self._format_result = widget
+            else:
+                self._service_result = widget
         actions = self.layout.footer
         self.check_button = ttk.Button(actions, text="仅检查设置", command=self.check, width=0)
         self.test_button = ttk.Button(actions, text="测试连接", command=self.test_connection,
@@ -365,6 +367,11 @@ class LocalModelDialog:
         if self._applied or reviewed is None or not self.service_check.start(reviewed):
             return
         self._render_service_check()
+        # Only this explicit action moves focus to its outcome. The footer is
+        # fixed, so neither the pending state nor a correction hint would
+        # otherwise be visible when the form is scrolled up.
+        self._service_result.focus_set()
+        self.layout._queue_reveal()
         if self.service_check.busy:
             self._probe_job = self.window.after(60, self._poll_service_check)
 

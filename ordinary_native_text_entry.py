@@ -791,6 +791,8 @@ class NativeHistoryArchiveEntry:
         for role, message in messages:
             text.insert("end", ("用户" if role == "user" else "助手") + "\n", "heading")
             text.insert("end", message + "\n\n", "body")
+        # Start keyboard reading at the same title that is visible on opening.
+        text.mark_set("insert", "1.0")
         text.configure(state="disabled")
         text.yview_moveto(0)
         win.grab_set()

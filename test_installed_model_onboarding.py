@@ -3,6 +3,7 @@ import gc
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic
 import tkinter as tk
 from tkinter import font
@@ -16,7 +17,7 @@ import windows_launcher as launcher
 
 
 class InstalledModelOnboarding(TestCase):
-    def exercise(self, *, ordinary, rejected_profile=False):
+    def exercise(self, *, ordinary, rejected_profile=False, connection_result=None):
         try:
             root = tk.Tk()
         except tk.TclError:
@@ -71,6 +72,49 @@ class InstalledModelOnboarding(TestCase):
                         self.assertTrue(dialog.save_button.instate(["disabled"]))
                     else:
                         self.assertTrue(dialog.save_button.instate(["!disabled"]))
+                    if connection_result:
+                        # A first-time user can test from the fixed footer even
+                        # while reading the instructions at the top of the form.
+                        from desktop_local_model_probe import ModelAvailability
+                        release = Event()
+                        def finish(*args, **kw):
+                            if not release.wait(4):
+                                raise AssertionError("fixture did not release the model-list reply")
+                            return ModelAvailability.UNREACHABLE
+                        provider_probe.side_effect = finish
+                        w = dialog.window
+                        w.geometry("460x340")
+                        w.update()
+                        dialog.test_button.focus_force()
+                        dialog.layout.canvas.yview_moveto(0)
+                        w.update()
+                        dialog.test_button.event_generate("<Key-space>")
+                        try:
+                            w.update()
+                            if connection_result == "moved":
+                                # The user goes back to their model name while
+                                # a list check is pending. Its async completion
+                                # must never move focus back to the result.
+                                dialog.name_field.focus_set()
+                                w.update()
+                        finally:
+                            release.set()
+                        while dialog.service_check.state is not ModelAvailability.UNREACHABLE:
+                            self.assertLess(monotonic(), end, "list check did not finish")
+                            w.update()
+                        w.update()
+                        self.assertIn("检查端口", dialog.service_detail.get())
+                        result, = (label for label in dialog.layout.labels
+                                   if str(label.cget("textvariable")) == str(dialog.service_detail))
+                        if connection_result == "moved":
+                            target = dialog.name_field
+                            self.assertIs(w.focus_get(), target)
+                        else:
+                            target = result
+                        x = target.winfo_rootx() + target.winfo_width() // 2
+                        for y in (target.winfo_rooty()+1, target.winfo_rooty()+target.winfo_height()-2):
+                            self.assertIs(w.winfo_containing(x, y), target,
+                                          "the recovery hint or the user's chosen field is offscreen")
                     view.close_model_setup()
                     self.assertEqual(view.compose.get("1.0", "end-1c"), "这是一条尚未发送的草稿")
                     self.assertEqual(prefs.load(), before)
@@ -108,7 +152,11 @@ class InstalledModelOnboarding(TestCase):
                     root.after(20, inspect)
                     launcher.run_gui(port, root=root, model_setup=setup,
                                      phone_setup_context=(lambda *_: None) if ordinary else None)
-                    provider_probe.assert_not_called()
+                    self.assertEqual(failures, [])
+                    if connection_result:
+                        provider_probe.assert_called_once()
+                    else:
+                        provider_probe.assert_not_called()
                     inference.assert_not_called()
                     save.assert_not_called()
                 self.assertEqual(failures, [])
@@ -135,3 +183,9 @@ class InstalledModelOnboarding(TestCase):
 
     def test_separate_mode_without_setup_has_no_dead_end_instruction(self):
         self.exercise(ordinary=False)
+
+    def test_first_run_connection_failure_is_readable_from_fixed_footer(self):
+        self.exercise(ordinary=True, connection_result="reading")
+
+    def test_connection_result_does_not_steal_focus_after_user_moves(self):
+        self.exercise(ordinary=True, connection_result="moved")

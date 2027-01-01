@@ -162,7 +162,7 @@ jobs:
         id: staged
         shell: pwsh
         run: |
-          python -B -m unittest -v windows.test_installer_identity
+          python -B -m unittest -v windows.test_installer_identity windows.test_received_installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $before = python -IB windows/installer_identity.py stage --commit "$env:GITHUB_SHA"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

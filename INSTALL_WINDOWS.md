@@ -30,6 +30,18 @@ if ($LASTEXITCODE -ne 0) { throw "安装包与本次验收不一致" }
 
 暂存目录只允许原名安装包和 `installer.json`，已存在的目录不会被覆盖。记录绑定完整提交号、Inno 配置版本、字节数和本次 SHA-256。后验核对用测试前单独保存的摘要比对原件和副本，不信任单独附带的清单。哈希相同仅说明此次核对的字节一致，不证明二进制可重复构建、已签名或通过实机验收；此过程不会发布产物。
 
+### 独立验收人员：只检查已经收到的研发副本
+
+构建方先完成上面的原件和副本核对，在可信构建侧独立保存提交号、安装包 SHA-256 和**原始清单文件字节**的 SHA-256。清单摘要可在构建侧用 `(Get-FileHash -LiteralPath "windows-output\qa-$commit\installer.json" -Algorithm SHA256).Hash.ToLowerInvariant()` 取得。接收方从独立可信记录取得这三项，不要从收到的 EXE 或随附清单现场算出“预期值”。缺任一项就停止。仓库不会自动传输安装包；这一步不授权分发。
+
+如果已获准取得研发副本，将其保存在本地固定、无人改动的独立目录。接收方不需要原构建目录，无须把 EXE 安装或运行。用**独立可信来源**的核对脚本执行（不是运行接收目录内的脚本）：
+
+```powershell
+python -IB windows/verify_received_installer.py "C:\QA\qa-$commit" --commit $commit --expected-installer-sha256 $installerPin --expected-manifest-sha256 $manifestPin
+```
+
+只有输出 `received_copy_matches_supplied_pins` 才说明两份文件与独立记录的字节相符；它不证明源码生成关系、签名、安装安全、正式发行或实机验收。不能用它代替构建端的原件与副本比较，也不能替代两个已安装候选的升级回退验证。
+
 ## 使用
 
 1. 只在独立验收环境，运行本次已核对来源及摘要的 `Dottttt-Setup-x64.exe` 完成安装。默认安装位置是当前用户的 `%LOCALAPPDATA%\Programs\Dottttt`。没有可信候选包、系统拒绝运行或安装未确认成功时请停止，不要关闭系统保护。从开始菜单启动「Dottttt」。
