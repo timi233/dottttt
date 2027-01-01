@@ -1,9 +1,11 @@
 """Real loopback TLS with synthetic owners; never call a model or connect a phone."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from http.client import RemoteDisconnected
 from threading import Event
 from time import time_ns
 from unittest import TestCase, skipUnless
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from mobile_first_party_host import (
@@ -31,6 +33,39 @@ def _assert_initial_history_grant(case, controls, phone):
     case.assertTrue(permitted, detail)
 
 
+class _ReadHandoff:
+    """Test-only observations: no payload, identifiers, clock reads or extra requests."""
+    def __init__(self, ready, release, original):
+        self.ready, self.release, self.original = ready, release, original
+        self.phase = "before-gate"
+
+    def __call__(self, sock, target, reply, body):
+        if target != HISTORY_READ_ROUTE or reply.status != 200:
+            return self.original(sock, target, reply, body)
+        self.phase = "waiting-for-release"
+        self.ready.set()
+        if not self.release.wait(3):
+            self.phase = "release-wait-expired"
+            raise AssertionError("test egress handoff timed out")
+        self.phase = "original-emit-entered"
+        try:
+            result = self.original(sock, target, reply, body)
+        except Exception:
+            self.phase = "original-emit-raised"
+            raise
+        self.phase = "original-emit-returned"
+        return result
+
+    @contextmanager
+    def observe_disconnect(self):
+        try:
+            yield
+        except RemoteDisconnected as exc:
+            # Last observed phase only: a return does not establish delivery.
+            exc.add_note("synthetic history handoff at client disconnect: " + self.phase)
+            raise
+
+
 @skipUnless(wire.OPENSSL, "synthetic first-party TLS requires OpenSSL")
 class HistoryViewEgress(TestCase):
     setUp = wire.NativeHistoryHostTest.setUp
@@ -54,13 +89,7 @@ class HistoryViewEgress(TestCase):
     def test_revocation_after_materialization_before_actual_tls_egress(self):
         host, phone, cookie, proof = self.prepare()
         ready, release = Event(), Event()
-        original = host._server._emit
-        def gated(sock, target, reply, body):
-            if target == HISTORY_READ_ROUTE and reply.status == 200:
-                ready.set()
-                if not release.wait(3):
-                    raise AssertionError("test egress handoff timed out")
-            return original(sock, target, reply, body)
+        gated = _ReadHandoff(ready, release, host._server._emit)
         with patch.object(host._server, "_emit", gated), ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(self.post, host, HISTORY_READ_ROUTE, {}, cookie=cookie, extra={HISTORY_READ_HEADER:proof})
             try:
@@ -70,7 +99,8 @@ class HistoryViewEgress(TestCase):
                 self.assertTrue(port.grant(phone, confirmed=True, _shown=port.snapshot(phone)))
             finally:
                 release.set()
-            self.assertEqual(future.result(timeout=4), (403, {"status":"denied"}, None))
+            with gated.observe_disconnect():
+                self.assertEqual(future.result(timeout=4), (403, {"status":"denied"}, None))
 
     def test_source_change_withdraws_bootstrap_and_content_then_owner_can_revoke(self):
         host, phone, cookie, proof = self.prepare()
@@ -122,3 +152,35 @@ class PreparationDiagnostic(TestCase):
             self.assertTrue(str(raised.exception).endswith("before bootstrap; preview=" + expected))
             self.assertNotIn("private-sentinel", str(raised.exception))
             self.assertEqual(calls, [("snapshot", phone), ("grant", phone, True, shown)])
+
+class HandoffDiagnostic(TestCase):
+    def test_disconnect_preserves_type_and_distinguishes_failure_from_return(self):
+        # No socket, auth or response contents. Worker and client failures stay failures.
+        for expired, raises, expected in ((True, False, "release-wait-expired"),
+                                          (False, True, "original-emit-raised"),
+                                          (False, False, "original-emit-returned")):
+            with self.subTest(expected=expected):
+                ready, release, emit = Mock(), Mock(), Mock()
+                release.wait.return_value = not expired
+                if raises:
+                    emit.side_effect = OSError("synthetic server exception")
+                gate = _ReadHandoff(ready, release, emit)
+                args = (object(), HISTORY_READ_ROUTE, Mock(status=200), object())
+                if expired or raises:
+                    with self.assertRaises(AssertionError if expired else OSError) as worker:
+                        gate(*args)
+                    if raises:
+                        self.assertIs(worker.exception, emit.side_effect)
+                else:
+                    self.assertIs(gate(*args), emit.return_value)
+                ready.set.assert_called_once_with()
+                release.wait.assert_called_once_with(3)
+                if expired:
+                    emit.assert_not_called()
+                else:
+                    emit.assert_called_once_with(*args)
+                disconnect = RemoteDisconnected("synthetic client exception")
+                with self.assertRaises(RemoteDisconnected) as client, gate.observe_disconnect():
+                    raise disconnect
+                self.assertIs(client.exception, disconnect)
+                self.assertEqual(disconnect.__notes__, ["synthetic history handoff at client disconnect: " + expected])
