@@ -625,8 +625,7 @@ class Desktop:
         search = ttk.Frame(left)
         search.pack(fill="x", pady=(4, 0))
         self.find_query = tk.StringVar(master=root)
-        self.find_entry = ttk.Entry(search, width=10, textvariable=self.find_query,
-                                    validate="key", validatecommand=(search.register(lambda v: len(v) <= 128), "%P"))
+        self.find_entry = ttk.Entry(search, width=10, textvariable=self.find_query)
         self.find_entry.pack(side="left", fill="x", expand=True)
         self.find_next = ttk.Button(search, text="下一项", width=-1, command=self._find_task)
         self.find_next.pack(side="left", padx=(3, 0))
@@ -635,6 +634,7 @@ class Desktop:
         self._find_index = {}
         self._find_progress = {}
         self._find_matches = ()
+        self._find_excess = 0
         self.find_next.state(["disabled"])
         trace = self.find_query.trace_add("write", lambda *_: self._update_task_find())
         self.find_entry.bind("<Destroy>", lambda _: self.find_query.trace_remove("write", trace))
@@ -1083,14 +1083,21 @@ class Desktop:
                         lambda: self.api.download_workbook(task_id, index, expected_digest), save)
 
     def _update_task_find(self):
-        words = unicodedata.normalize("NFKC", self.find_query.get()).casefold().split()
+        raw = self.find_query.get()
+        # Match the ordinary task instruction limit in Unicode code points.
+        # Keep an overlong paste editable; never run a prefix or a stale match.
+        self._find_excess = max(0, len(raw) - 8192)
+        words = () if self._find_excess else tuple(dict.fromkeys(
+            unicodedata.normalize("NFKC", raw).casefold().split()))
         self._find_matches = tuple(i for i, text in self._find_index.items()
-                                   if words and all(w in text or w == self._find_progress.get(i) for w in words))
+                                   if all(w in text or w == self._find_progress.get(i) for w in words)) if words else ()
         self._show_find_count()
 
     def _show_find_count(self):
         matches = self._find_matches
-        if self.selected in matches:
+        if self._find_excess:
+            message = f"超出 {self._find_excess} 字，最多 8192 字"
+        elif self.selected in matches:
             message = f"第 {matches.index(self.selected) + 1}/{len(matches)} 项"
         elif self.find_query.get().strip():
             message = f"{len(matches)} 项匹配"

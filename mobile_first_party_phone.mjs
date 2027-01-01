@@ -1521,6 +1521,18 @@ function mountHistoryReader() {
       schedule(op,{thread:grant.thread,scope:grant.scope,until:grant.until,limit:Math.min(grant.limit,now.limit)});
     } catch { if (active(op)) close(offlineText); }
   }
+  // The focused transcript is an independent reading surface. Native page
+  // Select All otherwise includes unrelated panels and the composer. Select
+  // only the rows already displayed; copying is still a separate user action.
+  list.addEventListener('keydown', event => {
+    if (list.hidden || event.target !== list || document.activeElement !== list || event.defaultPrevented ||
+        event.isComposing || event.key.toLowerCase() !== 'a' || event.altKey || event.shiftKey ||
+        event.ctrlKey === event.metaKey) return;
+    const selection = window.getSelection();
+    if (!selection) return;
+    event.preventDefault();
+    selection.selectAllChildren(list);
+  });
   action.addEventListener('click', () => {if (owner) close(); else void open();});
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) close(!list.hidden ? background : idle);

@@ -140,6 +140,12 @@ EN_CADENCE_CLAUSE = re.compile(
     r"(?:(?:other|[0-9]{1,3}|one|two|three|four|five|six|seven)\s+)?"
     r"(?:(?:business|working)\s+)?(?:days?|weeks?|months?|years?|weekdays?)"
     r"\s*(?=[,，;；。.！？!?？]|$)", re.I)
+# “核对每日交接表” names the object of the reminder, not when to send
+# it. Mask only the adjective in this narrow verb + document grammar
+# during cadence checks; the original task/next step is always retained.
+CADENCE_DOCUMENT = re.compile(
+    r"(?P<prefix>(?:核对|整理|检查|归档|阅读|更新)\s*(?:(?:这|那)[份张本]|该)?\s*)"
+    r"(?:每日|每天|每周|每月|每年)(?=\s*的?\s*(?:交接表|检查表|对账单|报表|清单|台账))")
 OTHER_TZ = re.compile(r"(?:北京|上海|济南|伦敦|东京|纽约|洛杉矶|英国|美国|欧洲|当地|格林尼治)时间|"
                       r"时区|[东西][一二三四五六七八九十0-9]+区|GMT|UTC|PST|EST|CST|Z(?=\s|$)", re.I)
 UNCERTAIN_SUFFIX = ("左右", "前", "后", "之前", "之后", "以前", "以后", "多", "或", "还是", "~", "～", "-", "－", ":", "：")
@@ -465,6 +471,13 @@ def _rule_zone(tz):
     return None
 
 
+def _has_cadence(text, *, rule_in_task=False):
+    scope = CADENCE_DOCUMENT.sub(r"\g<prefix>", text)
+    return ((rule_in_task and RULE_CADENCE.search(scope) is not None) or
+            any(rule.search(scope) for rule in (RECURRENCE, CADENCE_CLAUSE, QUALIFIED_CADENCE,
+                                                MEASURED_CADENCE_CLAUSE, EN_CADENCE_CLAUSE)))
+
+
 def _recurring_rule_preview(text, tz):
     """Read-only handoff into the existing rule form, not a proposal or grant."""
     reminder = REMINDER.match(text)
@@ -495,10 +508,8 @@ def _recurring_rule_preview(text, tz):
     # Never quietly strip unsupported scope qualifiers from user text, or
     # turn a compound instruction into one indefinitely repeated rule.
     if (not tail or len(tail) > 160 or not tail.isprintable()
-            or any(pattern.search(tail) for pattern in (
-                REMINDER, FOLLOWUP, OTHER_TZ, RECURRENCE, RULE_CADENCE, CADENCE_CLAUSE,
-                QUALIFIED_CADENCE, MEASURED_CADENCE_CLAUSE, EN_CADENCE_CLAUSE,
-                RULE_TASK_CONSTRAINT))):
+            or _has_cadence(tail, rule_in_task=True)
+            or any(pattern.search(tail) for pattern in (REMINDER, FOLLOWUP, OTHER_TZ, RULE_TASK_CONSTRAINT))):
         return None
     hour, minute, reason = _clock_values(clock, colon, period[0] if period else "", meridiem=meridiem)
     if reason:
@@ -780,8 +791,7 @@ def propose(text, *, now, tz):
         # reminder's head. An interval noun phrase inside a task remains text.
         reminder_head = REMINDER.match(clean)
         direct_cadence = RULE_CADENCE.match(clean[reminder_head.end():].strip(SEP) if reminder_head else clean)
-        if direct_cadence or any(rule.search(clean) for rule in (
-                RECURRENCE, CADENCE_CLAUSE, QUALIFIED_CADENCE, MEASURED_CADENCE_CLAUSE, EN_CADENCE_CLAUSE)):
+        if direct_cadence or _has_cadence(clean):
             if not head and not OTHER_TZ.search(clean):
                 preview = _recurring_rule_preview(clean, tz)
                 if preview is not None:

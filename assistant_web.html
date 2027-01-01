@@ -124,7 +124,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <h4 id="chatResumeTitle" tabindex="-1">继续上传原附件</h4>
 <p id="chatResumeInstruction" class="wrap"></p>
 <p id="chatResumeCount" class="meta"></p>
-<p class="meta">按下面顺序重选还缺的原文件，可分次选择。只核对原件，不新建任务。切换会话会清除本页待选内容。</p>
+<p class="meta">只需重选清单中还缺的原文件，可分次选择，顺序不限。只核对原件，不新建任务。切换会话会清除本页待选内容。</p>
 <ol id="chatResumeMissing" class="resume-files"></ol>
 <input id="chatResumePicker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log,.xlsx,.docx" hidden>
 <div class="line"><button id="chatResumeAdd" type="button" class="quiet">选择缺少的附件</button>
@@ -1223,6 +1223,7 @@ function addInlineReceivedManifest(row,item,receipt,proof){
 }
 function drawLinkedTasks(){
  const list=$('linkedTaskList'),focused=list.contains(document.activeElement)?document.activeElement:null;
+ const focusedResume=focused?.dataset.continueBatch;
  const focusedHref=focused?.tagName==='A'&&/^\/#task=[a-f0-9]{32}$/.test(focused.getAttribute('href')||'')?focused.getAttribute('href'):null;
  const focusedEvidence=(focused?.matches('.inline-task-result,[data-inline-word-delivery],[data-inline-word-return],[data-inline-xlsx-open],[data-inline-word-open],[data-inline-relation-open],[data-inline-relation-compare-open],[data-inline-relation-followup-open],.inline-xlsx-value,.inline-xlsx-close')||focused?.closest('.inline-relation-followup,[data-inline-receipt]'))?focused.closest('[data-inline-batch]')?.dataset.inlineBatch:null;
  // Preserve a reader's actual DOM node only for a fully revalidated,
@@ -1325,6 +1326,13 @@ function drawLinkedTasks(){
  }else if(focusedHref){
   const replacement=Array.from(list.querySelectorAll('a')).find(link=>link.getAttribute('href')===focusedHref);
   replacement?.focus({preventScroll:true});
+ }else if(isTaskId(focusedResume)){
+  // A sibling's arrival redraws collecting cards with fresh callbacks. Restore
+  // only the exact original batch's live control; if it has already finished,
+  // let the reader inspect its result. Never open the chooser on a refresh.
+  const row=list.querySelector('[data-inline-batch="'+focusedResume+'"]');
+  (row?.querySelector('[data-continue-batch]:not(:disabled)')||
+   row?.querySelector('.inline-task-result')||row?.querySelector('a'))?.focus({preventScroll:true});
  }else if(isTaskId(focusedEvidence)){
   const row=list.querySelector('[data-inline-batch="'+focusedEvidence+'"]');
   (row?.querySelector('.inline-task-result')||row?.querySelector('a'))?.focus({preventScroll:true});

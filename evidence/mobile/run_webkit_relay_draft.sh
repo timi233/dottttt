@@ -33,7 +33,9 @@ case "${1:-relay-draft}" in
   phone-preferred-text-size) module=evidence.mobile.test_phone_preferred_text_size_webkit ;;
   recent-history-position) module=evidence.mobile.test_phone_recent_history_position_webkit ;;
   phone-history-speaker) module=evidence.mobile.test_phone_history_speaker_webkit ;;
+  phone-history-selection) module=evidence.mobile.test_phone_history_selection_webkit ;;
   resume-selection-correction) module=evidence.browser.check_resume_selection_correction_webkit ;;
+  chat-resume-action-focus) module=evidence.browser.check_chat_resume_action_focus_webkit ;;
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
   workbench-source-reading-intent) module=evidence.browser.check_workbench_source_reading_intent_webkit ;;
   workbench-source-locator-handoff) module=evidence.browser.check_workbench_source_locator_handoff_webkit ;;
@@ -43,6 +45,7 @@ case "${1:-relay-draft}" in
   workbench-full-instruction) module=evidence.browser.check_workbench_full_instruction_webkit ;;
   word-refinement-exact-label) module=evidence.browser.check_word_refinement_exact_label_webkit ;;
   word-refinement-quoted-label) module=evidence.browser.check_word_refinement_quoted_label_webkit ;;
+  word-preview-field-correction) module=evidence.browser.check_word_preview_field_correction_webkit ;;
   word-refinement-pasted-pair) module=evidence.browser.check_word_refinement_pasted_pair_webkit ;;
   workbench-word-draft-return) module=evidence.browser.check_workbench_word_draft_return_webkit ;;
   workbench-word-withheld-focus) module=evidence.browser.check_workbench_word_withheld_focus_webkit ;;

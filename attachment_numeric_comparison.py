@@ -19,6 +19,15 @@ _EN = re.compile(
     rf"(?P<edge>lowest|highest) (?:(?:numeric )?value (?:for|of) )?(?P<field>{_NAT_QUOTED.pattern})",
     re.I | re.ASCII,
 )
+# Cheap/expensive describes the one printed price, not a recommendation or
+# the total cost of ownership. No implied discount, tax, or exchange rate.
+_PRICE_FIELDS = ("报价", "单价", "总价")
+_PRICE_FIELD = "|".join(_PRICE_FIELDS)
+_PRICE_QUESTION = re.compile(
+    rf"(?:请问[，, ]*)?(?:{_ZH_FILES}[里中][，, ]*)?哪(?:一)?份(?:附件|文件)的"
+    rf"(?:「(?P<quoted>{_PRICE_FIELD})」|(?P<plain>{_PRICE_FIELD}))"
+    r"(?P<edge>最便宜|最贵)[？?]?",
+)
 # Shortest/longest applies only to an explicitly named duration, not a date,
 # a deadline, a best supplier, or a period inferred from two dates.
 _DURATION_FIELD = r"交货周期|交付周期|交货时长|交付时长|工期"
@@ -79,9 +88,10 @@ _CARDINAL_UNITS = {"人数": _PEOPLE_UNITS, "headcount": _PEOPLE_UNITS,
 
 # Exact field names only. Do not mistake a rate/weight derived from a
 # monetary value (e.g. 金额增长率) for a monetary value itself.
-_MONEY_FIELDS = frozenset(("金额", "总金额", "合同金额", "发票金额", "含税金额",
+_MONEY_FIELDS = frozenset((*_PRICE_FIELDS, "金额", "总金额", "合同金额", "发票金额", "含税金额",
                            "未税金额", "付款金额", "应付金额", "实付金额"))
 _MONEY_SUFFIXES = frozenset((None, "元", "万元", "RMB", *_ISO_CODES))
+_PRICE_CURRENCIES = frozenset((*_ISO_CODES, "RMB", "€"))
 
 
 def _rank_dimension_problem(field, number, units):
@@ -201,6 +211,9 @@ class NumericComparison(EvidencePacket):
         text = instruction.strip(" \t\r\n\u3000")
         if len(text) > 256 or _unsafe(text):
             return None
+        if match := _PRICE_QUESTION.fullmatch(text):
+            return cls(match["plain"] or match["quoted"], _source_count(match["count"]),
+                       match["edge"] == "最贵", explicit_price=True)
         if match := _DURATION_QUESTION.fullmatch(text):
             return cls(match["plain"] or match["quoted"], _source_count(match["count"]),
                        match["edge"] == "最长", duration=True)
@@ -226,7 +239,7 @@ class NumericComparison(EvidencePacket):
                 raise ValueError(_HELP) from None
         return None
 
-    def __init__(self, field, source_count, highest, *, duration=False):
+    def __init__(self, field, source_count, highest, *, duration=False, explicit_price=False):
         super().__init__(field, source_count)
         folded = field.casefold()
         if (folded in _RESERVED or "版本" in field or "日期" in field
@@ -234,6 +247,14 @@ class NumericComparison(EvidencePacket):
             raise ValueError(_HELP)
         self.highest = highest
         self.duration = duration
+        self.explicit_price = explicit_price
+
+    def dimension_problem(self, number, units):
+        if problem := _rank_dimension_problem(self.field, number, units):
+            return problem
+        if self.explicit_price and not _PRICE_CURRENCIES.intersection(units):
+            return "比价需要原件标明明确币种；不根据符号、文件名或未标注的数字猜测。"
+        return None
 
     def quantity(self, value):
         if not self.duration:
@@ -278,7 +299,7 @@ class NumericComparison(EvidencePacket):
                 problems.append(f"{why} · {hit.reference()}\nSHA-256：{hit.digest}")
                 continue
             number, units = parsed
-            if reason := _rank_dimension_problem(self.field, number, units):
+            if reason := self.dimension_problem(number, units):
                 problems.append(f"{hit.reference()}：{reason}\nSHA-256：{row.sha256}")
             records.append((row, number, units))
 
