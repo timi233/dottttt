@@ -1431,7 +1431,7 @@ function moveChatComposer(thread,bindNew=false,keepPreedit=false){
   const field=$('prompt');
   unboundDraft.raw=field.value;
   unboundDraft.range=field.value?{start:field.selectionStart,end:field.selectionEnd,
-   direction:field.selectionDirection,epoch:state.memory_create_epoch}:null;
+   direction:field.selectionDirection,top:field.scrollTop,epoch:state.memory_create_epoch}:null;
   unboundDraft.choiceRequired=state.autoCreateUnconfirmed===true;
   unboundDraft.atomicAbandoned=state.firstOfflineAbandoned===true;
  }
@@ -1448,12 +1448,14 @@ function moveChatComposer(thread,bindNew=false,keepPreedit=false){
   // Both ordinary drafts and editable staged-file instructions can have a
   // selected replacement (e.g. the field in a suggested question).
   // Parking a multiline edit must preserve what the next typed character
-  // will replace. Keep offsets in this tab only, beside the exact draft.
+  // will replace and where the reader was looking. Keep both in this tab
+  // only, beside the exact draft.
   if(text)parkedComposer.set(active,{text,start:prompt.selectionStart,end:prompt.selectionEnd,
-    direction:prompt.selectionDirection,epoch:state.memory_create_epoch});
+    direction:prompt.selectionDirection,top:prompt.scrollTop,epoch:state.memory_create_epoch});
   else parkedComposer.delete(active);
  }
  const next=chatFileDrafts.get(thread),parked=parkedComposer.get(thread);
+ let restoredTop=null;
  // The unassigned first draft follows its initial conversation. After a
  // conversation has been chosen, only drafts from that exact thread follow it.
  // An uncertain atomic first send belongs only to its derived conversation.
@@ -1464,18 +1466,21 @@ function moveChatComposer(thread,bindNew=false,keepPreedit=false){
   // A readback may have retired the original text while this draft was parked.
   // Restore an edit target only for nonempty text in this same page/service.
   const range=unboundDraft.range;
-  if(prompt.value&&range&&range.epoch===state.memory_create_epoch&&isTaskId(range.epoch))
-   prompt.setSelectionRange(range.start,range.end,range.direction);
+  if(prompt.value&&range&&range.epoch===state.memory_create_epoch&&isTaskId(range.epoch)){
+   prompt.setSelectionRange(range.start,range.end,range.direction);restoredTop=range.top;
+  }
   delete unboundDraft.range;
   if(unboundDraft.choiceRequired)state.autoCreateUnconfirmed=true;
   if(unboundDraft.atomicAbandoned)state.firstOfflineAbandoned=true;
  }else if(!keepPreedit){
   prompt.value=next?.attempt?.manifest.instruction??next?.text??parked?.text??unassigned;
   if(!next?.attempt&&parked&&parked.text===prompt.value&&parked.epoch===state.memory_create_epoch&&isTaskId(parked.epoch)&&
-     Number.isInteger(parked.start)&&Number.isInteger(parked.end))
-   prompt.setSelectionRange(parked.start,parked.end,parked.direction);
+     Number.isInteger(parked.start)&&Number.isInteger(parked.end)){
+   prompt.setSelectionRange(parked.start,parked.end,parked.direction);restoredTop=parked.top;
+  }
  }
  parkedComposer.delete(thread);
+ return restoredTop;
 }
 function retireActiveRelationFollowup(restore=false){activeRelationFollowup?.retire(restore)}
 function chatFileHelp(files){
@@ -2605,17 +2610,28 @@ $('newDraft').onclick=()=>{
 async function select(id,focus=false,source=null){
  if(sending||threadBusy)return;
  parkHistoryReader();clearIncomingJump();retiredHistoryThread=null;
- moveChatComposer(id);active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);resetTracked();resetLinkedTasks();draw();
+ const restoredTop=moveChatComposer(id);active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);resetTracked();resetLinkedTasks();draw();
  const rev=++historyVersion,readEpoch=state.memory_create_epoch,readGeneration=historySelectionGeneration;failedHistory=null;
  const current=()=>rev===historyVersion&&active===id&&state.memory_create_epoch===readEpoch&&
   readGeneration===historySelectionGeneration&&retiredHistoryThread!==id;
  $('historySyncStatus').textContent='';
  if(id){void loadProposals(id);void loadTracked(id);void loadLinkedTasks(id)}
- if(!id){msgList([]);if(focus&&!source)$('prompt').focus();return}
+ const restoreEditor=()=>{
+  const field=$('prompt'),restore=Number.isFinite(restoredTop);
+  if(focus&&!source){
+   // Focusing a textarea with preventScroll:false may reveal its caret
+   // asynchronously, overriding the parked reading position. Bring the
+   // editor into view without asking the engine to reveal its selection.
+   if(restore){field.focus({preventScroll:true});field.scrollIntoView({block:'nearest',inline:'nearest'})}
+   else field.focus();
+  }
+  if(restore)field.scrollTop=restoredTop;
+ };
+ if(!id){msgList([]);restoreEditor();return}
  $('messages').replaceChildren(tag('p','读取历史记录…','empty'));
  // Explicit conversation selection focuses its editor now, never when a
  // delayed history response arrives after the user moved elsewhere.
- if(focus&&!source)$('prompt').focus();
+ restoreEditor();
  try{const d=source??await api('/threads/'+encodeURIComponent(id));
  if(!current())return;msgList(Array.isArray(d.messages)?d.messages:[],true,readEpoch);
  if(!source)restoreHistoryReader(id,d.messages,readEpoch);
