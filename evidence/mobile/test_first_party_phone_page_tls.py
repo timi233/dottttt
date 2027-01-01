@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import ssl
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
 import unittest
@@ -89,6 +90,11 @@ class _StartupProbe:
 class Fixture(host._Fixture):
     # Chromium opens concurrent TLS sockets for scripts/styles. Do not block
     # the accept loop on a browser connection that has not handshaken yet.
+    # Keep concurrent dispatch, but let server_close join accepted workers.
+    # The inherited daemon mode otherwise leaves a pending ClientHello alive
+    # past fixture exit until this fixture's existing socket timeout expires.
+    daemon_threads = False
+
     def __init__(self, tls):
         self._pair_guard = Lock()
         self._pair_stages = []
@@ -1793,6 +1799,29 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                              [("user", host.LATE)])
             self.assertEqual(len(captured()), 1)
             self.no_leak(page, attempts)
+
+
+class PhoneTLSFixtureLifecycleTests(unittest.TestCase):
+    def test_close_drains_accepted_connection_waiting_for_client_hello(self):
+        # An accepted TCP connection need not have sent its TLS handshake.
+        # Keep the peer open through server close: the fixture, not cleanup of
+        # the caller's browser context, must retire its accepted worker.
+        entered, retired = Event(), Event()
+
+        class ObservedFixture(Fixture):
+            def process_request_thread(self, connection, address):
+                entered.set()
+                try:
+                    return super().process_request_thread(connection, address)
+                finally:
+                    retired.set()
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as peer:
+            with ObservedFixture(ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)) as wire:
+                peer.connect(wire.server_address)
+                wire.handle_request()
+                self.assertTrue(entered.wait(3), "TCP connection was not accepted")
+            self.assertTrue(retired.is_set(), "accepted TLS worker outlived its fixture")
 
 
 class PrePairDiagnosticsTests(unittest.TestCase):
