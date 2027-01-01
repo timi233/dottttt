@@ -77,6 +77,20 @@ class CorrectSlot(unittest.TestCase):
             b.pick(paths[:3])
             b.expect("!q('attachment-upload').hidden&&q('attachment-files').children.length===3", "three originals selected")
             b.expect("q('attachment-correction')?.getClientRects().length", "a user can correct just one of three files without starting over")
+            # The normal review (correction controls still closed) should
+            # let the reader distinguish two different same-name originals.
+            for width, height in ((320, 568), (390, 844)):
+                b.size(width, height)
+                caption = ui.read("""(()=>{
+                    const list=q('attachment-files'), id=list.getAttribute('aria-describedby'), hint=id&&q(id);
+                    return hint&&hint.getClientRects().length ? hint.innerText : '';
+                })()""", "visible duplicate-file cue beside the primary list")
+                self.assertIn("第 1 份：5 字节", caption,
+                              "both reviewed names are identical and no size is shown before opening corrections")
+                self.assertIn("第 2 份：6 字节", caption)
+                self.assertNotIn("第 3 份", caption, "unrelated original must not be marked as a matching name")
+                b.expect("!q('attachment-correction').open&&reads===0&&document.documentElement.scrollWidth<=innerWidth",
+                         "metadata only, readable at preferred text size without opening a picker")
             b.activate("#attachment-correction summary")
             # At large type a person can reach a removal choice after its
             # group instruction has scrolled away. The focused, visible button
@@ -104,6 +118,9 @@ class CorrectSlot(unittest.TestCase):
             b.activate("#attachment-remove-options button:nth-child(2)")
             b.expect("q('attachment-files').children.length===2&&!q('attachment-choose').hidden&&q('attachment-upload').hidden&&"
                      "document.activeElement===q('attachment-choose')&&reads===0&&d.value==='留给同一对话的草稿'", "only the selected slot removed")
+            b.expect("!q('attachment-files').hasAttribute('aria-describedby')&&"
+                     "q('attachment-same-name').hidden&&!q('attachment-same-name').textContent",
+                     "removing one of the matching pair clears the now-obsolete size cue")
             b.size(390,568)
             b.pick(paths[3:])
             b.act("previousChoice.click()")
@@ -117,6 +134,19 @@ class CorrectSlot(unittest.TestCase):
             b.activate("#attachment-cancel")
             b.expect("q('attachment-files').hidden&&q('attachment-correction').hidden&&"
                      "!q('attachment-remove-options').children.length&&d.value==='留给同一对话的草稿'","explicit all-cancel still clears only files")
+            # Equal name AND size is not identity. Selecting different bytes
+            # still retains separate originals; don't claim they can be told apart.
+            same = root / '4' / paths[0].name
+            same.parent.mkdir()
+            same.write_bytes(b'other')
+            b.pick([paths[0], same])
+            b.expect("q('attachment-files').children.length===2&&"
+                     "q('attachment-same-name').innerText.includes('第 2 份：5 字节')&&"
+                     "q('attachment-same-name').innerText.includes('仅凭这些信息无法区分')&&reads===0",
+                     "equal public metadata is not deduplicated or used to read originals")
+            b.activate("#attachment-cancel")
+            b.expect("q('attachment-same-name').hidden&&!q('attachment-same-name').textContent",
+                     "clearing selection also clears its ordinal/size information")
             self.assertFalse(any(route in (ATTACHMENT_UPLOAD_ROUTE,SEND_ROUTE) for route,_ in wire))
             self.assertEqual(self.counts(task),(0,0,1,0))
             self.assertEqual(calls(),())

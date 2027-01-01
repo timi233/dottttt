@@ -14,7 +14,7 @@ DATE = re.compile(
     rf"(?P<month>{DIGIT}{{1,2}})月(?P<day>{DIGIT}{{1,2}})[日号]"
     rf"|(?P<rel_month>本月|这个月|下个月|下月)\s*(?:的?最后一天|(?P<month_day>{DIGIT}{{1,2}})[日号])"
     r"|(?P<relative>大后天|后天|明天|明日|明早|明晚|今天|今日|今早|今晚)"
-    r"|(?P<week>本周|这周|下周|本星期|下星期)(?P<weekday>[一二三四五六日天])")
+    r"|(?P<week>本周|这周|下{1,2}周|本星期|下{1,2}星期)(?P<weekday>[一二三四五六日天])")
 WEEKDAY = "一二三四五六日"
 # Only a whole parenthetical day adjacent to the calendar/clock constrains
 # the date. A weekday in the actual task or its name is ordinary text.
@@ -41,6 +41,11 @@ CLOCK_ZONE = re.compile(
     r"(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)/[a-z0-9_+/-]+"
     r"|[+-][0-9]", re.I | re.ASCII)
 O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)(半|整|一刻(?:钟)?|三刻(?:钟)?|{NUMBER}分?)?")
+# A revision like “改到周五上午九点” names no week. Never keep the old
+# alarm and save this correction as task text. A noun directly qualified
+# by the clock (“改到周五九点的资料夹”) remains literal, as for dated clocks.
+UNSCOPED_WEEKDAY_TIME = re.compile(
+    rf"{_WEEKDAY_LABEL}\s*(?:(?:{PERIOD.pattern})\s*)?(?:{COLON.pattern}|{O_CLOCK.pattern}|(?=$))")
 # The scheduler's clock grammar is minute-granular. Match a seconds field
 # at the clock itself (not later in a task): “三点四十五秒” is 15:00:45
 # in an afternoon context, not 15:45 with “秒” left in the reminder.
@@ -208,6 +213,7 @@ REASONS = {
     "date_time_required": "请给出明确日期和几点，例如「明天下午 3 点」或「2027-01-03 09:30」。",
     "clock_ambiguous": "请说明上午或下午，或改用明确的 24 小时时间。",
     "date_invalid": "这个日期不存在，请核对日期。",
+    "weekday_scope_required": "改到哪一周？请写明本周、下周或下下周的星期和时刻；未按原时间安排。",
     "weekday_mismatch": "日期和括号中的星期不一致。请核对后重新给出日期和时间；未安排提醒。",
     "minute_precision_required": "这项提醒只能设到分钟，不会取整。请去掉秒数，明确选择要提醒的那一分钟；未安排提醒。",
     "clock_invalid": "这不是有效的时刻，请核对小时、分钟和上午／下午。",
@@ -271,7 +277,7 @@ def _day(token, today):
         offset, implied = RELATIVE[token["relative"]]
         return today + timedelta(days=offset), implied
     weekday = WEEKDAY.index(token["weekday"].replace("天", "日"))
-    return today + timedelta(days=weekday - today.weekday() + (7 if token["week"].startswith("下") else 0)), ""
+    return today + timedelta(days=weekday - today.weekday() + 7 * token["week"].count("下")), ""
 
 
 def _unique_local(naive, tz):
@@ -684,6 +690,12 @@ def _reminder(text, now, tz):
             # “改到一个半小时后” has no explicit anchor (now or the event).
             # Do not preserve the old alarm with the correction as task text.
             return _clarify("reminder", "single_time_required")
+        unscoped = UNSCOPED_WEEKDAY_TIME.match(when)
+        if unscoped:
+            rest = when[unscoped.end():].lstrip()
+            if not change["alarm"] and rest.startswith("的") and len(rest) > 1:
+                continue
+            return _clarify("reminder", "weekday_scope_required")
         dated = DATE.match(when)
         if not dated and not any(p.match(when) for p in (PERIOD, COLON, O_CLOCK)):
             if change["alarm"]:

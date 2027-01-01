@@ -83,6 +83,7 @@ case "${1:-relay-draft}" in
   chat-compose-identity) module=evidence.browser.check_chat_compose_identity_webkit ;;
   live-conversation) module=evidence.browser.check_live_conversation_webkit ;;
   history-check-overlap) module=evidence.browser.check_history_check_overlap_webkit ;;
+  desktop-transcript-selection) module=evidence.browser.check_transcript_selection_webkit ;;
   history-reader-return) module=evidence.browser.check_history_reader_return_webkit ;;
   history-arrival-jump) module=evidence.browser.check_history_arrival_jump_webkit ;;
   history-selection-epoch) module=evidence.browser.check_history_selection_epoch_webkit ;;

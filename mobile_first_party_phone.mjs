@@ -244,7 +244,7 @@ function mountAttachmentPanel() {
   const DISABLED = '此浏览器无法锁定本次上传，请换一个支持的浏览器。';
   const PICKER_CHANGED = '附件授权已变更。上次打开的选择未加入，请重新选择。';
   const ui = {};
-  for (const name of ['panel', 'count', 'progress', 'status', 'files', 'picker', 'choose', 'cancel', 'upload', 'retry', 'correction', 'remove-options', 'move-options', 'replace-options']) {
+  for (const name of ['panel', 'count', 'progress', 'status', 'files', 'same-name', 'picker', 'choose', 'cancel', 'upload', 'retry', 'correction', 'remove-options', 'move-options', 'replace-options']) {
     ui[name] = document.getElementById('attachment-' + name);
   }
 
@@ -564,7 +564,29 @@ function mountAttachmentPanel() {
     }));
   });
 
+  // The native picker supplies only names and byte counts, not source paths.
+  // Keep literal filename rows intact for selection/copy. Only add a hint
+  // for ambiguous names; equal metadata is never proof of equal originals.
+  function showSameNameHint(entries) {
+    const hint = ui['same-name'];
+    const names = new Map();
+    entries.forEach(({file}, i) => {
+      if (!names.has(file.name)) names.set(file.name, []);
+      names.get(file.name).push({at: i + 1, size: file.size});
+    });
+    const groups = [...names.values()].filter(group => group.length > 1);
+    const tied = groups.some(group => new Set(group.map(x => x.size)).size < group.length);
+    const text = groups.length ? '同名文件：' + groups.map(group => group.map(x =>
+      '第 ' + x.at + ' 份：' + x.size + ' 字节').join('、')).join('；') + '。' +
+      (tied ? '有文件名称和大小都相同，仅凭这些信息无法区分。' : '') : '';
+    if (hint.textContent !== text) hint.textContent = text;
+    hint.hidden = !text;
+    if (text) ui.files.setAttribute('aria-describedby', hint.id);
+    else ui.files.removeAttribute('aria-describedby');
+  }
+
   function clearFileRows() {
+    showSameNameHint([]);
     ui.correction.hidden = true;
     closeCorrection();
     paintedFiles = [];
@@ -632,6 +654,7 @@ function mountAttachmentPanel() {
           row.textContent = file.name;
           return row;
         }));
+        showSameNameHint(files);
         paintedFiles = [...files];
       }
     } else {

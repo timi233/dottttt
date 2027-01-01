@@ -6294,6 +6294,19 @@ void prepareTaskAttach(initialAttach);
 // receipt, an unconfirmed-write warning, or an unrelated user action.
 // Read an exact, content-free head for the open thread only. Its tail is merely
 // a change hint; never select a thread, send a turn or resolve a lost receipt.
+// The transcript is its own keyboard reading surface. Native page-wide Select
+// All would include unrelated task titles, reminders and memory panels. Use a
+// live DOM Range only on deliberate reader focus; do not write the clipboard
+// or intercept the editor, nested controls, browser shortcuts or IME.
+$('messages').addEventListener('keydown',e=>{
+ const box=e.currentTarget;
+ if(e.target!==box||document.activeElement!==box||e.isComposing||e.keyCode===229||
+    e.shiftKey||e.altKey||e.ctrlKey===e.metaKey||e.key.toLowerCase()!=='a')return;
+ const selection=window.getSelection();if(!selection)return;
+ e.preventDefault();
+ const range=document.createRange();range.selectNodeContents(box);
+ selection.removeAllRanges();selection.addRange(range);
+});
 let historySync=null;
 async function syncOpenHistory(thread,rev,manual){
  if(retiredHistoryThread===thread&&isTaskId(thread)){

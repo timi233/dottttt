@@ -19,7 +19,7 @@ from test_server import live
 from test_word_check_reuse import wait_complete
 
 
-def keypress(browser, symbol):
+def keypress(browser, symbol, *, modifier=None):
     gtk, gdk = CDLL("libgtk-3.so.0"), CDLL("libgdk-3.so.0")
     x, xt = CDLL("libX11.so.6"), CDLL("libXtst.so.6")
     conn = bind(x, "XOpenDisplay", c_void_p, c_char_p)(None)
@@ -33,8 +33,12 @@ def keypress(browser, symbol):
         # Preserve current DOM focus while the X11 window has keyboard focus.
         keycode = bind(x, "XKeysymToKeycode", c_uint, c_void_p, c_ulong)
         key = bind(xt, "XTestFakeKeyEvent", c_int, c_void_p, c_uint, c_int, c_ulong)
+        if modifier is not None:
+            assert key(conn, keycode(conn, modifier), 1, 0)
         assert key(conn, keycode(conn, symbol), 1, 0)
         assert key(conn, keycode(conn, symbol), 0, 0)
+        if modifier is not None:
+            assert key(conn, keycode(conn, modifier), 0, 0)
         bind(x, "XSync", c_int, c_void_p, c_int)(conn, 0)
     finally:
         bind(x, "XCloseDisplay", c_int, c_void_p)(conn)

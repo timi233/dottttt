@@ -58,6 +58,7 @@ FILE_LIMIT = 256 * 1024
 BODY_LIMIT = (FILE_LIMIT + 2) // 3 * 4 + 8192
 MODEL_CHARS = 24000
 TYPES = {".txt", ".md", ".csv", ".json", ".tsv", ".log"}
+_WORD_PAIR_INPUT_TYPES = frozenset({".txt", ".log", ".md"})
 PAGE = Path(__file__).with_name("web.html")
 ASSISTANT_PAGE = Path(__file__).with_name("assistant_web.html")
 TASK_ID = re.compile(r"[a-f0-9]{32}\Z")
@@ -1852,9 +1853,12 @@ class Workbench:
                             raise Problem(400, guide)
                     else:
                         try:
-                            desktop_lookup(instruction, expected=expected)
+                            lookup = desktop_lookup(instruction, expected=expected)
                         except ValueError as exc:
                             raise Problem(400, str(exc)) from None
+                        if type(lookup) is WordPairRequest and any(
+                                Path(entry["filename"]).suffix.lower() not in _WORD_PAIR_INPUT_TYPES for entry in manifest):
+                            raise Problem(400, "双 Word 仅支持 TXT、LOG 或 MD，请在上传前更换附件。")
                     owner_thread = uuid4().hex
                     batch_id = Inbox._begin_collecting(self.db, self.scope(owner_thread), instruction, expected)
                     self.db.execute("INSERT INTO workbench_tasks(id,thread) VALUES(?,?)", (batch_id, owner_thread))
@@ -2339,7 +2343,7 @@ class Workbench:
                 saved = self._word_pair_source(self.db, key)
             if (saved is None or saved[1:] != ("running", None, None) or type(lookup) is not WordPairRequest
                     or scope != self.scope(saved[0][2])
-                    or any(Path(f["filename"]).suffix.lower() not in {".txt", ".log", ".md"} for f in task["files"])):
+                    or any(Path(f["filename"]).suffix.lower() not in _WORD_PAIR_INPUT_TYPES for f in task["files"])):
                 raise Problem(409, "双 Word 仅支持原会话内已收齐的 TXT、LOG 或 MD 批次。")
             pair_source = saved[0]
         spreadsheets = any(is_xlsx(f["filename"]) for f in task["files"])

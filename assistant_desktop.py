@@ -2888,7 +2888,7 @@ class AssistantWindow:
             for widget in (box, detail):
                 widget.bind("<Configure>", fit_record_list, add="+")
                 widget.bind("<Map>", fit_record_list, add="+")
-        if key in ("memory", "reminders", "followups", "alerts"):
+        if key in ("memory", "reminders", "followups", "alerts", "drafts", "actions"):
             # Navigate from the chosen record to its read-only text, not the
             # scrollbar. Tab must also leave a Text widget without editing it.
             detail.configure(takefocus=True, exportselection=False)
@@ -5839,7 +5839,7 @@ class AssistantWindow:
             detail.configure(state="normal")
             detail.delete("1.0", "end")
             detail.insert("end", value)
-            if key in ("memory", "reminders") or notice_changed:
+            if key in ("memory", "reminders", "drafts", "actions") or notice_changed:
                 # Start a newly rendered record at its beginning, not Tk's
                 # post-insert end mark. Unchanged notes stay put across polls.
                 detail.mark_set("insert", "1.0")

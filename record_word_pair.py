@@ -8,10 +8,10 @@ from literal_fields import _NAT_QUOTED
 from paired_docx import WORD_PAIR_MAX_BYTES, WordSection, _render_literal_review_pair
 
 WORD_PAIR_EXAMPLE = "生成两份 Word：核对「负责人」"
-# Vary the exact two-output count and product typography only. The literal field,
-# source manifest and sealed instruction remain exactly as the owner sent them.
-_PREFIX = re.compile(r"生成[ \u3000]*[两2２][ \u3000]*份[ \u3000]*(?ai:word)")
-_COMMAND = re.compile(_PREFIX.pattern + rf"[ \u3000]*[：:][ \u3000]*核对({_NAT_QUOTED.pattern})[。]?")
+# Match the explicit two-document request, optionally phrased politely.
+# Do not search within prose or normalize the sealed instruction or field.
+_PREFIX = re.compile(r"(?:请帮我|帮我|请)?生成[ \u3000]*[两2２][ \u3000]*份[ \u3000]*(?ai:word)")
+_COMMAND = re.compile(_PREFIX.pattern + rf"(?:[ \u3000]*文档)?[ \u3000]*[：:][ \u3000]*核对({_NAT_QUOTED.pattern})[。]?")
 WORD_PAIR_TITLES = ("原文核对报告", "待复核清单")
 _INCOMPLETE = {
     "blank": "第 {line} 行的字段值为空",

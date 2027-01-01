@@ -19,6 +19,14 @@ _EN = re.compile(
     rf"(?P<edge>lowest|highest) (?:(?:numeric )?value (?:for|of) )?(?P<field>{_NAT_QUOTED.pattern})",
     re.I | re.ASCII,
 )
+# Most/fewest is meaningful here only for a named cardinality. Do not
+# turn an unqualified "最多" into a guess about money, stock or quality.
+_CARDINAL_FIELD = "件数|人数|设备数量"
+_CARDINAL_QUESTION = re.compile(
+    rf"(?:请问[，, ]*)?(?:{_ZH_FILES}[里中][，, ]*)?哪(?:一)?份(?:附件|文件)的"
+    rf"(?:「(?P<quoted>{_CARDINAL_FIELD})」|(?P<plain>{_CARDINAL_FIELD}))"
+    r"(?P<edge>最多|最少)[？?]?",
+)
 # Cheap/expensive describes the one printed price, not a recommendation or
 # the total cost of ownership. No implied discount, tax, or exchange rate.
 _PRICE_FIELDS = ("报价", "单价", "总价")
@@ -83,7 +91,8 @@ def _quantity(value):
 # Identical units across all originals do not make an incompatible unit valid.
 _PEOPLE_UNITS = (None, "人", "个")
 _CARDINAL_UNITS = {"人数": _PEOPLE_UNITS, "headcount": _PEOPLE_UNITS,
-                   "设备数量": (None, "台", "件", "个")}
+                   "设备数量": (None, "台", "件", "个"),
+                   "件数": (None, "件", "个", "份", "台")}
 
 
 # Exact field names only. Do not mistake a rate/weight derived from a
@@ -141,7 +150,7 @@ def _count_unit_conflict(field, unit):
     folded = field.casefold()
     allowed = _CARDINAL_UNITS.get(folded)
     if allowed is not None and unit not in allowed:
-        label = "设备数量" if folded == "设备数量" else "人数"
+        label = "人数" if folded == "headcount" else field
         return f"原文单位「{unit}」与字段含义不符，不能作为{label}合计。"
     return None
 
@@ -211,6 +220,9 @@ class NumericComparison(EvidencePacket):
         text = instruction.strip(" \t\r\n\u3000")
         if len(text) > 256 or _unsafe(text):
             return None
+        if match := _CARDINAL_QUESTION.fullmatch(text):
+            return cls(match["plain"] or match["quoted"], _source_count(match["count"]),
+                       match["edge"] == "最多")
         if match := _PRICE_QUESTION.fullmatch(text):
             return cls(match["plain"] or match["quoted"], _source_count(match["count"]),
                        match["edge"] == "最贵", explicit_price=True)
