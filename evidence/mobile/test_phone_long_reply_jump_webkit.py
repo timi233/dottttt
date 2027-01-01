@@ -77,7 +77,7 @@ class LongReplyNavigation(unittest.TestCase):
                 ready.set()
             b.expect("q('reply').textContent===" + json.dumps(answer) + "&&!q('again').hidden", "full explicit reply")
             before = list(wire)
-            for width, height in ((320,568), (390,844)):
+            for width, height in ((320,568), (390,844), (844,390)):
                 with self.subTest(width=width):
                     b.size(width,height)
                     # Read from the first line as a touch user would. The existing next-turn
@@ -100,6 +100,10 @@ class LongReplyNavigation(unittest.TestCase):
                              "q('reply').textContent===" + json.dumps(answer) + "&&q('draft').disabled",
                              "jump reaches the original action and does not begin a new turn")
                     self.assertEqual(wire,before)
+            # The shortcut remains compact-viewport-only, even for this long reply.
+            b.size(1100,780)
+            b.expect("innerHeight>=720&&q('replyJump').hidden&&!q('again').hidden", "wide, tall layout preserves its existing continuation")
+            self.assertEqual(wire,before)
             b.activate("[data-el=again]")
             b.expect("!q('draft').disabled&&!q('draft').value&&q('replyJump').hidden",
                      "only the original explicit action opens the next editor")

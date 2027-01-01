@@ -615,7 +615,8 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
   // only moves focus to the existing continuation; it does not activate it.
   function fitReplyJump() {
     elements.replyJump.hidden = elements.replyBlock.hidden || elements.again.hidden ||
-      host.innerWidth >= 720 || elements.reply.offsetHeight <= host.innerHeight * 2;
+      Math.min(host.innerWidth, host.innerHeight) >= 720 ||
+      elements.reply.offsetHeight <= host.innerHeight * 2;
   }
   elements.replyJump.addEventListener('click', () => {
     if (!elements.replyJump.hidden && !elements.again.hidden && !elements.again.disabled)

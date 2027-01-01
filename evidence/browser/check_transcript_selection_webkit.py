@@ -14,6 +14,35 @@ class TranscriptSelection(TestCase):
     setup_chats = LiveConversation.setup_chats
     poll = LiveConversation.poll
 
+    def test_jump_to_arrival_then_select_all_stays_in_current_transcript(self):
+        a, sibling = self.setup_chats()
+        path = BASE + "/threads/" + a
+        self.api.request(path, {"text": "已保存的旧段落。\n" * 75})
+        self.poll()
+        b = self.b
+        b.act("window.box=$('messages');window.ed=$('prompt');ed.value='不属于记录的私人草稿';"
+              "ed.dispatchEvent(new Event('input'));ed.setSelectionRange(1,4,'backward');"
+              "box.focus();box.scrollTop=0")
+        self.api.request(path, {"text": "刚收到的新问题"})
+        self.poll()
+        b.expect("!$('jumpIncoming').hidden", "arrival is not available in scrollback")
+        b.act("$('jumpIncoming').focus()")
+        keypress(b, 0xff0d)
+        b.expect("document.activeElement?.matches('#messages > .bubble')&&"
+                 "document.activeElement.querySelector('p')?.textContent==='刚收到的新问题'",
+                 "jump did not focus the actual arrival")
+        keypress(b, ord('a'), modifier=0xffe3)
+        b.expect("getSelection().rangeCount===1&&"
+                 "box.contains(getSelection().getRangeAt(0).commonAncestorContainer)&&"
+                 "getSelection().getRangeAt(0).cloneContents().textContent===box.textContent",
+                 "Select All after jumping to an arrival included unrelated dashboard text")
+        b.expect("!getSelection().toString().includes(ed.value)&&"
+                 "!getSelection().toString().includes('已在本机保存 B')&&"
+                 "document.activeElement.matches('#messages > .bubble')&&"
+                 "ed.selectionStart===1&&ed.selectionEnd===4&&ed.selectionDirection==='backward'",
+                 "selection escaped the chat or disturbed the editor")
+        self.assertEqual(self.turns, [])
+
     def test_select_all_scoped_to_one_history_during_incoming_turn(self):
         a, sibling = self.setup_chats()
         b = self.b

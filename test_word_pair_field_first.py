@@ -86,6 +86,53 @@ class FieldFirstWordPair(TestCase):
             with self.assertRaises(ValueError):
                 WordPairRequest.parse(cmd, 1)
 
+    def test_explicit_field_noun_keeps_full_quoted_key_and_returns_two_files(self):
+        # The noun outside the quotes is grammar; the same characters inside
+        # the quotes are part of the exact key. Do not select the shorter key.
+        commands = ('请核对字段「字段编号」，并生成两份 Word 文档。',
+                    '生成两份 Word：核对 字段 「字段编号」')
+        docs = [s.encode() for s in ("编号：WRONG-A\n字段编号：SYN-17", "编号：WRONG-B")]
+        saved = []
+        with running_service(self.db) as port:
+            owner, other = self.thread(port), self.thread(port)
+            for i, command in enumerate(commands, 1):
+                with self.subTest(command=command):
+                    rid = str(i) * 32
+                    task, manifest = self.batch(port, owner, instruction=command, docs=docs, rid=rid)
+                    for n, raw in enumerate(docs):
+                        self.assertEqual(self.call(port, f"/api/tasks/{task}/files", {
+                            "event_id": f"{rid}:{n}", "filename": SAME_NAME, "data": b64encode(raw).decode()})[0], 200)
+                    receipt = self.result(port, task)
+                    self.assertEqual((receipt["instruction"], receipt["result"]["files"]), (command, manifest))
+                    pair = []
+                    for slot in (1, 2):
+                        code, body, _ = self.slot(port, owner, task, slot)
+                        self.assertEqual(code, 200, "explicit two-document instruction lost its Word deliverables")
+                        pair.append(body)
+                    report, checklist = map(read_docx, pair)
+                    self.assertIn(f"附件 1 · {SAME_NAME} · 第 2 行 · 原文字段值：SYN-17", report)
+                    self.assertIn(f"附件 2 · {SAME_NAME}：请补齐原件中的字段。", checklist)
+                    for body, source in zip((report, checklist), manifest):
+                        self.assertIn("原件 SHA-256：" + source["sha256"], body)
+                    self.assertNotIn("WRONG", "".join(report + checklist))
+                    saved.append((task, pair))
+        with patch.object(WordPairRequest, "outputs", side_effect=AssertionError("unexpected rerender")), running_service(self.db) as port:
+            for task, pair in saved:
+                for slot, original in enumerate(pair, 1):
+                    self.assertEqual(self.slot(port, owner, task, slot)[:2], (200, original))
+                    self.assertEqual(self.slot(port, other, task, slot)[0], 404)
+        self.inference.assert_not_called()
+
+    def test_noun_does_not_allow_unquoted_extra_or_negated_field(self):
+        cmd = "生成两份 Word：核对字段「字段编号」"
+        for invalid in (cmd.replace("「字段编号」", "字段编号"), cmd + "和「状态」", cmd + "并发送",
+                        cmd.replace("核对字段", "不要核对字段"), cmd.replace("字段「", "字段字段「")):
+            with self.assertRaises(ValueError):
+                WordPairRequest.parse(invalid, 2)
+        self.assertIsNone(WordPairRequest.parse("他说" + cmd, 2))
+        with self.assertRaises(ValueError):
+            WordPairRequest.parse(cmd, 1)
+
     def test_reverse_clause_requires_same_complete_explicit_action(self):
         valid = '核对「版本２」,生成2份word'
         self.assertEqual(WordPairRequest.parse(valid, 3).field, "版本２")

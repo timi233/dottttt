@@ -6364,8 +6364,12 @@ void prepareTaskAttach(initialAttach);
 // live DOM Range only on deliberate reader focus; do not write the clipboard
 // or intercept the editor, nested controls, browser shortcuts or IME.
 $('messages').addEventListener('keydown',e=>{
- const box=e.currentTarget;
- if(e.target!==box||document.activeElement!==box||e.isComposing||e.keyCode===229||
+ const box=e.currentTarget,reader=e.target;
+ // Jump-to-arrival and source links land on a message itself. It is still
+ // the transcript reading surface; leave inner links and inputs alone.
+ if(document.activeElement!==reader||
+    !(reader===box||reader.parentElement===box&&reader.matches('.bubble[tabindex="-1"]'))||
+    e.isComposing||e.keyCode===229||
     e.shiftKey||e.altKey||e.ctrlKey===e.metaKey||e.key.toLowerCase()!=='a')return;
  const selection=window.getSelection();if(!selection)return;
  e.preventDefault();

@@ -37,11 +37,14 @@ for _kind, _zh, _en, _zh_edge, _en_edge in (
             rf"which (?:attachment|file) has (?:the )?(?P<edge>{_en_edge}) {_en}"):
         _QUESTIONS.append((_kind, re.compile(rf"(?:please )?{_pattern}[?.]?", re.I | re.ASCII)))
 
-# Direction applies only to the same explicit date field in every original.
-# Never infer it from a filename, upload time, or a request for "newest file".
-_QUESTIONS.append(("date", re.compile(
-    rf"(?:请)?(?:把|将)?{_ZH_FILES}按日期(?P<direction>从新到旧|从晚到早|从旧到新|从早到晚)排序[。.]?"
-)))
+# Reverse only a named, supported field; do not infer chronology from
+# filenames, from upload time, or from words such as “latest file”.
+for _kind, _field, _directions in (
+        ("date", "日期", "从新到旧|从晚到早|从旧到新|从早到晚"),
+        ("version", "版本号?", "从高到低|从低到高")):
+    _QUESTIONS.append((_kind, re.compile(
+        rf"(?:请)?(?:把|将)?{_ZH_FILES}按{_field}(?P<direction>{_directions})排序[。.]?"
+    )))
 
 
 _LABELS = {
@@ -170,13 +173,13 @@ class Chronology:
                     fields = match.groupdict()
                     minimum = (fields.get("edge") or "").casefold() in {"最早", "最低", "earliest", "lowest"}
                     return cls(kind, _source_count(fields.get("count")), minimum=minimum,
-                               descending=fields.get("direction") in ("从新到旧", "从晚到早"))
+                               descending=fields.get("direction") in ("从新到旧", "从晚到早", "从高到低"))
                 except ValueError:
                     raise ValueError(_HELP) from None
         return None
 
     def __init__(self, kind, source_count=None, *, minimum=False, descending=False):
-        if (type(minimum) is not bool or type(descending) is not bool or (descending and kind != "date")
+        if (type(minimum) is not bool or type(descending) is not bool
                 or type(kind) is not str or kind not in _LABELS
                 or source_count is not None and (
                     type(source_count) is not int or not 2 <= source_count <= MAX_FILES)):
@@ -222,7 +225,7 @@ class Chronology:
                                  else ("版本顺序（从低到高）", "最低版本", "最高版本"))
         # Python's stable sort preserves manifest order within an equal group.
         if self.descending:
-            heading = "日期顺序（从晚到早）"
+            heading = "日期顺序（从晚到早）" if self.kind == "date" else "版本顺序（从高到低）"
         records.sort(key=lambda r: r.key, reverse=self.descending)
         summary = [f"{heading} · 已核对全部 {expected} 份附件"]
         for _, group in groupby(records, key=lambda r: r.key):

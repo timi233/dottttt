@@ -417,7 +417,11 @@ def _clock_values(clock, colon, period, implied="", meridiem=""):
                 return None, None, "clock_invalid"
             hour = hour % 12 + (12 if meridiem == "p" else 0)
         if period:
-            if not meridiem and ((period in {"下午", "傍晚", "晚上"} and 1 <= hour < 12)
+            # Spoken 凌晨十二点 starts the named local date. Do not silently
+            # reinterpret 24-hour notation, PM, or the end of an evening.
+            if not meridiem and period == "凌晨" and hour == 12 and "点" in clock[0]:
+                hour = 0
+            elif not meridiem and ((period in {"下午", "傍晚", "晚上"} and 1 <= hour < 12)
                     or (period == "中午" and hour == 1)):
                 hour += 12
             for label in {period, implied} - {""}:

@@ -14,13 +14,16 @@ _POLITE = r"(?:请帮我|帮我|请)?"
 _GENERATE = r"生成[ \u3000]*[两2２][ \u3000]*份[ \u3000]*(?ai:word)"
 _DOC = r"(?:[ \u3000]*文档)?"
 _PREFIX = re.compile(_POLITE + _GENERATE)
+# “字段” is an optional noun outside the quoted key, never part of a
+# substitution. The capture still spans the full, unmodified literal.
+_CHECK_FIELD = rf"核对[ \u3000]*(?:字段[ \u3000]*)?({_NAT_QUOTED.pattern})"
 # An imperative can separate its document and field clauses with either
 # a colon or comma. Vary only the surrounding horizontal typography.
-_COMMAND = re.compile(_PREFIX.pattern + _DOC + rf"[ \u3000]*[：:,，][ \u3000]*核对[ \u3000]*({_NAT_QUOTED.pattern})[。]?")
+_COMMAND = re.compile(_PREFIX.pattern + _DOC + r"[ \u3000]*[：:,，][ \u3000]*" + _CHECK_FIELD + r"[。]?")
 # Swapping the two explicit clauses does not change the requested deliverable.
 # Require the complete literal and a comma: a question about creating documents
 # or a negated request is not an instruction to create them.
-_FIELD_FIRST = re.compile(_POLITE + rf"核对[ \u3000]*({_NAT_QUOTED.pattern})[ \u3000]*[,，][ \u3000]*并?" + _GENERATE)
+_FIELD_FIRST = re.compile(_POLITE + _CHECK_FIELD + r"[ \u3000]*[,，][ \u3000]*并?" + _GENERATE)
 _FIELD_FIRST_END = re.compile(_DOC + r"[。]?")
 WORD_PAIR_TITLES = ("原文核对报告", "待复核清单")
 _INCOMPLETE = {

@@ -2897,6 +2897,10 @@ class AssistantWindow:
             detail.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
             if self.root.tk.call("tk", "windowingsystem") == "x11":
                 detail.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
+        if key in ("memory", "reminders", "followups") and self.root.tk.call("tk", "windowingsystem") == "x11":
+            # Stock X11 Text uses Ctrl+A for line motion. Copy from this reader
+            # only; leave Tk's ordinary Ctrl+C and read-only state intact.
+            detail.bind("<Control-a>", self._select_all_chat_text)
         if key == "followups":
             def read_step(event, pointer=False):
                 chosen = box.curselection()
@@ -2943,10 +2947,6 @@ class AssistantWindow:
                 self._memory_search_entry.focus_set()
                 return "break"
 
-            # X11 Text treats Ctrl+A as a line motion. Select the displayed
-            # record for ordinary Ctrl+C, without changing its read-only state.
-            if self.root.tk.call("tk", "windowingsystem") == "x11":
-                detail.bind("<Control-a>", self._select_all_chat_text)
             self._memory_search_entry.bind("<Down>", visit_matches)
             box.bind("<Escape>", return_to_query)
         if key == "alerts":
