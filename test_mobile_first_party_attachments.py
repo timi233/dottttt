@@ -1,7 +1,7 @@
 """Native first-party admission against actual private SQLite/Workbench, synthetic text only."""
 from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 import sqlite3
@@ -31,6 +31,50 @@ FILES = (
     ("附件2.log", "负责人：甲\r\n".encode()),
     ("第三份.txt", "截止日期：周五\n".encode()),
 )
+
+
+@contextmanager
+def _observe_final_replay(intake):
+    """Only time the synthetic replay's existing calls. Never record arguments or values."""
+    phases = {}
+    start = monotonic()
+
+    def stamp(label, value):
+        # One bounded entry per static phase, no SQL, file, session or clock values.
+        phases[label] = ("unavailable" if value is None or value is False else "ok",
+                         round((monotonic() - start) * 1000))
+
+    def observed_context(original, label):
+        @contextmanager
+        def wrapped(*args, **kwargs):
+            with original(*args, **kwargs) as value:
+                stamp(label, value)
+                yield value
+        return wrapped
+
+    def observed_call(original, label):
+        def wrapped(*args, **kwargs):
+            try:
+                value = original(*args, **kwargs)
+            except Exception:
+                phases[label] = ("raised", round((monotonic() - start) * 1000))
+                raise
+            stamp(label, value)
+            return value
+        return wrapped
+
+    with ExitStack() as hooks:
+        for subject, name, label, wrap in (
+            (intake, "_section", "mobile_writer", observed_context),
+            (intake, "_grant_and_device", "current_grant", observed_call),
+            (intake, "_app", "workbench_gate", observed_context),
+            (intake, "_task", "current_task", observed_call),
+            (intake._port, "_take", "writer_proof", observed_call),
+            (intake, "_use_native", "native_check", observed_call),
+        ):
+            hooks.enter_context(patch.object(subject, name, new=wrap(getattr(subject, name), label)))
+        yield phases
+        phases["elapsed_ms"] = round((monotonic() - start) * 1000)
 
 
 class NativeAttachmentAdmissionTest(TestCase):
@@ -153,8 +197,10 @@ class NativeAttachmentAdmissionTest(TestCase):
             receipt = self.send(phone, task, grant, events[2], FILES[2])
             self.assertEqual(asdict(receipt), {"expected": 3, "received": 3, "state": "queued",
                                                "duplicate": False})
-            self.assertEqual(self.send(phone, task, grant, events[2], FILES[2]),
-                             MobileAttachmentReceipt(3, 3, "queued", True))
+            with _observe_final_replay(self.intake) as phases:
+                duplicate = self.send(phone, task, grant, events[2], FILES[2])
+            self.assertEqual(duplicate, MobileAttachmentReceipt(3, 3, "queued", True),
+                             f"final duplicate receipt; cumulative ms: {phases}")
             self.assertIsNone(self.send(phone, task, grant))
             finished = self.finish(task)
             self.assertEqual(finished["result"]["mode"], "literal-fields")

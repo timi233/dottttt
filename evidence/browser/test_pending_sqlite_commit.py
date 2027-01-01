@@ -109,15 +109,61 @@ class PendingCommitTests(TestCase):
                     self.assertRegex(notes, r"First create durable operation: commit returned, commit_ms=\d+")
                     self.assertRegex(notes, r"First turn durable operation: inside commit; cause unknown, commit_ms=\d+")
                     self.assertIn("First turn timing: commit worker CPU sample unavailable", notes)
+                    prefix = "Same-service peers during the failed first-turn COMMIT: "
+                    peer_note, = [line for line in caught.exception.__notes__ if line.startswith(prefix)]
+                    self.assertIn("no active same-service peer dispatch", peer_note)  # not the turn itself
+                    self.assertIn("reminder=", peer_note)
+                    self.assertIn("not lock ownership", peer_note)
+                    self.assertNotIn("POST:conversation", peer_note)
                 finally:
                     reader.rollback()
                 code, reply = pending[0].result(3)
                 self.assertEqual(code, 200)
+                with patch("evidence.browser.pending_sqlite_commit.service_peer_snapshot") as sampler:
+                    self.assertIsNone(probes["first turn"].failed_turn_peers(service))
+                    self.assertIsNone(probes["create"].failed_turn_peers(service))
+                    sampler.assert_not_called()
                 self.assertEqual([m["text"] for m in reply["messages"] if m["role"] == "user"], ["synthetic private turn"])
                 self.assertRegex(output.getvalue(), r"first turn after failed gate: commit returned, commit_ms=\d+")
                 self.assertRegex(output.getvalue(), r"first turn after failed gate timing: commit worker CPU_us=\d+; cause unknown")
                 self.assertNotIn("synthetic private turn", notes + output.getvalue())
                 self.assertNotIn("create after failed gate:", output.getvalue())
+
+    def test_late_turn_finishing_during_peer_observation_discards_the_sample(self):
+        # Real first-turn C COMMIT, with a separate temporary SQLite reader:
+        # release it during the sampling callback and await return in this test
+        # only. The diagnostic must not claim a sample from a completed turn.
+        path = Path(self.enterContext(TemporaryDirectory())) / "late.sqlite"
+        reader = self.enterContext(closing(sqlite3.connect(path)))
+        reader.execute("CREATE TABLE demo(i INTEGER)")
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM demo").fetchall()
+        probe = PendingCommit("first turn")
+        def worker():
+            with closing(sqlite3.connect(path)) as writer:
+                writer.execute("INSERT INTO demo VALUES (1)")
+                probe.observe(writer, writer.commit)
+                return get_ident()
+        with ThreadPoolExecutor(max_workers=1) as pool, redirect_stdout(StringIO()):
+            result = pool.submit(worker)
+            try:
+                until = monotonic() + 2
+                while not probe.snapshot().startswith("inside commit;") and monotonic() < until:
+                    sleep(.005)
+                self.assertTrue(probe.snapshot().startswith("inside commit;"))
+                with patch("evidence.browser.pending_sqlite_commit.service_peer_snapshot") as sampler:
+                    self.assertIsNone(probe.failed_turn_peers(None))  # passing path: do not sample
+                    sampler.assert_not_called()
+                    probe.after_failure()
+                    def crossed(service, *, exclude_ident):
+                        reader.rollback()
+                        self.assertEqual(result.result(3), exclude_ident)
+                        return "stale peer sample"
+                    sampler.side_effect = crossed
+                    self.assertIsNone(probe.failed_turn_peers(None))
+                    sampler.assert_called_once()
+            finally:
+                reader.rollback()
 
     def test_same_service_sample_distinguishes_actual_shared_reader_and_foreign_peer(self):
         path = Path(self.enterContext(TemporaryDirectory()))

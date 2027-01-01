@@ -217,6 +217,9 @@ def trace_first_turn(test):
                 error.add_note("First create timing: " + create_commit.cpu_snapshot())
                 error.add_note("First turn durable operation: " + turn_commit.after_failure())
                 error.add_note("First turn timing: " + turn_commit.cpu_snapshot())
+                turn_peers = turn_commit.failed_turn_peers(self.service)
+                if turn_peers is not None:
+                    error.add_note("Same-service peers during the failed first-turn COMMIT: " + turn_peers)
                 if create_peers is not None:
                     error.add_note("Same-service peers at the two-second create sample: " + create_peers)
                 error.add_note("Same service's queue worker stack at failed assertion: " + queue_sample +
@@ -1809,7 +1812,7 @@ class OrdinaryKeyboardBrowser(TestCase):
 
     def test_invalid_later_file_does_not_consume_batch_slots_before_correction(self):
         page = self.page
-        key = self.fixture.new_task(self.port, "这三份附件的负责人分别是谁？", expected=3)
+        key = self.fixture.new_task(self.port, "这三份附件的负责人分别是谁？", expected=3, _trace_commit=True)
         page.goto(self.url + "/#task=" + key)
         expect(page.locator("#instruction")).to_have_text("这三份附件的负责人分别是谁？")
         picker, upload = page.locator("#picker"), page.locator("#upload")

@@ -3,7 +3,7 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
-from threading import Lock
+from threading import Lock, get_ident
 from time import monotonic_ns
 
 from evidence.browser.workbench_seed_trace import _background_sample, _new_outcome
@@ -13,7 +13,7 @@ from server import Handler
 def service_peer_snapshot(service, *, exclude_ident=None):
     """Same disposable server only; stack snapshots, never lock attribution.
 
-    At a delayed create's existing two-second sample, retain a small set of
+    At an existing diagnostic boundary, retain a small set of
     peers which are actually inside this server's real serve() dispatch.
     No additional database read, network request, application lock, or local
     payload is accessed. Socket/port, paths, IDs and frame locals aren't
@@ -74,13 +74,14 @@ def _thread_cpu_ns():
 
 class PendingCommit:
     def __init__(self, label):
-        if label not in ("create", "first turn", "explicit link"):
+        if label not in ("create", "first turn", "explicit link", "workbench seed"):
             raise ValueError("unknown test operation")
         self.label = label
         self.guard = Lock()
         self.started = self.ended = None
         self.cpu_started = self.cpu_ended = None
-        self.claimed = self.failed = False
+        self.claimed = self.failed = self.peer_sampled = False
+        self.turn_worker = None
         self.state = "operation not entered"
 
     def observe(self, connection, operation, *args, **kwargs):
@@ -107,6 +108,8 @@ class PendingCommit:
                 if event == "c_call":
                     self.started, self.state = monotonic_ns(), "inside commit; cause unknown"
                     self.cpu_started = _thread_cpu_ns()
+                    if self.label == "first turn":
+                        self.turn_worker = get_ident()
                 else:
                     self.cpu_ended = _thread_cpu_ns()
                     self.ended = monotonic_ns()
@@ -147,6 +150,24 @@ class PendingCommit:
         if delta < 0:
             return "commit worker CPU sample unavailable; cause unknown"
         return f"commit worker CPU_us={delta // 1000}; cause unknown"
+
+    def failed_turn_peers(self, service):
+        """Sample once only after the gate fails, bracketed by the same pending COMMIT."""
+        with self.guard:
+            if (not self.failed or self.peer_sampled or self.turn_worker is None
+                    or self.ended is not None):
+                return None
+            started, worker = self.started, self.turn_worker
+            self.peer_sampled = True
+        # Never hold this guard during stack collection: the worker must
+        # remain free to report its real commit return. Exclude the observed
+        # handler itself; neither a peer nor its absence establishes causation.
+        try:
+            peers = service_peer_snapshot(service, exclude_ident=worker)
+        except Exception:
+            return None  # never mask the original failed browser assertion
+        with self.guard:
+            return peers if self.started == started and self.ended is None else None
 
     def cpu_snapshot(self):
         """CPU interval of the exact completed C commit, if observable."""

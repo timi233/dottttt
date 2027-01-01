@@ -48,13 +48,14 @@ class SeedWireDiagnostic(unittest.TestCase):
             # Run a real HTTP handler; this owner already holds the exact
             # runtime lock, so it cannot get through Workbench.new.
             with self.service.workbench.lock, self.assertRaises(TimeoutError) as failed:
-                probe.create(self.port, self.exact, expected=None, _client_timeout=.5)
+                probe.create(self.port, self.exact, expected=None, _client_timeout=.5, _trace_commit=True)
             note, = failed.exception.__notes__
             self.assertIn("handler_dispatch=", note)
             self.assertIn("workbench_new_enter=", note)
             self.assertRegex(note, r"server\.py:\d+ new")
             self.assertNotIn("workbench_new_returned=", note)
             self.assertNotIn("response_201_enter=", note)
+            self.assertIn("seed SQLite interval: before commit;", note)
             self.assertNotIn(self.exact, note)
             self.assertNotIn(str(self.folder), note)
             self.assert_one_committed_task()
@@ -72,12 +73,13 @@ class SeedWireDiagnostic(unittest.TestCase):
         with patch.object(Handler, "reply", hold_response), WorkbenchSeedTrace().observe() as probe:
             try:
                 with self.assertRaises(TimeoutError) as failed:
-                    probe.create(self.port, self.exact, expected=None, _client_timeout=.5)
+                    probe.create(self.port, self.exact, expected=None, _client_timeout=.5, _trace_commit=True)
                 self.assertTrue(entered.is_set())
                 note, = failed.exception.__notes__
                 self.assertIn("workbench_new_returned=", note)
                 self.assertIn("response_201_enter=", note)
                 self.assertNotIn("response_201_returned=", note)
+                self.assertRegex(note, r"seed SQLite interval: commit returned, commit_ms=\d+;")
                 self.assertNotIn(self.exact, note)
                 self.assertNotIn(str(self.folder), note)
                 self.assert_one_committed_task()
@@ -101,6 +103,7 @@ class SeedWireDiagnostic(unittest.TestCase):
                 note, = failed.exception.__notes__
                 self.assertIn("client_wait_status=", note)
                 self.assertIn("handler not observed", note)
+                self.assertNotIn("seed SQLite interval:", note)  # other seeds stay uninstrumented
                 self.assertNotIn("workbench_new_enter=", note)
                 self.assertNotIn(self.exact, note)
             finally:
@@ -131,13 +134,21 @@ class SeedWireDiagnostic(unittest.TestCase):
                         # Keep instrumentation until the handler reports the original attempt.
                         with patch("evidence.browser.workbench_seed_trace.print", create=True) as output:
                             try:
-                                probe.create(self.port, self.exact, _client_timeout=.6)
+                                probe.create(self.port, self.exact, _client_timeout=.6, _trace_commit=True)
                             finally:
                                 self.assertTrue(done.wait(5))
                                 output.assert_any_call("Source Workbench seed 1 late outcome: SQLITE_BUSY", flush=True)
+                                logged = [call.args[0] for call in output.call_args_list]
+                                self.assertTrue(any(line.startswith("Source Workbench seed 1 late SQLite interval: "
+                                                                    "commit raised SQLITE_BUSY, commit_ms=")
+                                                    for line in logged), logged)
+                                self.assertNotIn(self.exact, str(logged))
+                                self.assertNotIn(str(self.folder), str(logged))
                     note, = failed.exception.__notes__
                     self.assertIn("create outcome: not returned; not waiting", note)
                     self.assertIn("same-service background: queue=", note)
+                    self.assertRegex(note, r"seed SQLite interval: inside commit; cause unknown, commit_ms=\d+;")
+                    self.assertIn("commit worker CPU sample unavailable; cause unknown", note)
                     self.assertIn("stack samples, not lock ownership", note)
                     self.assertEqual(seen, ["SQLITE_BUSY"])
                     self.assertNotIn(self.exact, note)

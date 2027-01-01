@@ -83,6 +83,9 @@ class WorkbenchSeedTrace:
                 # A timed-out HTTP client cannot tell whether the existing
                 # write later succeeded. No waiting, new reads or POST retries.
                 print(f"Source Workbench seed {trace['token']} late outcome: {outcome}", flush=True)
+                if (probe := trace["commit"]) is not None:
+                    print(f"Source Workbench seed {trace['token']} late SQLite interval: "
+                          f"{probe.snapshot()}; {probe.cpu_snapshot()}", flush=True)
 
     @contextmanager
     def observe(self):
@@ -109,7 +112,9 @@ class WorkbenchSeedTrace:
             trace = getattr(self._thread, "trace", None)
             self._phase(trace, "workbench_new_enter")
             try:
-                receipt = new(workbench, payload)
+                probe = trace["commit"] if trace is not None else None
+                receipt = (new(workbench, payload) if probe is None else
+                           probe.observe(workbench.db, new, workbench, payload))
             except Exception as exc:
                 self._finish(trace, _new_outcome(exc))
                 raise
@@ -130,10 +135,16 @@ class WorkbenchSeedTrace:
             stack.enter_context(patch.object(Handler, "reply", respond))
             yield self
 
-    def create(self, port, label="核对合成资料", expected=1, *, _client_timeout=5):
+    def create(self, port, label="核对合成资料", expected=1, *, _client_timeout=5, _trace_commit=False):
+        # Only the three-file correction fixture opts in. No new observer,
+        # connection, query, retry, or output for other successful seed requests.
+        probe = None
+        if _trace_commit:
+            from evidence.browser.pending_sqlite_commit import PendingCommit
+            probe = PendingCommit("workbench seed")
         token = str(next(self._sequence))
         trace = {"start": monotonic(), "phases": [], "handler": None, "token": token,
-                 "port": port, "service": None, "outcome": None, "failed": False}
+                 "port": port, "service": None, "outcome": None, "failed": False, "commit": probe}
         with self._guard:
             self._active[token] = trace
         try:
@@ -154,10 +165,12 @@ class WorkbenchSeedTrace:
                 phases = ", ".join(f"{name}={elapsed:.3f}s" for name, elapsed in trace["phases"])
                 trace["failed"] = True
                 stack = _stack(trace["handler"])
+                interval = (f"seed SQLite interval: {probe.snapshot()}; {probe.cpu_snapshot()}; "
+                            if probe is not None else "")
                 service, outcome = trace["service"], trace["outcome"] or "not returned; not waiting"
             background = _background_sample(service)
             error.add_note(f"Source Workbench seed {token}: {phases}; thread at failure: {stack}; "
-                           f"create outcome: {outcome}; same-service background: {background}")
+                           f"create outcome: {outcome}; {interval}same-service background: {background}")
             raise
         finally:
             with self._guard:
