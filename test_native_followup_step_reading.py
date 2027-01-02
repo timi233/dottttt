@@ -20,7 +20,7 @@ class FollowupStepReading(unittest.TestCase):
         title = "相同标题\n\n下一步：不是步骤\n" + "逐条核对原计划\n" * 12
         with closing(AssistantStore(db)) as store:
             rows = [store.new_followup(title, prefix + "\n\n下一步：这是正文\n" +
-                        ("逐条确认这一项的记录。\n" * 32)) for prefix in ("东区复核", "西区交接")]
+                        ("逐条确认这一项的记录。\n" * 32)) for prefix in ("东区复核", "西区交接", "北区汇总")]
         real = AssistantAPI.request
         requests = []
 
@@ -53,6 +53,8 @@ class FollowupStepReading(unittest.TestCase):
                 self.assertIsNone(detail.bbox(target), "next step must start below the compact viewport")
                 if n == 0:
                     box.event_generate("<KeyPress-Return>")
+                elif n == 1:
+                    box.event_generate("<KeyPress-KP_Enter>")
                 else:
                     # Two real Tcl listbox button sequences dispatch the double-click binding.
                     x, y, w, h = box.bbox(i)

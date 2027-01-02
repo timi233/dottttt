@@ -133,6 +133,45 @@ class FieldFirstWordPair(TestCase):
         with self.assertRaises(ValueError):
             WordPairRequest.parse(cmd, 1)
 
+    def test_spoken_conjunction_returns_original_word_pair_without_comma(self):
+        # Voice entry commonly leaves out punctuation; an explicit conjunction
+        # still separates the two clauses, without accepting a bare juxtaposition.
+        command = "请核对字段「批次 ID」并生成两份 Word 文档"
+        docs = [s.encode() for s in ("批次 ID：J-73", "批次ID：WRONG")]
+        with running_service(self.db) as port:
+            owner = self.thread(port)
+            task, manifest = self.batch(port, owner, instruction=command, docs=docs)
+            for i, raw in enumerate(docs):
+                self.assertEqual(self.call(port, f"/api/tasks/{task}/files", {
+                    "event_id": f"{RID}:{i}", "filename": SAME_NAME, "data": b64encode(raw).decode()})[0], 200)
+            result = self.result(port, task)
+            self.assertEqual((result["instruction"], result["result"]["files"]), (command, manifest))
+            pair = []
+            for slot in (1, 2):
+                code, doc, _ = self.slot(port, owner, task, slot)
+                self.assertEqual(code, 200, "a completed field-check request did not deliver the two Word files")
+                pair.append(doc)
+            report, review = map(read_docx, pair)
+            self.assertIn(f"附件 1 · {SAME_NAME} · 第 1 行 · 原文字段值：J-73", report)
+            self.assertIn(f"附件 2 · {SAME_NAME}：请补齐原件中的字段。", review)
+            for doc, original in zip((report, review), manifest):
+                self.assertIn("原件 SHA-256：" + original["sha256"], doc)
+            self.assertNotIn("WRONG", "".join(report + review))
+        with patch.object(WordPairRequest, "outputs", side_effect=AssertionError("unexpected rerender")), running_service(self.db) as port:
+            for slot, original in enumerate(pair, 1):
+                self.assertEqual(self.slot(port, owner, task, slot)[:2], (200, original))
+        self.inference.assert_not_called()
+
+    def test_unpunctuated_request_still_needs_explicit_conjunction_and_complete_action(self):
+        for connector in ("并", "　并　"):
+            text = f"核对「批次 ID」{connector}生成2份Word"
+            self.assertEqual(WordPairRequest.parse(text, 3).field, "批次 ID")
+            for bad in (text + "并转发", text + "吗？", text + "和一份PDF"):
+                with self.assertRaises(ValueError):
+                    WordPairRequest.parse(bad, 3)
+        for connector in ("", "是否", "并不", "后可选择"):
+            self.assertIsNone(WordPairRequest.parse(f"核对「批次 ID」{connector}生成2份Word", 3))
+
     def test_reverse_clause_requires_same_complete_explicit_action(self):
         valid = '核对「版本２」,生成2份word'
         self.assertEqual(WordPairRequest.parse(valid, 3).field, "版本２")

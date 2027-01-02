@@ -29,6 +29,52 @@ class RateRanking(TestCase):
                 self.assertNotIn('原文：', answer)
                 self.assertNotIn('最低数值', answer)
 
+    def test_percent_typography_ranks_equal_scores_without_rewriting_originals(self):
+        prompt = '这三份附件中，哪份附件的合格率最高？'
+        values = ('98.00％', '98%', '97.5 ％')
+        flat = query(*(f'合格率：{v}' for v in values), question=prompt).report(expected=3)
+        self.assertIn('最高数值（并列）：附件 1、附件 2', flat)
+        for value in values:
+            self.assertIn('原文：合格率：'+value, flat)
+
+    def test_registered_mixed_width_percent_and_non_percent_control(self):
+        db = Path(self.enterContext(TemporaryDirectory()))/'percent.sqlite'
+        ask = self.enterContext(patch('server.ask_model', side_effect=AssertionError('offline only')))
+        send = self.enterContext(patch('attachment_model_transport.PreparedRequest.send',
+                                       side_effect=AssertionError('offline only')))
+        saved = []
+        with running_service(db) as port:
+            for last, accepted in (('97.5 ％', True), ('975‰', False), ('0.975', False)):
+                rows = (txt('旧合格率：100%\r\n合格率：98.00％', name='甲.txt'),
+                        word('项目：乙', '合格率：98%', name='乙.docx'), book(cols(28, '合格率', last)))
+                task, _, result = self.start(port, rows, prompt='这三份附件中，哪份附件的合格率最高？')
+                self.assertEqual(result['mode'], 'literal-fields')
+                self.assertEqual(result['files'], [{'filename': n, 'sha256': h} for n, _, h in rows])
+                body = result['text']
+                if accepted:
+                    self.assertIn('最高原文数值（并列 2 份）：附件 1 · "甲.txt"；附件 2 · "乙.docx"', body)
+                    for loc, value in (('第 2 行', '98.00％'), ('正文第 2 段', '98%'), ('字段 A28 / 值 B28', last)):
+                        self.assertIn(f'{loc}：「合格率」 = "{value}"', body)
+                    self.assertNotIn('100%', body)
+                else:
+                    self.assertTrue(body.startswith('未比较数值'), body)
+                    self.assertNotIn('最高原文数值', body)
+                    self.assertNotIn(' = "', body)
+                code, md = self.call(port, task+'/result.md')
+                self.assertEqual(code, 200)
+                self.assertIn(body.encode(), md)
+                saved.append((task, result, md, last, accepted))
+        with running_service(db) as port:
+            for task, result, md, last, accepted in saved:
+                self.assertEqual(self.call(port, task)[1]['result'], result)
+                self.assertEqual(self.call(port, task+'/result.md'), (200, md))
+                code, cell = self.call(port, task+'/sources/2/cell', {'sheet':'项目','cell':'B28'})
+                self.assertEqual(code, 200 if accepted else 409)
+                if accepted:
+                    self.assertEqual((cell['value'], cell['sha256']), (last, result['files'][2]['sha256']))
+        ask.assert_not_called()
+        send.assert_not_called()
+
     def test_sealed_mixed_batch_positive_and_withheld_after_reopen(self):
         db = Path(self.enterContext(TemporaryDirectory()))/'rates.sqlite'
         ask = self.enterContext(patch('server.ask_model',side_effect=AssertionError('offline only')))

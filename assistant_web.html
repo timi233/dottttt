@@ -90,7 +90,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <small id="threadFilterHint">只查已载入的标题、完整编号或编号的前 8 位、后 8 位，不发送关键词。↓ 移到结果，Enter 打开。</small>
 <small id="threadFilterCount" role="status" aria-live="polite" aria-atomic="true">正在读取本机会话…</small></div>
 <ul class="threads" id="threads" aria-label="会话列表"></ul></aside>
-<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/" target="_blank" rel="noopener" aria-label="新建附件任务（新标签页）">＋ 新建附件任务 ↗</a></div><div class="line"><button id="newDraft" type="button" class="quiet" hidden>＋ 新对话草稿</button></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p><p id="newDraftInfo" class="meta wrap" role="status" hidden></p><div class="line" id="historySyncBar" hidden><button type="button" class="quiet" id="checkHistory" aria-controls="messages">检查新消息</button><button type="button" class="quiet" id="jumpIncoming" aria-controls="messages" hidden>跳到新增记录开头</button><span id="historySyncStatus" class="meta" role="status"></span></div>
+<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/" target="_blank" rel="noopener" aria-label="新建附件任务（新标签页）">＋ 新建附件任务 ↗</a></div><div class="line"><button id="newDraft" type="button" class="quiet" hidden>＋ 新对话草稿</button></div><h2 class="wrap" id="chatTitle" dir="auto">开始新的对话</h2><p id="modeInfo" class="meta"></p><p id="newDraftInfo" class="meta wrap" role="status" hidden></p><div class="line" id="historySyncBar" hidden><button type="button" class="quiet" id="checkHistory" aria-controls="messages">检查新消息</button><button type="button" class="quiet" id="jumpIncoming" aria-controls="messages" hidden>跳到新增记录开头</button><span id="historySyncStatus" class="meta" role="status"></span></div>
 <details id="phoneHandoff" class="phone-handoff" hidden><summary>怎样在手机上看这段对话？</summary><div class="guide">
 <p>先在电脑客户端核对。此网页不检查设备状态、开启连接或授予权限。</p>
 <p>在「查找会话」中定位 <strong id="phoneHandoffTitle" class="wrap" dir="auto"></strong>。完整编号：<code id="phoneHandoffId"></code>（尾号 <code id="phoneHandoffTail"></code>）。</p>
@@ -2697,7 +2697,7 @@ function drawThreads(){
        state.threads.filter(t=>idOf(t)===id).length!==1)return;
     say('');select(id,true)
    },'');
-   b.dataset.threadId=id;
+   b.dataset.threadId=id;b.dir='auto';
    const detail=tag('small',null,'thread-row-meta');detail.id='thread-detail-'+id;
    b.setAttribute('aria-describedby',detail.id);li.append(b,detail);
   }

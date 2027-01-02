@@ -119,6 +119,18 @@ class ReferenceReader(unittest.TestCase):
                 bind(x11,"XSync",c_int,c_void_p,c_int)(d,0)
                 b.expect("q('previousReply').scrollTop+q('previousReply').clientHeight>=q('previousReply').scrollHeight-2",
                          "read last reference line")
+                # Select only the focused reference, not the draft, phone
+                # controls, or explanatory copy. The browser owns Copy.
+                ctrl = user_input.keysym(user_input.d, 0xffe3)
+                key_a = user_input.keysym(user_input.d, ord('a'))
+                for key, down in ((ctrl, 1), (key_a, 1), (key_a, 0), (ctrl, 0)):
+                    self.assertTrue(user_input.key(user_input.d, key, down, 0))
+                user_input.sync(user_input.d, 0)
+                b.expect("document.activeElement===q('previousReply')&&getSelection().rangeCount===1&&"
+                         "q('previousReply').contains(getSelection().getRangeAt(0).commonAncestorContainer)&&"
+                         "getSelection().getRangeAt(0).cloneContents().textContent===" + json.dumps(answer),
+                         "Select All must not include unrelated page text outside the reference")
+                self.assertEqual(wire,before)
                 b.tab()
                 active = user_input.read("(()=>{const e=document.activeElement;return [e.tagName,e.id,e.dataset.el||'',e.textContent.trim().slice(0,20)]})()","focus after reading")
                 self.assertEqual(active[2],"returnToDraft",f"{width}px: next Tab from the reply went to {active!r}")

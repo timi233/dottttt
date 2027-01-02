@@ -14,7 +14,10 @@ DATE = re.compile(
     rf"(?P<month>{DIGIT}{{1,2}})月(?P<day>{DIGIT}{{1,2}})[日号]"
     rf"|(?P<rel_month>本月|这个月|下个月|下月)\s*(?:的?最后一天|(?P<month_day>{DIGIT}{{1,2}})[日号])"
     r"|(?P<relative>大后天|后天|明天|明日|明早|明晚|今天|今日|今早|今晚)"
-    r"|(?P<week>本周|这周|下{1,2}周|本星期|下{1,2}星期)(?P<weekday>[一二三四五六日天])")
+    # A spoken classifier before 星期/礼拜 is still an explicit week. Without
+    # a date token a correction can be mistaken for part of the task title.
+    r"|(?P<week>(?:本|这|上{1,2}|下{1,2})周|(?:本|这个?|上{1,2}个?|下{1,2}个?)(?:星期|礼拜))"
+    r"(?P<weekday>[一二三四五六日天])")
 WEEKDAY = "一二三四五六日"
 # Only a whole parenthetical day adjacent to the calendar/clock constrains
 # the date. A weekday in the actual task or its name is ordinary text.
@@ -311,7 +314,8 @@ def _day(token, today):
         offset, implied = RELATIVE[token["relative"]]
         return today + timedelta(days=offset), implied
     weekday = WEEKDAY.index(token["weekday"].replace("天", "日"))
-    return today + timedelta(days=weekday - today.weekday() + 7 * token["week"].count("下")), ""
+    weeks = token["week"].count("下") - token["week"].count("上")
+    return today + timedelta(days=weekday - today.weekday() + 7 * weeks), ""
 
 
 def _unique_local(naive, tz):

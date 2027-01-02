@@ -13,6 +13,24 @@ class TitleSelection(TestCase):
     poll = Fixture.poll
     observe = Fixture.observe
 
+    def test_session_names_keep_their_own_punctuation_order_in_list_and_heading(self):
+        rtl, ltr = self.create('مرحبا!'), self.create('Review!')
+        self.poll()
+        b = self.b
+        b.act("window.nameButton=id=>document.querySelector('#threads [data-thread-id=\"'+id+'\"]');"
+              "window.nameOrder=e=>{const n=e.firstChild,r=document.createRange(),x=i=>{"
+              "r.setStart(n,i);r.setEnd(n,i+1);const g=r.getBoundingClientRect();return g.left+g.width/2};"
+              "return Math.sign(x(n.length-1)-x(0))}")
+        for tid, title, direction in ((rtl, 'مرحبا!', -1), (ltr, 'Review!', 1)):
+            b.act(f"nameButton('{tid}').click()")
+            b.expect(f"active==='{tid}'&&document.activeElement===$('prompt')", 'selected conversation not ready')
+            b.expect(f"nameButton('{tid}').textContent==='{title}'&&$('chatTitle').textContent==='{title}'&&"
+                     f"nameOrder(nameButton('{tid}'))==={direction}&&nameOrder($('chatTitle'))==={direction}",
+                     'the final punctuation sits on the wrong side of the session name')
+            b.expect(f"getComputedStyle(nameButton('{tid}').nextElementSibling).direction==='ltr'&&"
+                     "getComputedStyle($('modeInfo')).direction==='ltr'", 'direction leaked into local UI labels')
+        self.assertFalse(self.turns)
+
     def test_passive_overview_keeps_title_range_for_copy_but_never_moves_it_between_threads(self):
         title = '春季项目 · 𠮷部门联席 · 甲版'
         a = self.create(title)

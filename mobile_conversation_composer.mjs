@@ -668,6 +668,19 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     editor.setSelectionRange(range.start, value.length);
     editor.scrollTop = editor.scrollHeight;
   });
+  // Hardware-keyboard readers can copy the local reference without also
+  // selecting the surrounding phone page. Leave Copy and the editor native.
+  elements.previousReply.addEventListener('keydown', event => {
+    const reader = elements.previousReply;
+    if (event.target !== reader || doc.activeElement !== reader || elements.previous.hidden ||
+        !elements.previous.open || event.isComposing || event.keyCode === 229 ||
+        event.altKey || event.shiftKey || event.ctrlKey === event.metaKey ||
+        event.key.toLowerCase() !== 'a') return;
+    const selection = host.getSelection();
+    if (!selection) return;
+    event.preventDefault();
+    selection.selectAllChildren(reader);
+  });
   elements.returnToDraft.addEventListener('click', () => {
     if (!elements.previous.open || elements.previous.hidden || elements.draft.disabled || elements.draft.readOnly) return;
     elements.previous.open = false;

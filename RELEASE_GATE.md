@@ -4,15 +4,17 @@
 
 ## 当前候选：能否交付
 
-**仍不能正式交付。** [R236 候选](https://github.com/timi233/dottttt/commit/a2edcaa6661595c509f9a4bb0cef581215fcac49) 托管验收已终结（北京时间 2027-01-02）。四平台普通回归均零失败，Windows 安装组与双 Linux 开发包通过；Unix 后续专项取消，不能认定全部 CI 通过。
+**仍不能正式交付。** [R237 候选](https://github.com/timi233/dottttt/commit/c819778a0950f0f4dc3cb197356cff55be5e9573) 托管验收已终结（北京时间 2027-01-02）。三 Unix 普通回归零失败，Windows 普通回归一项超时；Windows 安装组与双 Linux 开发包通过。Unix 后续专项取消，不能认定全部 CI 通过。
 
 | 平台 | 已核实 | 仍不能据此认定 |
 | --- | --- | --- |
-| Ubuntu、Arch x86_64 | [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/53208377366/job/164771269397) 2669 通过、380 条件跳过；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/53208377366/job/164771269357) 2606 通过、443 条件跳过。两平台安装子套件各 44 项、9 条件跳过、0 失败。开发包 [Ubuntu](https://github.com/timi233/dottttt/actions/runs/53208377404/job/164771269659) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53208377404/job/164771269853) 各 202/202。 | 后续专项取消；开发包不等同签名发行或独立实体机验收。 |
-| Windows x64 | [安装组](https://github.com/timi233/dottttt/actions/runs/53208377407/job/164771269328) Edge 32/32、手机 40/40、会话 10/10、Word 3/3；首条回复 3766ms。[普通源码](https://github.com/timi233/dottttt/actions/runs/53208377407/job/164771268915) 3211 项、2032 通过、1179 条件跳过、0 失败。 | 旧首写候选保护仍拒绝（assistant_store.py 基线已变）；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户。历史延迟根因未证。 |
-| macOS Apple silicon | [R236 冻结包](https://github.com/timi233/dottttt/actions/runs/53208377367/job/164771268751) 持有 FD 源端 4/4，实际 Aqua 选择器 rc=22, posted=0。[R236 普通源码](https://github.com/timi233/dottttt/actions/runs/53208377366/job/164771269003) 3196 项、2398 通过、798 条件跳过；另 44 项、13 条件跳过、0 失败，随后取消。 | 无真实 Aqua 目录选择归档证据，无签名公证分发验收；后续专项未完成。 |
+| Ubuntu、Arch x86_64 | [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/53215304987/job/164793250447) 2675 通过、381 条件跳过；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/53215304987/job/164793250286) 2612 通过、444 条件跳过。两平台安装子套件各 44 项、9 条件跳过、0 失败。开发包 [Ubuntu](https://github.com/timi233/dottttt/actions/runs/53215304945/job/164793250517) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53215304945/job/164793250202) 各 202/202。 | 后续专项取消；开发包不等同签名发行或独立实体机验收。 |
+| Windows x64 | [安装组](https://github.com/timi233/dottttt/actions/runs/53215304962/job/164793250385) Edge 32/32、手机 40/40、会话 10/10、Word 3/3；首条回复 2562ms。[普通源码](https://github.com/timi233/dottttt/actions/runs/53215304962/job/164793250664) 3218 项、2037 通过、1180 条件跳过、1 失败。 | 旧首写候选保护仍拒绝（assistant_store.py 基线已变）；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户。历史延迟根因未证。 |
+| macOS Apple silicon | [R237 冻结包](https://github.com/timi233/dottttt/actions/runs/53215304989/job/164793250315) 持有 FD 源端 4/4，实际 Aqua 选择器 rc=22, posted=0。[R237 普通源码](https://github.com/timi233/dottttt/actions/runs/53215304987/job/164793250479) 3203 项、2404 通过、799 条件跳过，随后取消。 | 无真实 Aqua 目录选择归档证据，无签名公证分发验收；后续专项未完成。 |
 
-R232 至 R236 Windows 安装连续通过仅说明各轮复验成功，不能据此断定 R231 原事务阶段延迟根因已修复。无时限、授权、拒绝及持久性条件变更。
+R232 至 R237 Windows 安装连续通过仅说明各轮复验成功，不能据此断定 R231 原事务阶段延迟根因已修复。R237 Windows 普通套件的一个审核测试未观察到规定时间内开始，随后清理也未观察到完成。两处断言属于同一用例；此前该 Windows 用例和本轮三 Unix 成功，测试文件未变化。独立复核没有定位根因，不能认定是调度、产品或权限失效。保持该项未验收，无时限、授权、拒绝及持久性条件变更。
+
+R238 开发候选：六项实际可用性缺口修复。附件同一百分比的全半角符号只在比较键归一，原件原值和出处不变，千分比及无单位仍不混排；桌面跟进列表小键盘回车打开确切选中事项下一步；Web 中英文及阿拉伯语标题保留各自标点方向；手机上一条只读回复的全选限于参考正文，不扰动草稿；明确“改到下个星期一上午九点”按对应民用周核对新日期、旧时间不保留，仍需明确确认；口述省略逗号但有“并”的完整双 Word 指令返回准确两个文件。合并定向及相关回归 27/27（HTTP/语义 21、实际 Tk 3、实际 WebKit 3），手机状态机 27/27。均为隔离合成资料，无真机、模型、授权或时限变更。
 
 R237 开发候选：六项独立合成场景缺口修复。附件显式按版本号升降序排列，数字分段而非字符串排序、保留并列原件顺序；混合版本段数仍拒绝。Linux Tk 提醒及跟进详情 Ctrl+A/C 复制当前只读记录；Web 跳到新消息后全选仅限本会话、不扰动草稿；手机横屏长回复可保留跳至续聊入口，大屏短回复不增加入口；明确“明天凌晨十二点半”按所指日期 00:30 预览，仍需确认，矛盾时刻拒绝；Word 显式核对字段指令保留完整引用字段并返回两份原文报告。合并定向及相关回归 28/28（HTTP/语义 21、实际 Tk 4、实际 WebKit 3），手机状态机 27/27。均为隔离合成资料，无真机、模型、授权或时限变更。
 

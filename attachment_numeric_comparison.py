@@ -138,6 +138,11 @@ def _unit_key(units):
     # Position is not a different currency. Keep actual notation on the
     # record for citations/diagnostics; never equate a symbol, alias or FX.
     prefix, suffix = units
+    # U+FF05 is a wide glyph for the same percent unit, not a different
+    # scale. Compare only the key; source text, line/cell locations and
+    # printed precision stay untouched. Do not equate ‰, ‱ or a bare ratio.
+    if prefix is None and suffix == "％":
+        return None, "%"
     return (None, prefix) if prefix in _ISO_CODES else units
 
 

@@ -21,9 +21,10 @@ _CHECK_FIELD = rf"核对[ \u3000]*(?:字段[ \u3000]*)?({_NAT_QUOTED.pattern})"
 # a colon or comma. Vary only the surrounding horizontal typography.
 _COMMAND = re.compile(_PREFIX.pattern + _DOC + r"[ \u3000]*[：:,，][ \u3000]*" + _CHECK_FIELD + r"[。]?")
 # Swapping the two explicit clauses does not change the requested deliverable.
-# Require the complete literal and a comma: a question about creating documents
-# or a negated request is not an instruction to create them.
-_FIELD_FIRST = re.compile(_POLITE + _CHECK_FIELD + r"[ \u3000]*[,，][ \u3000]*并?" + _GENERATE)
+# Require a comma or an explicit conjunction. Spoken requests often omit
+# punctuation; never infer a second action from two adjacent fragments.
+_FIELD_JOIN = r"[ \u3000]*(?:[,，][ \u3000]*并?|并)[ \u3000]*"
+_FIELD_FIRST = re.compile(_POLITE + _CHECK_FIELD + _FIELD_JOIN + _GENERATE)
 _FIELD_FIRST_END = re.compile(_DOC + r"[。]?")
 WORD_PAIR_TITLES = ("原文核对报告", "待复核清单")
 _INCOMPLETE = {

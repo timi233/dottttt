@@ -2923,6 +2923,7 @@ class AssistantWindow:
                 return "break"
 
             box.bind("<Return>", read_step)
+            box.bind("<KP_Enter>", read_step)
             box.bind("<Double-Button-1>", lambda event: read_step(event, pointer=True))
             detail.bind("<Escape>", back_to_steps)
         self.panels[key] = (frame, title, box, detail)
