@@ -103,10 +103,16 @@ class SelectionError(unittest.TestCase):
             self.assertIn("第 1 个文件是空文件（0 字节）",reason)
             boot="/api/mobile/attachments/bootstrap"
             previous=sum(route==boot for route,_ in wire)
+            b.act("window.report=q('attachment-status');const range=document.createRange();"
+                  "range.selectNodeContents(report);getSelection().removeAllRanges();getSelection().addRange(range);"
+                  "window.selected=getSelection().toString()")
             b.spin(9.5)
             self.assertGreater(sum(route==boot for route,_ in wire),previous)
             self.assertEqual(ui.read("q('attachment-status').innerText","feedback after same-scope poll"),
                              reason,"same-batch metadata cannot erase why nothing was staged")
+            b.expect("selected.includes('现场记录 <五月>.txt')&&getSelection().toString()===selected",
+                     "same-scope poll preserves the exact in-page selection")
+            b.act("getSelection().removeAllRanges()")
             b.expect("q('attachment-files').hidden&&q('attachment-upload').hidden&&"
                      "!q('attachment-choose').hidden&&reads===0","no local or remote file was accepted")
             b.pick([saved])
@@ -116,6 +122,31 @@ class SelectionError(unittest.TestCase):
             # The picker may order a multi-selection differently from the user.
             # Nothing from a rejected group is staged: the status is the only
             # place to identify which otherwise valid original needs correcting.
+            # A rejected size leaves only the in-page notice. Its filename
+            # must read like the original, independently of the Chinese prose.
+            bind(wk,"webkit_settings_set_default_font_size",None,c_void_p,c_uint)(settings,16)
+            for filename,rtl in (("رف 28-.txt",True),("Box 28-.txt",False)):
+                f=root/filename; f.write_bytes(b"")
+                b.size(390,568); b.pick([f])
+                b.expect("q('attachment-status').textContent.includes("+json.dumps(filename)+")","exact size-error basename")
+                b.act("q('attachment-status').scrollIntoView({block:'center'})")
+                geom=ui.read("""(()=>{
+                    const el=q('attachment-status'),start=el.textContent.indexOf('28-'),end=el.textContent.indexOf('.txt',start)+3;
+                    const glyph=i=>{const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+                      for(let n=walk.nextNode();n;n=walk.nextNode()){
+                        if(i>=n.length){i-=n.length;continue}
+                        const r=document.createRange();r.setStart(n,i);r.setEnd(n,i+1);
+                        const b=r.getBoundingClientRect();return [b.x+b.width/2,b.y]}}
+                    return [glyph(start),glyph(end)]
+                })()""","rendered digit and suffix inside the rejection")
+                (digit,dy),(suffix,sy)=geom
+                self.assertTrue(0 <= dy < 568 and 0 <= sy < 568, "name is inside the visible viewport")
+                self.assertLessEqual(abs(dy-sy),1,"short name fits one line in this sample")
+                self.assertTrue(suffix<digit if rtl else suffix>digit,
+                                f"{filename}: suffix displayed on the wrong side of the digits: {geom}")
+                b.expect("q('attachment-files').firstElementChild===original&&reads===0",
+                         "reject locally without replacing the previously staged original")
+            bind(wk,"webkit_settings_set_default_font_size",None,c_void_p,c_uint)(settings,32)
             unsafe = root / "不可回显\u202e误导.txt"
             unsafe.write_bytes(b"fixture")
             for width,choices,reason in (
@@ -143,7 +174,9 @@ class SelectionError(unittest.TestCase):
                         self.assertIn(spaced.name, unquote(copied))
                     self.assertNotIn(good.name, status)
                     self.assertNotIn(str(root), status)
-                    self.assertFalse(ui.read("!!q('attachment-status').firstElementChild", "filename is literal text"))
+                    self.assertEqual(ui.read("Array.from(q('attachment-status').querySelectorAll('*'),"
+                        "e=>[e.localName,e.textContent==="+json.dumps(named.name)+"])",
+                        "only the exact literal basename, never markup"), [["bdi",True]])
                 else:
                     self.assertNotIn("文件名：",status,"do not echo unvalidated metadata or guess after a count rejection")
                     self.assertNotIn("不可回显",status)

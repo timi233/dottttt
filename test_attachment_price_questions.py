@@ -136,3 +136,69 @@ class PriceQuestions(TestCase):
         for q in ("哪份附件的含税报价换算成人民币最便宜？", "哪份附件的含税报价最便宜？再替我下单",
                   "哪份附件的含税报价涨幅最便宜？", "哪份附件的含税或未税报价最便宜？"):
             self.assertIsNone(NumericComparison.parse(q), q)
+
+    def test_unit_price_keeps_the_printed_denominator_through_restart(self):
+        db = Path(self.enterContext(TemporaryDirectory())) / "unit-quotes.sqlite"
+        model = self.enterContext(patch("server.ask_model", side_effect=AssertionError("offline only")))
+        send = self.enterContext(patch("attachment_model_transport.PreparedRequest.send", side_effect=AssertionError))
+        saved = []
+        with running_service(db) as port:
+            for field, last, ok in (
+                ("含税单价", "9.900 CNY/件", True), ("单价", "CNY 9.900/件", True),
+                ("不含税单价", "9.900 USD/件", False), ("未税单价", "9.900 CNY/台", False),
+                ("单价", "9.900 CNY", False), ("单价", "9.900/件", False),
+                ("单价", "约 9.900 CNY/件", False), ("单价", "9.900 CNY/十件", False),
+                ("单价", "$9.900/件", False), ("含税总价", "9.900 CNY/件", False),
+            ):
+                with self.subTest(field=field,last=last):
+                    vals = ("CNY 11.00/件", "9.90 CNY/件", last)
+                    rows = (txt("旧单价：0.01 CNY/件\r\n"+field+"："+vals[0]),
+                            word("批次：乙", field+"："+vals[1]),
+                            book(cols(5, "旧单价", "0.01 CNY/件"), cols(17, field, last)))
+                    prompt = f"这三份附件里，哪份附件的{field}最便宜？"
+                    task, _, result = self.start(port, rows, prompt=prompt)
+                    body = result["text"]
+                    self.assertEqual(result["mode"], "literal-fields")
+                    self.assertEqual(result["files"], [{"filename":n,"sha256":h} for n,_,h in rows])
+                    if ok:
+                        self.assertIn("最低原文数值（并列 2 份）", body.splitlines()[0])
+                        self.assertIn("附件 2",body.splitlines()[0])
+                        self.assertIn("附件 3",body.splitlines()[0])
+                        for pos, val in zip(("第 2 行", "正文第 2 段", "字段 A17 / 值 B17"), vals):
+                            self.assertIn(f'{pos}：「{field}」 = "{val}"',body)
+                    else:
+                        self.assertTrue(body.startswith("未比较数值"), body)
+                        self.assertNotIn(' = "',body)
+                    self.assertNotIn("0.01",body)
+                    code, md = self.call(port,task+"/result.md")
+                    self.assertEqual(code,200)
+                    self.assertIn(body.encode(),md)
+                    saved.append((task,result,md,ok,last))
+        with running_service(db) as port:
+            for task,result,md,ok,last in saved:
+                self.assertEqual(self.call(port,task)[1]["result"],result)
+                self.assertEqual(self.call(port,task+"/result.md"),(200,md))
+                code, cell = self.call(port,task+"/sources/2/cell",{"sheet":"项目","cell":"B17"})
+                self.assertEqual(code,200 if ok else 409)
+                if ok:
+                    self.assertEqual(cell["value"],last)
+        model.assert_not_called()
+        send.assert_not_called()
+
+    def test_flat_unit_price_never_converts_currencies_or_counts(self):
+        def report(field, values):
+            return query(*(f"行号：{i}\n{field}：{v}" for i, v in enumerate(values)),
+                         question=f"哪份附件的「{field}」最低？").report(expected=3)
+        for unit in ("份", "台", "件"):
+            with self.subTest(basis=unit):
+                vals = (f"GBP 11.01/{unit}", f"9.90 GBP/{unit}", f"GBP 9.900/{unit}")
+                self.assertIn("最低数值（并列）：附件 2、附件 3", report("单价", vals))
+        for v in ("USD 8/件", "GBP 8/台", "8/件", "GBP 8", "GBP 8/10件",
+                  "GBP 8/件/套", "约 GBP 8/件", "8元/台", "£8/件", "GBP 8 EUR/件"):
+            with self.subTest(invalid=v):
+                body = report("单价", ("GBP 12/件", "GBP 11/件", v))
+                self.assertTrue(body.startswith("未比较数值"), body)
+                self.assertNotIn("最低数值", body)
+        for field in ("报价", "总价", "单价涨幅"):
+            body = report(field, ("GBP 12/件", "GBP 11/件", "GBP 10/件"))
+            self.assertTrue(body.startswith("未比较数值"), body)

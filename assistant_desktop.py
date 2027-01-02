@@ -2628,7 +2628,7 @@ class AssistantWindow:
                        self.attachment_table_read, self.compose, footer):
             widget.bind("<Configure>", schedule_chat_layout, add="+")
 
-        self.make_panel("memory", "记忆", "这里是你主动保存的本机记忆。修改或删除不会改写已有聊天。", [("新增记忆", self.add_memory), ("编辑所选", self.edit_memory), ("删除所选", self.del_memory)])
+        self.make_panel("memory", "记忆", "查找你主动保存的本机记忆，多个词用空格隔开。修改或删除不影响已有聊天。", [("新增记忆", self.add_memory), ("编辑所选", self.edit_memory), ("删除所选", self.del_memory)])
         self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder), ("撤回所选", self.cancel_reminder),
                 ("周期提醒…", self.open_recurring_rules)])
         self.make_panel("followups", "跟进", "选中事项，按回车或双击读下一步；Esc 返回列表。",
@@ -5563,8 +5563,8 @@ class AssistantWindow:
             def memory_search_key(text):
                 return unicodedata.normalize("NFKC", text).casefold()
 
-            query = memory_search_key(self._memory_query.get().strip())
-            searching = bool(query)
+            terms = tuple(dict.fromkeys(memory_search_key(self._memory_query.get()).split()))
+            searching = bool(terms)
             total = len(rows)
             # Number identical full bodies oldest-first within the already loaded
             # overview. Neither a filter nor a newer copy renumbers an older row.
@@ -5577,7 +5577,14 @@ class AssistantWindow:
                 if totals[body] > 1:
                     seen[body] += 1
                     box._memory_copy_labels[row_id(row)] = f"同文记忆 {seen[body]} / {totals[body]}"
-            self._memory_rows = rows = [r for r in rows if query in memory_search_key(row_text(r))] if searching else rows
+            if searching:
+                # Match all tokens in the same note, even across lines; never
+                # combine records or rewrite the literal body used for review.
+                def matches(row):
+                    body = memory_search_key(row_text(row))
+                    return all(term in body for term in terms)
+                rows = [r for r in rows if matches(r)]
+            self._memory_rows = rows
             self._memory_count.configure(text=f"找到 {len(rows)} / {total} 条" if searching else "")
         anchored = key in ("alerts", "reminders", "memory", "followups", "drafts", "actions")
         top_row, selected_visible = None, False

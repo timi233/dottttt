@@ -105,6 +105,42 @@ class WordReviewReasons(TestCase):
                 self.assertEqual(self.slot(port, owner, key, slot)[:2], (200, original))
         self.inference.assert_not_called()
 
+    def test_pending_export_is_not_a_value_but_similar_record_id_stays_literal(self):
+        command = "请先核对「Record ID」字段，再生成两份 Word 文档。"
+        pending = "\u202f#GETTING_DATA\u00a0"
+        valid = ("#GETTING_DATA-17", "#getting_data")
+        docs = [s.encode() for s in ("record ID：WRONG\r\nRecord ID：" + pending,
+                "Record ID：" + valid[0], "Record ID：" + valid[1])]
+        with running_service(self.db) as port:
+            owner, other = self.thread(port), self.thread(port)
+            task, originals = self.batch(port, owner, instruction=command, docs=docs)
+            for i, raw in enumerate(docs):
+                self.assertEqual(self.call(port, f"/api/tasks/{task}/files", {
+                    "event_id": f"{RID}:{i}", "filename": SAME_NAME, "data": b64encode(raw).decode()})[0], 200)
+            result = self.result(port, task)
+            self.assertEqual((result["instruction"], result["result"]["files"]), (command, originals))
+            saved = []
+            for slot in (1, 2):
+                code, body, _ = self.slot(port, owner, task, slot)
+                self.assertEqual(code, 200)
+                saved.append(body)
+            report, review = map(read_docx, saved)
+            self.assertNotIn(pending, "".join(report + review), "pending spreadsheet data published as a verified ID")
+            self.assertNotIn("WRONG", "".join(report + review))
+            item = next(p for p in review if p.startswith("附件 1 · "))
+            self.assertIn("第 2 行是电子表格错误标记", item)
+            self.assertEqual(review[review.index(item) + 1], "原件 SHA-256：" + originals[0]["sha256"])
+            self.assertIn(f"附件 1 · {SAME_NAME}：无法确认可引用的值。", report)
+            for i, value in enumerate(valid, 2):
+                item = f"附件 {i} · {SAME_NAME} · 第 1 行 · 原文字段值：{value}"
+                self.assertEqual(report[report.index(item) + 1], "原件 SHA-256：" + originals[i-1]["sha256"])
+                self.assertFalse(any(p.startswith(f"附件 {i} · ") for p in review))
+        with patch.object(WordPairRequest, "outputs", side_effect=AssertionError("unexpected rerender")), running_service(self.db) as port:
+            for slot, original in enumerate(saved, 1):
+                self.assertEqual(self.slot(port, owner, task, slot)[:2], (200, original))
+                self.assertEqual(self.slot(port, other, task, slot)[0], 404)
+        self.inference.assert_not_called()
+
     def test_download_distinguishes_empty_placeholder_and_oversize_and_survives_restart(self):
         prefix = "负责人："
         limit = 2048

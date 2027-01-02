@@ -50,6 +50,37 @@ class ReminderFormError(unittest.TestCase):
             row,=self.srv.assistant.store.reminders()
             self.assertEqual(row['text'],'合成提醒：核对表单')
 
+    def test_invisible_body_is_correctable_before_any_create(self):
+        b = self.b
+        b.act("""$('reminderPanel').open=true;
+            window.bodyField=$('remText');window.fromTime=$('remTime');
+            window.sendOnce=$('remForm').querySelector('button[type=submit]');
+            bodyField.value='\u200b\u2066\u2069';fromTime.value='2099-06-04T09:15';
+            window.originalBody=bodyField.value;
+            window.dueBefore=uniqueLocalReminderUTC(fromTime.value);""")
+        posts=[]
+        old=Handler.reply
+        def observe(handler,status,body,html=False):
+            if handler.server is self.srv and handler.command=='POST':
+                posts.append((handler.path,status))
+            return old(handler,status,body,html)
+        with patch.object(Handler,'reply',observe):
+            b.act("sendOnce.click()")
+            b.expect("""document.activeElement===bodyField&&
+                bodyField.getAttribute('aria-invalid')==='true'&&
+                !$('remTextError').hidden&&$('remTextError').textContent.includes('可见')&&
+                bodyField.value===originalBody&&fromTime.value==='2099-06-04T09:15'""",
+                'format-only body must stay editable without creating a blank reminder')
+            self.assertEqual(posts,[]); self.assertEqual(self.srv.assistant.store.reminders(),[])
+            b.act("""bodyField.value='跟进👩‍💻研讨';bodyField.dispatchEvent(new Event('input',{bubbles:true}));
+                sendOnce.click();""")
+            b.expect("""$('reminders').textContent.includes('跟进👩‍💻研讨')&&!sendOnce.disabled""",
+                     'corrected visible reminder must be confirmed once')
+            self.assertEqual(posts,[('/api/assistant/reminders',200)])
+            row,=self.srv.assistant.store.reminders()
+            self.assertEqual(row['text'],'跟进👩‍💻研讨')
+            b.expect("dueBefore==="+repr(row['due_at']), 'due time must remain the selected time')
+
 
 if __name__=='__main__':
     unittest.main()

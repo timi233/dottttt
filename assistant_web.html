@@ -3311,15 +3311,15 @@ function withinFollowupLimit(value,limit){
 }
 // Judge the input, not its normalized form: real text may use joiners and
 // directional marks. This is local to new drafts, not old receipts or rows.
-const hasFollowupText=value=>/[^\s\p{Default_Ignorable_Code_Point}]/u.test(value);
+const hasVisibleFormText=value=>/[^\s\p{Default_Ignorable_Code_Point}]/u.test(value);
 function followupDraft(){
  const text=$('followText').value.trim(),next_step=$('followStep').value.trim(),time=$('followTime').value;
  // Do not use native maxlength: pasting a longer result would silently turn
  // it into a different, valid plan. Keep the user's excerpt local for editing.
  if(!withinFollowupLimit(text,160))return {field:'followText',error:'事项超出 160 字限制。原文已保留，请缩短后再记录。'};
- if(!hasFollowupText(text)||text.includes('\0'))return {field:'followText',error:'请填写可见的跟进事项（最多 160 字），不能只有空格或不可见字符。'};
+ if(!hasVisibleFormText(text)||text.includes('\0'))return {field:'followText',error:'请填写可见的跟进事项（最多 160 字），不能只有空格或不可见字符。'};
  if(!withinFollowupLimit(next_step,2048))return {field:'followStep',error:'下一步超出 2048 字限制。原文已保留，请缩短后再记录。'};
- if(!hasFollowupText(next_step)||next_step.includes('\0'))return {field:'followStep',error:'请填写下一步要做什么（最多 2048 字），需要可见文字。'};
+ if(!hasVisibleFormText(next_step)||next_step.includes('\0'))return {field:'followStep',error:'请填写下一步要做什么（最多 2048 字），需要可见文字。'};
  const due_at=time?uniqueLocalReminderUTC(time):null;
  if(time&&due_at===null)return {field:'followTime',error:'请选择明确的本地时间；夏令时重复或不存在的时刻请换一个时间，也可以留空。'};
  return {payload:{text,next_step,due_at}};
@@ -6102,6 +6102,10 @@ function formFieldError(field,message=''){
 for(const field of ['remText','remTime','followText','followStep','followTime'])$(field).addEventListener('input',()=>formFieldError(field));
 $('remForm').onsubmit=e=>{e.preventDefault();
  if(reminderPointer){say('先只读核对原创建编号，不要重复提交。未创建新提醒。');return}
+ // Validate only new form submissions; old reminder receipts remain readable.
+ if(!hasVisibleFormText($('remText').value)){
+  formFieldError('remText','提醒内容需要可见文字，不能只有空格或不可见字符。原文已保留。');return
+ }
  const payload=reminderPayload();
  if(!payload||Date.parse(payload.due_at)<=Date.now()){
   const text=$('remText').value.trim();

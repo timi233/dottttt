@@ -85,6 +85,13 @@ _NUMBER = re.compile(
 )
 
 
+# Only a printed price per one item. Keep the currency AND denominator in
+# its comparison key; "CNY/台" is not comparable with "CNY/件" or "CNY".
+_PER_ITEM_FIELDS = frozenset(("单价", "含税单价", "未税单价", "不含税单价"))
+_PER_ITEM_BASES = frozenset(("件", "台", "份"))
+_PER_ITEM_CODES = {f"{code}/{basis}": code for code in _ISO_CODES for basis in _PER_ITEM_BASES}
+
+
 def _quantity(value):
     matched = _NUMBER.fullmatch(value)
     if not matched or ((matched["prefix"] or matched["code"]) and matched["suffix"]):
@@ -279,6 +286,10 @@ class NumericComparison(EvidencePacket):
         self.explicit_price = explicit_price
 
     def dimension_problem(self, number, units):
+        # Validate the explicit currency, without discarding the denominator
+        # from the comparison key used across files.
+        if self.field in _PER_ITEM_FIELDS and units[0] is None and units[1] in _PER_ITEM_CODES:
+            units = (None, _PER_ITEM_CODES[units[1]])
         if problem := _rank_dimension_problem(self.field, number, units):
             return problem
         if self.explicit_price and not _PRICE_CURRENCIES.intersection(units):
@@ -287,6 +298,16 @@ class NumericComparison(EvidencePacket):
 
     def quantity(self, value):
         if not self.duration:
+            if self.field in _PER_ITEM_FIELDS and "/" in value:
+                amount, _, basis = value.rpartition("/")
+                parsed = _quantity(amount)
+                if parsed is None or basis not in _PER_ITEM_BASES:
+                    return None
+                number, units = parsed
+                _, code = _unit_key(units)
+                if code not in _ISO_CODES:
+                    return None
+                return number, (None, f"{code}/{basis}")
             return _quantity(value)
         # Never infer a missing unit or convert business days to calendar days.
         # 个 is a classifier, not a change of unit; the original is retained.

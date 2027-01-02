@@ -698,8 +698,20 @@ function mountAttachmentPanel() {
     if (phase === 'done') {
       paintResult(); // Choose the receipt and disclosure text together.
     } else {
-      const caption = message || copy[phase] || '';
-      if (ui.status.textContent !== caption) ui.status.textContent = caption;
+      if (message && typeof message === 'object') {
+        // A validated basename can read in a different direction from the
+        // surrounding notice. Keep its logical bytes and the live region's
+        // existing nodes on an unchanged local review.
+        const {before, name, after} = message;
+        if (ui.status.textContent !== before + name + after) {
+          const literal = document.createElement('bdi');
+          literal.textContent = name;
+          ui.status.replaceChildren(before, literal, after);
+        }
+      } else {
+        const caption = message || copy[phase] || '';
+        if (ui.status.textContent !== caption) ui.status.textContent = caption;
+      }
       clearResult();
     }
   }
@@ -889,9 +901,10 @@ function mountAttachmentPanel() {
       // The chooser is closed and none of this group will appear in the
       // list. Identify a size error by its safe local basename as well as
       // its ordinal, but never echo malformed names or read original bytes.
-      const which = safeName(file.name) ? '。文件名：' + file.name : '';
-      message = replacement ? '第 ' + (replacement.at + 1) + ' 份的新文件' + reason + which + '。原文件仍保留。'
-        : '第 ' + (invalid + 1) + ' 个文件' + reason + which + unchanged;
+      const prefix = replacement ? '第 ' + (replacement.at + 1) + ' 份的新文件' + reason
+        : '第 ' + (invalid + 1) + ' 个文件' + reason;
+      const after = replacement ? '。原文件仍保留。' : unchanged;
+      message = safeName(file.name) ? {before: prefix + '。文件名：', name: file.name, after} : prefix + after;
     } else {
       // Folder names aren't exposed by the system picker. Equal public metadata
       // does not prove the originals are the same. Do not read bytes on selection.

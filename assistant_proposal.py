@@ -54,7 +54,12 @@ TASK_ONE_PREFIX = r"一(?:起|同|并|对一)"
 # 三点二楼开会 is 15:00 on floor 2, not 15:02 with a truncated title.
 NUMBERED_PLACE = re.compile(rf"{NUMBER}(?:号(?:会议室|楼|门|厅|站台)|"
                             r"楼(?:大厅|会议室|前台|集合|开会|取件))")
-O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)({PAST_MINUTE}|半|整|一刻(?:钟)?|三刻(?:钟)?|"
+# 三点差一刻 / 三点差五分钟 names the following hour, not the
+# beginning of the interval. A bare 分 can also be a score.
+TO_MINUTE = rf"差\s*(?:一刻(?:钟)?|{NUMBER}\s*分钟)"
+TO_UNCLEAR = re.compile(rf"差\s*(?:不到|大约|大概)?\s*(?:{NUMBER}|几|半)\s*"
+                        r"(?:来|几|多|[.．][0-9０-９]+)?\s*(?:分钟?|刻|秒)")
+O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)({TO_MINUTE}|{PAST_MINUTE}|半|整|一刻(?:钟)?|三刻(?:钟)?|"
                      rf"{NUMBER}分|(?!{TASK_ONE_PREFIX}|{NUMBERED_PLACE.pattern}){NUMBER})?")
 PAST_UNCLEAR = re.compile(rf"过\s*(?:几\s*(?:分钟?|秒钟?)|一会[儿兒]?|一刻钟?|半个?小时|[0-9０-９零〇一二两三四五六七八九十百]+\s*分)")
 # A revision like “改到周五上午九点” names no week. Never keep the old
@@ -368,6 +373,14 @@ def _clock_tail(clock, day=None):
     if (clock.re is O_CLOCK and re.fullmatch(NUMBER, clock[2] or "")
             and raw.startswith(("来分", "几分"))):
         return "", "", "single_time_required"
+    if clock.re is O_CLOCK:
+        if (clock[2] or "").startswith("差"):
+            # An adjacent 的 qualifies a noun, rather than necessarily
+            # selecting an alarm. Do not truncate a seconds/fraction field.
+            if raw.lstrip().startswith(("的", "半")) or re.match(rf"\s*{NUMBER}\s*秒", raw):
+                return "", "", "single_time_required"
+        elif not clock[2] and TO_UNCLEAR.match(raw.lstrip()):
+            return "", "", "single_time_required"
     # 三点钟 is an exact spoken hour, but 三点钟楼集合 names a place.
     # Consume 钟 only at a visible boundary or before a clock qualifier;
     # then use the normal ambiguity checks (三点钟左右 is not 15:00).
@@ -420,7 +433,10 @@ def _clock_values(clock, colon, period, implied="", meridiem=""):
     try:
         hour = _number(clock[1])
         minute_part = clock[2] or ""
-        if not colon:
+        to_hour = not colon and minute_part.startswith("差")
+        if to_hour:
+            minute_part = minute_part[1:].removesuffix("分钟").strip()
+        elif not colon:
             if minute_part.startswith("过"):
                 minute_part = minute_part[1:].removesuffix("钟")
             minute_part = minute_part.removesuffix("分").strip()
@@ -446,6 +462,15 @@ def _clock_values(clock, colon, period, implied="", meridiem=""):
                     return None, None, "clock_invalid"
         elif not colon and not meridiem and 1 <= hour <= 12:
             return None, None, "clock_ambiguous"
+        if to_hour:
+            # The period describes the named hour (e.g. 中午十二点差一刻).
+            # Crossing the named civil date also changes a recurring weekday;
+            # ask rather than silently move the alarm to the previous day.
+            if not minutes:
+                return None, None, "clock_invalid"
+            if not hour:
+                return None, None, "single_time_required"
+            hour, minutes = hour - 1, 60 - minutes
     except (KeyError, ValueError, OverflowError):
         return None, None, "clock_invalid"
     return hour, minutes, None
