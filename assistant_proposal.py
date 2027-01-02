@@ -35,7 +35,10 @@ PERIODS = {
     "凌晨": (0, 7), "清晨": (4, 10), "早上": (4, 12), "上午": (6, 12), "中午": (11, 14),
     "下午": (12, 19), "傍晚": (16, 20), "晚上": (18, 24),
 }
-PERIOD = re.compile("|".join(PERIODS))
+# 早晨 can also begin an ordinary title (早晨版资料夹). Treat it as
+# 早上 only next to a clock, or alone as a request without an exact time.
+MORNING_CLOCK = r"早晨(?=\s*(?:$|(?:大约|大概|约)?[0-9０-９零〇一二两三四五六七八九十几或到至、~～–—-]{1,12}[点时:：]))"
+PERIOD = re.compile("|".join((*PERIODS, MORNING_CLOCK)))
 COLON = re.compile(rf"({DIGIT}{{1,2}})[:：]({DIGIT}{{2}})(?!{DIGIT})")
 # Only a marker immediately following a clock is temporal. In particular
 # the start of a task such as "PM2.5读数" is not a meridiem.
@@ -469,7 +472,7 @@ def _clock_values(clock, colon, period, implied="", meridiem=""):
                     or (period == "中午" and hour == 1)):
                 hour += 12
             for label in {period, implied} - {""}:
-                lo, hi = PERIODS[label]
+                lo, hi = PERIODS["早上" if label == "早晨" else label]
                 if not lo <= hour < hi:
                     return None, None, "clock_invalid"
         elif not colon and not meridiem and 1 <= hour <= 12:

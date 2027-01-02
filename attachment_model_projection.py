@@ -99,6 +99,26 @@ def _standalone_quoted_label(text, start, end):
             and all(c.isalpha() or c == " " for c in value))
 
 
+def _cuts_uncertainty(text, index):
+    # In "12.5 ± 0.3" both numbers belong to the same measurement. Spaces
+    # around the sign do not license rendering either side as an exact value.
+    left, right = index - 1, index
+    while left >= 0 and text[left].isspace():
+        left -= 1
+    while right < len(text) and text[right].isspace():
+        right += 1
+    if left < 0 or right == len(text):
+        return False
+    if text[left] == "±":
+        return bool(_NUMERIC_START.match(text, right))
+    if text[left].isdecimal() and text[right] == "±":
+        right += 1
+        while right < len(text) and text[right].isspace():
+            right += 1
+        return bool(_NUMERIC_START.match(text, right))
+    return False
+
+
 def _whole(text, start, end):
     def at(i):
         return text[i] if 0 <= i < len(text) else ""
@@ -134,7 +154,8 @@ def _whole(text, start, end):
                 (left.isdecimal() and right in _QUALIFIERS))
     left, right = at(start - 1), at(end)
     if (joined(start) or joined(end) or unicodedata.category(at(start)).startswith("M")
-            or _omits_comparison(text, start, end)):
+            or _omits_comparison(text, start, end)
+            or _cuts_uncertainty(text, start) or _cuts_uncertainty(text, end)):
         return False
     if ((not left or left.isspace() or left in _LEFT_DELIMS)
             and (not right or right.isspace() or right in _RIGHT_DELIMS)):

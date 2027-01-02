@@ -85,12 +85,14 @@ class EditCorrection(unittest.TestCase):
             return handle(service, method, path, payload)
         with patch.object(AssistantAPI, "handle", observe):
             self.b.act("$('prompt').value='未发送的聊天草稿';$('memText').value='未新增的草稿'")
-            with prompt_responses(self.b, [oversized, None]) as dialogs:
+            invisible = " \u200b\u200d\ufe0f "
+            with prompt_responses(self.b, [invisible, oversized, None]) as dialogs:
                 self.b.act(target+".click();window.answered=(window.answered||0)+1")
                 self.b.expect("window.answered===1", "dialog sequence returned")
             self.b.spin(.15)
             self.assertEqual(len(writes), 0, "an invalid edit sent a guaranteed-to-fail write")
-            self.assertEqual([d[2] for d in dialogs], [original, oversized])
+            self.assertEqual([d[2] for d in dialogs], [original, invisible, oversized])
+            self.assertIn("可见", dialogs[1][1])
             self.assertIn("2048", dialogs[-1][1])
             self.assertEqual(self.api.request(BASE)["memory"], [sibling, note])
             with prompt_responses(self.b, ["  ", oversized, corrected]) as dialogs:

@@ -2869,7 +2869,7 @@ class AssistantWindow:
         if key in ("followups", "alerts"):
             for control in buttons:
                 control.configure(width=0)
-        if key in ("followups", "alerts", "memory"):
+        if key in ("followups", "alerts", "memory", "drafts"):
             # The compact screen needs space for both windows: a seven-row
             # list at large DPI can leave less than four visible lines of
             # detail. Size the list against the actual allocated reading area,
@@ -2893,7 +2893,7 @@ class AssistantWindow:
                 count = max(2, min(7, (available - 6 * line) // row))
                 if current != count:
                     chosen = box.curselection()
-                    if key == "memory" and count < current and chosen and box.bbox(chosen[0]):
+                    if key in ("memory", "drafts") and count < current and chosen and box.bbox(chosen[0]):
                         # Tk still uses the old viewport until the next geometry event.
                         # Restore only the same previously visible, still-selected ID.
                         pinned = (chosen[0], box._row_ids[chosen[0]])

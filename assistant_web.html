@@ -4776,6 +4776,14 @@ const memoryMutationHints=new Map();
 // A focused row may follow only its own exact in-flight edit to the replacement
 // card. Keeping this temporary cue off the DOM avoids publishing the draft.
 const readingMemoryEdit=new WeakMap();
+// Both edit surfaces preserve the raw input for correction. In particular,
+// never replace a readable note with format controls alone. A joining mark
+// inside ordinary multilingual or emoji text is still part of the text.
+function memoryEditProblem(text){
+ if(text && !hasVisibleFormText(text))return '只有不可见字符。请输入可见的记忆正文，未提交修改。';
+ const count=Array.from(text).length;
+ return text && count<=2048 && !text.includes('\0')?'':'当前 '+count+' 字。请输入 1 至 2048 字，且不能包含空字符。未提交修改。';
+}
 function makeMemoryCard(r,epoch,pendingCreate){
  const li=tag('li',null,'record'),old=textOf(r),id=r.id;
  if(isTaskId(id)){li.dataset.memoryId=id;li.tabIndex=-1}
@@ -4813,10 +4821,9 @@ function makeMemoryCard(r,epoch,pendingCreate){
   const editing=()=>current()&&box.isConnected&&field.closest('li')===li;
   const close=()=>{box.remove();actions.hidden=false;if(current())source.focus()};
   function validEdit(text){
-   const count=Array.from(text).length;
-   if(text && count<=2048 && !text.includes('\0'))return true;
+   const message=memoryEditProblem(text);
+   if(!message)return true;
    field.setAttribute('aria-invalid','true');
-   const message='当前 '+count+' 字。请输入 1 至 2048 字，且不能包含空字符。未提交修改。';
    if(status.textContent!==message)status.textContent=message;
    return false;
   }
@@ -4843,15 +4850,15 @@ function makeMemoryCard(r,epoch,pendingCreate){
   while(current()){
    const entered=prompt(atDecision(question),draft);
    if(entered==null||!current())return;
-   const text=entered.trim(),count=Array.from(text).length;
-   if(text&&count<=2048&&!text.includes('\0')){
+   const text=entered.trim(),problem=memoryEditProblem(text);
+   if(!problem){
     if(text!==old)void changeMemory(id,old,{text},'记忆已更新。',current,epoch);
     return;
    }
    // The ordinary edit API counts Unicode code points, not UTF-16 units.
    // A locally invalid edit is never posted. Keep the original entry for
    // correction in this interaction only; cancelling discards it.
-   draft=entered;question='当前 '+count+' 字。请输入 1 至 2048 字，且不能包含空字符。未提交修改。';
+   draft=entered;question=problem;
   }
  });actions.append(edit,btn('删除记忆',()=>{
   if(current()&&confirm(atDecision('删除这条本机记忆？')+'\n\n'+old)&&current())

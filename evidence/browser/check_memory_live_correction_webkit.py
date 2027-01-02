@@ -15,6 +15,27 @@ class MemoryCorrectionFeedback(unittest.TestCase):
     poll = fx.OrdinaryMemoryFilter.poll
     open = fx.OrdinaryMemoryFilter.open
 
+    def test_invisible_replacement_cannot_erase_visible_note(self):
+        old = "合成行程\n去北馆"
+        note = self.api.request(fx.ROUTE, {"text": old})
+        self.poll(); self.open()
+        b = self.b
+        b.act("window.card=()=>document.querySelector('#memory [data-memory-id=\"" + note['id'] +
+              "\"]');card().querySelector('button').click();window.editor=card().querySelector('textarea');"
+              "window.bad=' \u200b\u200d\ufe0f ';editor.value=bad;card().querySelector('[data-memory-save]').click()")
+        b.expect("card().contains(editor) && editor.value===bad && document.activeElement===editor && "
+                 "editor.getAttribute('aria-invalid')==='true' && document.getElementById(editor.getAttribute('aria-describedby')).textContent.includes('可见')",
+                 "an invisible replacement must stay local and correctable instead of erasing a note")
+        self.assertEqual(self.api.request(BASE)["memory"], [note])
+        corrected = "去西馆\n👩‍🔧  取件"
+        b.act("editor.value=" + json.dumps(corrected) + ";editor.dispatchEvent(new Event('input',{bubbles:true}))")
+        b.expect("editor.getAttribute('aria-invalid')!=='true' && document.getElementById(editor.getAttribute('aria-describedby')).textContent.includes('尚未保存')",
+                 "visible content containing a joiner must remain valid")
+        self.assertEqual(self.api.request(BASE)["memory"], [note])
+        b.act("card().querySelector('[data-memory-save]').click()")
+        b.expect("card().querySelector('p').textContent===" + json.dumps(corrected), "corrected note changed")
+        self.assertEqual(self.api.request(BASE)["memory"], [{**note, "text": corrected}])
+
     def test_typed_correction_updates_only_exact_editor_before_explicit_save(self):
         old = "合成同文\n北馆"
         target, twin = [self.api.request(fx.ROUTE, {"text": old}) for _ in range(2)]
@@ -33,7 +54,7 @@ class MemoryCorrectionFeedback(unittest.TestCase):
 
         with patch.object(AssistantAPI, "handle", observe):
             self.b.act("c.querySelector('button').click();window.f=c.querySelector('textarea');"
-                       "window.statusNode=c.querySelector('[role=status]');"
+                       "window.statusNode=document.getElementById(f.getAttribute('aria-describedby'));"
                        "window.fits='甲'.repeat(2045)+'🐸\\n乙';window.raw='  '+fits+'AB  ';"
                        "f.value=raw;c.querySelector('[data-memory-save]').click()")
             self.b.expect("document.activeElement===f&&statusNode.textContent.includes('2050')",

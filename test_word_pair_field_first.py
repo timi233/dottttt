@@ -14,7 +14,24 @@ class FieldFirstWordPair(TestCase):
     scope, batch, slot, result = staticmethod(_Workbench.scope), _Workbench.batch, _Workbench.slot, _Workbench.result
 
     def test_exact_field_first_request_downloads_pair_and_reopens_originals(self):
-        request = '请核对“Record ID”，并生成两份 Word 文档。'
+        self._verify_pair('请核对“Record ID”，并生成两份 Word 文档。')
+
+    def test_spoken_first_then_downloads_two_files_after_cold_restart(self):
+        self._verify_pair('请先核对“Record ID”，然后生成两份 Word 文档。')
+
+    def test_spoken_then_is_not_a_condition_or_a_third_action(self):
+        first = '请先核对「Record ID」'
+        output = '生成两份 Word 文档'
+        cmd = first + '然后' + output
+        self.assertEqual(WordPairRequest.parse(cmd, 2).field, 'Record ID')
+        for middle in ('，然后考虑', '，如果一致然后', '，然后决定是否', '，然后不'):
+            with self.subTest(middle=middle):
+                self.assertIsNone(WordPairRequest.parse(first + middle + output, 2))
+        for ending in ('并发送', '吗？', '和一份PDF'):
+            with self.assertRaises(ValueError):
+                WordPairRequest.parse(cmd + ending, 2)
+
+    def _verify_pair(self, request):
         docs = [s.encode() for s in ("Record ID：SYN-7\nrecord ID：wrong", "record ID：unrelated")]
         with running_service(self.db) as port:
             owner, other = self.thread(port), self.thread(port)

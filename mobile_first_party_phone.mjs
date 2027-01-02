@@ -501,6 +501,21 @@ function mountAttachmentPanel() {
     if (focused && !resultUI['open-result'].hidden) resultUI['open-result'].focus();
   }
   resultUI['close-result'].addEventListener('click', putResultAway);
+  // Focus lands on the heading after an explicit read. A keyboard reader
+  // copying the open report needs only its displayed fields and citations,
+  // never the surrounding conversation or an unrelated draft.
+  const heading = resultUI['result-title'];
+  heading.addEventListener('keydown', event => {
+    const fields = resultUI['result-fields'];
+    if (event.target !== heading || document.activeElement !== heading || resultUI.result.hidden ||
+        fields.hidden || !fields.childElementCount || !disclosed || event.defaultPrevented ||
+        event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey ||
+        event.ctrlKey === event.metaKey || event.key.toLowerCase() !== 'a') return;
+    const selection = window.getSelection();
+    if (!selection) return;
+    event.preventDefault();
+    selection.selectAllChildren(fields);
+  });
   // Reading starts at the heading. Let a keyboard user close a long report
   // right there, without scrolling down or borrowing Escape from the draft.
   resultUI.result.addEventListener('keydown', event => {

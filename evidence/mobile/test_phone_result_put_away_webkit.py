@@ -87,6 +87,11 @@ class PutAwayReader(unittest.TestCase):
             def counts():
                 with lock:
                     return tuple(seen.count(r) for r in (ATTACHMENT_UPLOAD_ROUTE, ATTACHMENT_RESULT_READ_ROUTE, SEND_ROUTE))
+            def select_all():
+                ctrl, a = ui.keysym(ui.d, 0xffe3), ui.keysym(ui.d, ord("a"))
+                for code, down in ((ctrl,1), (a,1), (a,0), (ctrl,0)):
+                    self.assertTrue(ui.key(ui.d,code,down,0))
+                ui.sync(ui.d,0); b.spin(.12)
             def escape():
                 code = ui.keysym(ui.d, 0xff1b)
                 self.assertTrue(ui.key(ui.d, code, 1, 0) and ui.key(ui.d, code, 0, 0))
@@ -104,6 +109,25 @@ class PutAwayReader(unittest.TestCase):
                                   "actions on the large open result")
                 self.assertIn("收起结果",visible,"long open result cannot be put away locally without leaving the conversation")
                 b.act("by('attachment-result-title').focus()")
+                if round_no<=2:
+                    # Following "查看结果" the keyboard starts on this heading.
+                    # Ctrl+A should select the report rows, not the rest of chat.
+                    select_all()
+                    selection=ui.read("""(()=>{
+                        const e=by('attachment-result-fields'), s=getSelection();
+                        if(s.rangeCount!==1)return [false,false];
+                        const r=s.getRangeAt(0);
+                        return [e.contains(r.commonAncestorContainer),r.cloneContents().textContent===e.textContent]
+                    })()""","range after real Select All at the disclosed report")
+                    self.assertEqual(selection,[True,True],f"{width}px: Select All leaked out of the report")
+                    b.expect("d.value==='对照后继续这段草稿'&&d.selectionStart===1&&d.selectionEnd===4",
+                             "selecting fields must not rewrite or select the draft")
+                    b.act("d.focus()")
+                    select_all()
+                    b.expect("d.selectionStart===0&&d.selectionEnd===d.value.length",
+                             "native editor Select All still works")
+                    b.act("d.setSelectionRange(1,4);by('attachment-result-title').focus()")
+                    self.assertEqual(counts(),(2,round_no,0))
                 b.tab()
                 b.expect("document.activeElement===by('attachment-close-result')&&"
                          "by('attachment-close-result').getBoundingClientRect().height>=44&&"
