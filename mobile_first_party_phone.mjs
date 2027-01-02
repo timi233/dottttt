@@ -585,6 +585,20 @@ function mountAttachmentPanel() {
     else ui.files.removeAttribute('aria-describedby');
   }
 
+  // When the filename list itself is focused, Select All means the names
+  // in review, not neighboring messages, controls or the unfinished draft.
+  // Leave ordinary Copy and all editor shortcuts to the browser.
+  ui.files.addEventListener('keydown', event => {
+    const list = ui.files;
+    if (event.target !== list || document.activeElement !== list || ui.panel.hidden || list.hidden ||
+        !list.childElementCount || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.altKey || event.shiftKey || event.ctrlKey === event.metaKey || event.key.toLowerCase() !== 'a') return;
+    const selection = window.getSelection();
+    if (!selection) return;
+    event.preventDefault();
+    selection.selectAllChildren(list);
+  });
+
   function clearFileRows() {
     showSameNameHint([]);
     ui.correction.hidden = true;

@@ -123,6 +123,26 @@ class CorrectSlot(unittest.TestCase):
                 self.assertNotIn("第 3 份", caption, "unrelated original must not be marked as a matching name")
                 b.expect("!q('attachment-correction').open&&reads===0&&document.documentElement.scrollWidth<=innerWidth",
                          "metadata only, readable at preferred text size without opening a picker")
+                # A keyboard reader wants just the staged names, not the page,
+                # a conversation draft, or the adjacent duplicate metadata.
+                b.act("q('attachment-files').focus()")
+                b.expect("document.activeElement===q('attachment-files')", "filename list has focus")
+                ctrl, key_a = ui.keysym(ui.d, 0xffe3), ui.keysym(ui.d, ord("a"))
+                for code, down in ((ctrl, 1), (key_a, 1), (key_a, 0), (ctrl, 0)):
+                    self.assertTrue(ui.key(ui.d, code, down, 0))
+                ui.sync(ui.d, 0); b.spin(.1)
+                selection = ui.read("""(() => {
+                    const s = getSelection(), list = q('attachment-files');
+                    if (!s.rangeCount) return [false, null];
+                    const r = s.getRangeAt(0);
+                    return [list.contains(r.commonAncestorContainer),
+                            [...r.cloneContents().querySelectorAll('li')].map(e => e.textContent)];
+                })()""", "actual native selection after Ctrl+A on the staged filenames")
+                self.assertEqual(selection, [True, ["来源清单.txt", "来源清单.txt", "说明.log"]],
+                                 f"{width}px: filename selection escaped the staged list")
+                b.expect("d.value==='留给同一对话的草稿'&&d.selectionStart===1&&d.selectionEnd===5&&"
+                         "d.selectionDirection==='backward'&&reads===0&&!q('attachment-correction').open",
+                         "selecting names neither reads the originals nor changes the draft")
             b.activate("#attachment-correction summary")
             # At large type a person can reach a removal choice after its
             # group instruction has scrolled away. The focused, visible button

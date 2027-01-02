@@ -15,8 +15,9 @@ _GENERATE = r"生成[ \u3000]*[两2２][ \u3000]*份[ \u3000]*(?ai:word)"
 _DOC = r"(?:[ \u3000]*文档)?"
 _PREFIX = re.compile(_POLITE + _GENERATE)
 # “字段” is an optional noun outside the quoted key, never part of a
-# substitution. The capture still spans the full, unmodified literal.
-_CHECK_FIELD = rf"核对[ \u3000]*(?:字段[ \u3000]*)?({_NAT_QUOTED.pattern})"
+# substitution. Accept the noun on either side of the quotes, not both.
+_CHECK_FIELD = (rf"核对[ \u3000]*(?:(?P<prefix>字段)[ \u3000]*)?(?P<key>{_NAT_QUOTED.pattern})"
+                r"(?:[ \u3000]*(?P<suffix>字段))?")
 # An imperative can separate its document and field clauses with either
 # a colon or comma. Vary only the surrounding horizontal typography.
 _COMMAND = re.compile(_PREFIX.pattern + _DOC + r"[ \u3000]*[：:,，][ \u3000]*" + _CHECK_FIELD + r"[。]?")
@@ -82,11 +83,11 @@ class WordPairRequest(EvidencePacket):
             match = field_first if _FIELD_FIRST_END.fullmatch(text, field_first.end()) else None
         else:
             match = _COMMAND.fullmatch(text)
-        if match is None or not 1 <= len(match[1]) - 2 <= 48:
+        if match is None or (match["prefix"] and match["suffix"]) or not 1 <= len(match["key"]) - 2 <= 48:
             raise ValueError(guide)
         try:
             # Strip only the delimiters; never trim or normalize the key.
-            return cls(match[1][1:-1], expected)
+            return cls(match["key"][1:-1], expected)
         except ValueError:
             raise ValueError(guide) from None
 

@@ -90,7 +90,9 @@ class FieldFirstWordPair(TestCase):
         # The noun outside the quotes is grammar; the same characters inside
         # the quotes are part of the exact key. Do not select the shorter key.
         commands = ('请核对字段「字段编号」，并生成两份 Word 文档。',
-                    '生成两份 Word：核对 字段 「字段编号」')
+                    '生成两份 Word：核对 字段 「字段编号」',
+                    '请核对「字段编号」字段，并生成两份 Word 文档。',
+                    '生成两份 Word：核对「字段编号」 字段')
         docs = [s.encode() for s in ("编号：WRONG-A\n字段编号：SYN-17", "编号：WRONG-B")]
         saved = []
         with running_service(self.db) as port:
@@ -126,7 +128,9 @@ class FieldFirstWordPair(TestCase):
     def test_noun_does_not_allow_unquoted_extra_or_negated_field(self):
         cmd = "生成两份 Word：核对字段「字段编号」"
         for invalid in (cmd.replace("「字段编号」", "字段编号"), cmd + "和「状态」", cmd + "并发送",
-                        cmd.replace("核对字段", "不要核对字段"), cmd.replace("字段「", "字段字段「")):
+                        cmd.replace("核对字段", "不要核对字段"), cmd.replace("字段「", "字段字段「"),
+                        cmd + "字段", cmd.replace("核对字段", "核对") + "字段字段",
+                        cmd.replace("核对字段", "核对") + "字段和「状态」"):
             with self.assertRaises(ValueError):
                 WordPairRequest.parse(invalid, 2)
         self.assertIsNone(WordPairRequest.parse("他说" + cmd, 2))

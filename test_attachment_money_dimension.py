@@ -19,6 +19,8 @@ class MoneyDimension(TestCase):
             ("金额", " kg", False), ("总额", " kg", False), ("总额", " USD", True), ("合同金额", "%", False),
             ("实付金额", " 台", False), ("金额", " CNY", True),
             ("金额", "", True), ("合同金额增长率", "%", True),
+            ("含税报价", " kg", False), ("未税报价", " 件", False), ("不含税报价", " g", False),
+            ("未税总价", "%", False), ("含税单价", "台", False), ("含税报价变动率", "%", True),
         ):
             with self.subTest(label=label, suffix=suffix):
                 docs = [f"分组：{i}\r\n{label}：{n}{suffix}" for i, n in enumerate((841, 225, 389))]
@@ -48,6 +50,10 @@ class MoneyDimension(TestCase):
                 ("合同金额", ("841 CNY", "225‰", "389 CNY"), (1,)),
                 ("发票金额", ("841 CNY", "225 CNY", "389 CNY"), ()),
                 ("金额变化率", ("841‰", "225‰", "389‰"), ()),
+                ("未税报价", ("841 kg", "225 kg", "389 kg"), (0,1,2)),
+                ("含税报价", ("841 CNY", "225 CNY", "389 kg"), (2,)),
+                ("不含税单价", ("841 USD", "225 USD", "389 USD"), ()),
+                ("含税报价变动率", ("841‰", "225‰", "389‰"), ()),
             ):
                 rows = (txt("导出批次：001\n" + field + "：" + values[0]),
                         word("导出批次：002", field + "：" + values[1]),

@@ -62,6 +62,11 @@ PAST_UNCLEAR = re.compile(rf"过\s*(?:几\s*(?:分钟?|秒钟?)|一会[儿兒]?|
 # by the clock (“改到周五九点的资料夹”) remains literal, as for dated clocks.
 UNSCOPED_WEEKDAY_TIME = re.compile(
     rf"{_WEEKDAY_LABEL}\s*(?:(?:{PERIOD.pattern})\s*)?(?:{COLON.pattern}|{O_CLOCK.pattern}|(?=$))")
+# A weekend, even with a clock, still doesn't select one civil day. Only
+# match the entire correction target: 周末班 and 周末九点的读书会 are names.
+WEEKEND_TARGET = re.compile(
+    rf"(?:本|这(?:个)?|下(?:个)?)?周末\s*(?:(?:{PERIOD.pattern})\s*)?"
+    rf"(?:{COLON.pattern}|{O_CLOCK.pattern})?")
 # The scheduler's clock grammar is minute-granular. Match a seconds field
 # at the clock itself (not later in a task): “三点四十五秒” is 15:00:45
 # in an afternoon context, not 15:45 with “秒” left in the reminder.
@@ -249,6 +254,7 @@ REASONS = {
     "date_time_required": "请给出明确日期和几点，例如「明天下午 3 点」或「2027-01-03 09:30」。",
     "clock_ambiguous": "请说明上午或下午，或改用明确的 24 小时时间。",
     "date_invalid": "这个日期不存在，请核对日期。",
+    "weekend_day_required": "周末是周六还是周日？请写明日期和时刻；未按原时间安排。",
     "weekday_scope_required": "改到哪一周？请写明本周、下周或下下周的星期和时刻；未按原时间安排。",
     "extra_nudge_requires_time": "这项请求含有另一次提醒或未完成时的提醒，不能用一个闹钟代替。请单独指定每次提醒，或重发只含一个时刻的请求。未安排提醒。",
     "weekday_mismatch": "日期和括号中的星期不一致。请核对后重新给出日期和时间；未安排提醒。",
@@ -756,6 +762,8 @@ def _reminder(text, now, tz):
             # “改到一个半小时后” has no explicit anchor (now or the event).
             # Do not preserve the old alarm with the correction as task text.
             return _clarify("reminder", "single_time_required")
+        if WEEKEND_TARGET.fullmatch(when):
+            return _clarify("reminder", "weekend_day_required")
         unscoped = UNSCOPED_WEEKDAY_TIME.match(when)
         if unscoped:
             rest = when[unscoped.end():].lstrip()

@@ -103,7 +103,8 @@ _CARDINAL_UNITS = {"人数": _PEOPLE_UNITS, "headcount": _PEOPLE_UNITS,
 
 # Exact field names only. Do not mistake a rate/weight derived from a
 # monetary value (e.g. 金额增长率) for a monetary value itself.
-_MONEY_FIELDS = frozenset((*_PRICE_FIELDS, *_AMOUNT_ALIASES, "总金额", "合同金额", "发票金额", "含税金额",
+_TAX_PRICES = {tax + price for tax in ("含税", "未税", "不含税") for price in _PRICE_FIELDS}
+_MONEY_FIELDS = frozenset((*_PRICE_FIELDS, *_TAX_PRICES, *_AMOUNT_ALIASES, "总金额", "合同金额", "发票金额", "含税金额",
                            "未税金额", "付款金额", "应付金额", "实付金额"))
 _MONEY_SUFFIXES = frozenset((None, "元", "万元", "RMB", *_ISO_CODES))
 _PRICE_CURRENCIES = frozenset((*_ISO_CODES, "RMB", "€"))

@@ -2656,8 +2656,10 @@ let threadListEpoch=null,renderedChatTitleId=null;
 // changes the active thread, persists keywords, or fetches a transcript.
 const threadSearchText=value=>String(value).normalize('NFKC').toLowerCase();
 // Buttons and accessible names collapse ordinary HTML spacing. Mark these
-// collisions before opening a history, without normalizing the stored titles.
-const threadDisplayKey=value=>threadSearchText(value).replace(/[ \t\n\r\f]+/g,' ').trim();
+// collisions before opening a history. Pasted zero-width breaks (ZWSP and
+// WORD JOINER) may leave the visible names identical as well. Only this
+// display hint ignores them; search, saved names and row IDs are unchanged.
+const threadDisplayKey=value=>threadSearchText(value).replace(/[\u200b\u2060]/g,'').replace(/[ \t\n\r\f]+/g,' ').trim();
 function drawThreads(){
  const list=$('threads'),field=$('threadFilter'),focused=list.contains(document.activeElement)?document.activeElement:null,
   epoch=state.memory_create_epoch,sameEpoch=epoch===threadListEpoch;

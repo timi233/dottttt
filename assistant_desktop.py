@@ -2867,15 +2867,23 @@ class AssistantWindow:
         detail = ScrolledText(frame, wrap="word", height=4, width=40, state="disabled", padx=8, pady=8)
         detail.pack(fill="both", expand=True, pady=(8, 0))
         if key in ("followups", "alerts"):
+            for control in buttons:
+                control.configure(width=0)
+        if key in ("followups", "alerts", "memory"):
             # The compact screen needs space for both windows: a seven-row
             # list at large DPI can leave less than four visible lines of
             # detail. Size the list against the actual allocated reading area,
             # preserving current content, font, and keyboard selection.
-            for control in buttons:
-                control.configure(width=0)
-            def fit_record_list(_event):
+            pinned = None
+            def fit_record_list(event):
+                nonlocal pinned
                 if not box.winfo_ismapped() or not detail.winfo_ismapped():
                     return
+                if event.widget is box and pinned is not None:
+                    index, ident = pinned
+                    pinned = None
+                    if box.curselection() == (index,) and box._row_ids[index] == ident:
+                        box.see(index)
                 current = max(1, int(box.cget("height")))
                 edges = 2 * (int(box.cget("highlightthickness")) + int(box.cget("borderwidth")))
                 row = max(1, (box.winfo_reqheight() - edges) // current)
@@ -2884,6 +2892,11 @@ class AssistantWindow:
                 available = box.winfo_height() + detail.winfo_height() - edges - inset
                 count = max(2, min(7, (available - 6 * line) // row))
                 if current != count:
+                    chosen = box.curselection()
+                    if key == "memory" and count < current and chosen and box.bbox(chosen[0]):
+                        # Tk still uses the old viewport until the next geometry event.
+                        # Restore only the same previously visible, still-selected ID.
+                        pinned = (chosen[0], box._row_ids[chosen[0]])
                     box.configure(height=count)
             for widget in (box, detail):
                 widget.bind("<Configure>", fit_record_list, add="+")
