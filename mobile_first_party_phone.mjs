@@ -492,13 +492,25 @@ function mountAttachmentPanel() {
   // A reader can put the original field values away without losing an
   // unsent chat draft. Drop the disclosure; opening again still goes
   // through the existing explicit read and all its current-scope checks.
-  resultUI['close-result'].addEventListener('click', () => {
+  function putResultAway() {
     const close = resultUI['close-result'];
     if (close.hidden || !disclosed) return;
-    const focused = document.activeElement === close;
+    const focused = document.activeElement === close || document.activeElement === resultUI['result-title'];
     disclosed = null;
     paintResult();
     if (focused && !resultUI['open-result'].hidden) resultUI['open-result'].focus();
+  }
+  resultUI['close-result'].addEventListener('click', putResultAway);
+  // Reading starts at the heading. Let a keyboard user close a long report
+  // right there, without scrolling down or borrowing Escape from the draft.
+  resultUI.result.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        event.target !== document.activeElement ||
+        (event.target !== resultUI['result-title'] && event.target !== resultUI['close-result']) ||
+        resultUI['close-result'].hidden || !disclosed) return;
+    event.preventDefault();
+    putResultAway();
   });
 
   function closeCorrection() {

@@ -15,7 +15,15 @@ class WordPairIntake(TestCase):
     scope, slot, result = staticmethod(_Workbench.scope), _Workbench.slot, _Workbench.result
 
     def test_polite_document_request_rejects_wrong_format_before_upload_then_delivers_exactly_two(self):
-        command = '请帮我生成两份 Word 文档：核对「Review ID」'
+        self._verify_pair('请帮我生成两份 Word 文档：核对「Review ID」')
+
+    def test_explicit_word_file_noun_preserves_pair_sources_and_restarts(self):
+        # “文件” qualifies the output format, not the input format. A .docx
+        # input remains unsupported; exact fields and the two byte streams
+        # are checked through the original HTTP conversation after restart.
+        self._verify_pair('请帮我生成两份 Word 文件，核对「Review ID」。')
+
+    def _verify_pair(self, command):
         raws = ["review id：不可取一\nReview ID：合成甲".encode(), "Review ID：合成乙".encode()]
         rid = uuid4().hex
         manifest = [{"filename": name, "sha256": sha256(raw).hexdigest()}
@@ -56,6 +64,14 @@ class WordPairIntake(TestCase):
                 self.assertEqual(self.slot(port, owner, key, n)[:2], (200, doc))
                 self.assertEqual(self.slot(port, other, key, n)[0], 404)
         self.inference.assert_not_called()
+
+    def test_word_file_noun_does_not_accept_additional_formats_or_actions(self):
+        cmd = "请核对「Review ID」，并生成两份 Word 文件"
+        self.assertEqual(WordPairRequest.parse(cmd, 2).field, "Review ID")
+        for extra in ("夹", "名", "和 PDF 文件", "并转发", "吗？"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                WordPairRequest.parse(cmd + extra, 2)
+        self.assertIsNone(WordPairRequest.parse("她说" + cmd, 2))
 
     def test_polite_words_do_not_expand_scopes_or_accept_other_actions(self):
         for intro in ("请", "帮我", "请帮我", ""):

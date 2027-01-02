@@ -10,6 +10,10 @@ from literal_fields import _NAT_QUOTED, _natural_label, _source_count, _unsafe
 # These labels are fractions of an observed population, unlike growth or
 # performance against a target, which may legitimately exceed 100%.
 _SAMPLE_RATIOS = frozenset(("合格率", "不合格率", "良品率", "不良率", "通过率"))
+# Unlike population fractions these rates may be signed or exceed 100%.
+# Bare numbers remain comparable only with other bare numbers and are never
+# converted to percentages. An explicitly dimensional unit is contradictory.
+_CHANGE_RATIOS = frozenset(("增长率", "同比增长率", "环比增长率", "目标完成率"))
 _RATIO_SCALES = {"%": 100, "％": 100, "‰": 1000, "‱": 10000}
 _DURATION_FIELDS = ("交货周期", "交付周期", "交货时长", "交付时长", "工期")
 _AMOUNT_ALIASES = ("总额", "金额")
@@ -128,6 +132,10 @@ def _rank_dimension_problem(field, number, units):
             return "此样本占比须标明百分比、千分比或万分比，不推断无单位小数或其他量纲。"
         if not 0 <= number <= _RATIO_SCALES[suffix]:
             return "此样本占比超出原单位的零至全量范围，不能据此排名。"
+    if field in _CHANGE_RATIOS and units != (None, None):
+        prefix, suffix = units
+        if prefix is not None or suffix not in _RATIO_SCALES:
+            return "原文单位不是比例单位，不能据此比较增长率或目标完成率。"
     if field in _MONEY_FIELDS and units[1] not in _MONEY_SUFFIXES:
         return "原文标注的单位不是金额单位，不能据此排名。"
 

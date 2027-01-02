@@ -87,7 +87,11 @@ class PutAwayReader(unittest.TestCase):
             def counts():
                 with lock:
                     return tuple(seen.count(r) for r in (ATTACHMENT_UPLOAD_ROUTE, ATTACHMENT_RESULT_READ_ROUTE, SEND_ROUTE))
-            for round_no,width in enumerate((320,390),1):
+            def escape():
+                code = ui.keysym(ui.d, 0xff1b)
+                self.assertTrue(ui.key(ui.d, code, 1, 0) and ui.key(ui.d, code, 0, 0))
+                ui.sync(ui.d, 0); b.spin(.12)
+            for round_no,width in enumerate((320,390,320),1):
                 b.size(width,568)
                 b.expect(f"innerWidth==={width} && getComputedStyle(document.documentElement).fontSize==='32px'","actual 200% type")
                 b.expect("by('attachment-result-fields').getBoundingClientRect().height>innerHeight*2&&"
@@ -105,7 +109,21 @@ class PutAwayReader(unittest.TestCase):
                          "by('attachment-close-result').getBoundingClientRect().height>=44&&"
                          "document.documentElement.scrollWidth<=innerWidth","one Tab reaches a full-sized local dismissal")
                 if round_no==1: b.enter()
-                else: b.activate("#attachment-close-result")
+                elif round_no==2: b.activate("#attachment-close-result")
+                else:
+                    # A keyboard reader can put away a several-screen report directly
+                    # from its heading. The same key in the editor belongs to editing.
+                    b.act("d.focus();d.setSelectionRange(1,4)")
+                    escape()
+                    b.expect("!by('attachment-result-fields').hidden&&document.activeElement===d&&d.selectionStart===1&&d.selectionEnd===4",
+                             "editor Escape must not put away the report")
+                    b.act("by('attachment-result-title').focus()")
+                    for flags in ("{isComposing:true}", "{ctrlKey:true}", "{shiftKey:true}", "{altKey:true}", "{metaKey:true}"):
+                        b.act("by('attachment-result-title').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,..."+flags+"}))")
+                    b.expect("!by('attachment-result-fields').hidden", "modified and composing Escape do not dismiss")
+                    escape()
+                    self.assertTrue(ui.read("by('attachment-result-fields').hidden", "report after physical Escape"),
+                                    "Escape at the result heading leaves the long report exposed")
                 b.expect("by('attachment-result-fields').hidden&&!by('attachment-result-fields').childElementCount&&"
                          "!by('attachment-result-guide').getClientRects().length&&"
                          "document.activeElement===by('attachment-open-result')&&"
@@ -113,7 +131,7 @@ class PutAwayReader(unittest.TestCase):
                          "result removed, explicit read focused, original chat draft and selection retained")
                 b.spin(.15)
                 self.assertEqual(counts(),(2,round_no,0))
-                if round_no==1:
+                if round_no<3:
                     # A live same-grant refresh may restore the explicit read
                     # action, but it must never fetch or redisplay old values.
                     with lock:

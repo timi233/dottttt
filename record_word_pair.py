@@ -12,7 +12,7 @@ WORD_PAIR_EXAMPLE = "生成两份 Word：核对「负责人」"
 # Do not search within prose or normalize the sealed instruction or field.
 _POLITE = r"(?:请帮我|帮我|请)?"
 _GENERATE = r"生成[ \u3000]*[两2２][ \u3000]*份[ \u3000]*(?ai:word)"
-_DOC = r"(?:[ \u3000]*文档)?"
+_DOC = r"(?:[ \u3000]*(?:文档|文件))?"
 _PREFIX = re.compile(_POLITE + _GENERATE)
 # “字段” is an optional noun outside the quoted key, never part of a
 # substitution. Accept the noun on either side of the quotes, not both.

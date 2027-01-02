@@ -4782,7 +4782,17 @@ function makeMemoryCard(r,epoch,pendingCreate){
  const origin=tag('small',null,'wrap');origin.dataset.memoryOrigin='';origin.hidden=true;
  // Put the existing duplicate identity before the body: a long note must
  // not require scrolling through its entire text to know which copy it is.
- li.append(origin,tag('p',old));const actions=tag('div',null,'line');li.append(actions);
+ const body=tag('p',old);li.append(origin,body);const actions=tag('div',null,'line');li.append(actions);
+ // The receipt returns keyboard focus to this passive card. Select only its
+ // saved text, never a sibling's note, the action captions or an unsaved edit.
+ li.addEventListener('keydown',e=>{
+  if(e.target!==li||document.activeElement!==li||e.isComposing||e.keyCode===229||
+     e.shiftKey||e.altKey||e.ctrlKey===e.metaKey||e.key.toLowerCase()!=='a')return;
+  const selection=window.getSelection();if(!selection)return;
+  e.preventDefault();
+  const range=document.createRange();range.selectNodeContents(body);
+  selection.removeAllRanges();selection.addRange(range);
+ });
  if(pendingCreate){
   actions.append(tag('small','保存回执待核对 · 以上为当前记录；先核对或明确停止核对再编辑、删除。'));return li;
  }

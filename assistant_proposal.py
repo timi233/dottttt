@@ -8,11 +8,14 @@ from zoneinfo import ZoneInfo
 UTC = timezone.utc
 DIGIT = r"[0-9０-９]"
 NUMBER = rf"(?:{DIGIT}{{1,2}}|[零〇一二两三四五六七八九十]{{1,3}})"
+# Capture the whole numbered month/day between its calendar markers. A
+# rejected spoken range is still a date correction, not part of the title.
+CALENDAR_PART = r"[0-9０-９零〇一二两三四五六七八九十几来多或到至、~～–—-]{1,12}"
 DATE = re.compile(
     rf"(?P<iso>{DIGIT}{{4}}(?P<sep>[-/]){DIGIT}{{1,2}}(?P=sep){DIGIT}{{1,2}})"
     rf"|(?:(?P<year>{DIGIT}{{4}})年|(?P<rel_year>今年|明年))"
-    rf"(?P<month>{DIGIT}{{1,2}})月(?P<day>{DIGIT}{{1,2}})[日号]"
-    rf"|(?P<rel_month>本月|这个月|下个月|下月)\s*(?:的?最后一天|(?P<month_day>{DIGIT}{{1,2}})[日号])"
+    rf"(?P<month>{CALENDAR_PART})月(?P<day>{CALENDAR_PART})[日号]"
+    rf"|(?P<rel_month>本月|这个月|下个月|下月)\s*(?:的?最后一天|(?P<month_day>{CALENDAR_PART})[日号])"
     r"|(?P<relative>大后天|后天|明天|明日|明早|明晚|今天|今日|今早|今晚)"
     # A spoken classifier before 星期/礼拜 is still an explicit week. Without
     # a date token a correction can be mistaken for part of the task title.
@@ -296,6 +299,15 @@ def _number(raw):
     return CVALUE[raw]
 
 
+def _calendar_number(raw):
+    if raw.isdecimal() and len(raw) <= 2:
+        return int(raw)
+    # Do not turn 二三号, 十几号, or 十五或十六号 into a single date.
+    if not re.fullmatch(r"(?:[一二三四五六七八九]|[一二三]?十[一二三四五六七八九]?)", raw):
+        raise ValueError("one exact calendar number required")
+    return _number(raw)
+
+
 def _calendar_month(today, offset, numbered):
     # A missing numbered date must not silently become the last day or
     # roll into the following month. Use the actual calendar, not 30-day arithmetic.
@@ -314,9 +326,9 @@ def _day(token, today):
         return date(*(int(x) for x in token["iso"].split(token["sep"]))), ""
     if token["year"] or token["rel_year"]:
         year = int(token["year"]) if token["year"] else today.year + (token["rel_year"] == "明年")
-        return date(year, int(token["month"]), int(token["day"])), ""
+        return date(year, _calendar_number(token["month"]), _calendar_number(token["day"])), ""
     if token["rel_month"]:
-        numbered = int(token["month_day"]) if token["month_day"] is not None else None
+        numbered = _calendar_number(token["month_day"]) if token["month_day"] is not None else None
         day = _calendar_month(today, int(token["rel_month"].startswith("下")), numbered)
         if day is None:
             raise ValueError("date does not exist in the named month")

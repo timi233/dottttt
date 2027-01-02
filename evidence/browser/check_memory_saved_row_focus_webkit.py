@@ -18,6 +18,51 @@ class SavedMemoryFocus(unittest.TestCase):
     open = fx.OrdinaryMemoryFilter.open
     held = dash.DashboardPollWebKit.held
 
+    def test_select_all_on_returned_note_copies_only_its_saved_body(self):
+        from ctypes import CDLL, c_char_p, c_void_p
+        from evidence.mobile.run_webkit_relay_draft import bind
+
+        base = '合成行程\n东门'
+        target = self.api.request(fx.ROUTE, {'text': base})
+        self.api.request(fx.ROUTE, {'text': '另一条不应复制的记忆'})
+        self.poll(); self.open()
+        b = self.b
+        body = '合成行程\n西门  𠮷'
+        b.act("window.card=()=>document.querySelector('#memory [data-memory-id=\"" + target['id'] +
+              "\"]');$('prompt').value='尚未发送的聊天';$('prompt').setSelectionRange(1,3,'backward');"
+              "card().querySelector('button').focus()")
+        keypress(b, 0xff0d)
+        b.act("card().querySelector('textarea').value=" + json.dumps(body) +
+              ";card().querySelector('[data-memory-save]').focus()")
+        keypress(b, 0xff0d)
+        b.expect("document.activeElement===card() && card().querySelector('p').textContent===" +
+                 json.dumps(body), 'save did not return to the exact updated record')
+        hits = []
+        original = AssistantAPI.handle
+        def observe(service, method, path, payload=None):
+            if service is self.srv.assistant: hits.append((method, path))
+            return original(service, method, path, payload)
+        with patch.object(AssistantAPI, 'handle', observe):
+            keypress(b, ord('a'), modifier=0xffe3)
+            b.expect("getSelection().rangeCount===1 && card().querySelector('p').contains("
+                     "getSelection().getRangeAt(0).commonAncestorContainer) && getSelection().toString()===" +
+                     json.dumps(body), 'Select All after saving a memory included unrelated page text')
+            edit = bind(CDLL('libwebkit2gtk-4.1.so.0'), 'webkit_web_view_execute_editing_command',
+                        None, c_void_p, c_char_p)
+            edit(b.view, b'Copy')
+            b.act("$('memText').focus()")
+            edit(b.view, b'Paste')
+            b.expect("$('memText').value===" + json.dumps(body) +
+                     " && $('prompt').value==='尚未发送的聊天' && $('prompt').selectionStart===1 && "
+                     "$('prompt').selectionEnd===3 && $('prompt').selectionDirection==='backward'",
+                     'clipboard text or independent chat draft changed')
+            b.act("card().querySelector('button').click();window.inner=card().querySelector('textarea');"
+                  "inner.value='未保存的不同正文';inner.setSelectionRange(1,2)")
+            keypress(b, ord('a'), modifier=0xffe3)
+            b.expect("document.activeElement===inner && inner.selectionStart===0 && "
+                     "inner.selectionEnd===inner.value.length", 'inner editor lost native Select All')
+            self.assertEqual(hits, [], 'local reading or copying contacted the service')
+
     def test_explicit_save_returns_to_its_note_but_does_not_reclaim_focus(self):
         old = '周末\n问清地点'
         target, twin = [self.api.request(fx.ROUTE, {'text': old}) for _ in range(2)]
