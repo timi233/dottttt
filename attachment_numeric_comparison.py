@@ -119,6 +119,9 @@ _CARDINAL_UNITS = {"人数": _PEOPLE_UNITS, "headcount": _PEOPLE_UNITS,
 # monetary value (e.g. 金额增长率) for a monetary value itself.
 _MONEY_FIELDS = frozenset((*_PRICE_FIELDS, *_TAX_PRICES, *_AMOUNT_ALIASES, "总金额", "合同金额", "发票金额", "含税金额",
                            "未税金额", "付款金额", "应付金额", "实付金额"))
+# Only exact mass field names. Fields such as 重量增长率 and 重量费用
+# describe different quantities; the presence of 重量 alone proves nothing.
+_MASS_FIELDS = frozenset(("重量", "净重", "毛重", "装载重量"))
 _MONEY_SUFFIXES = frozenset((None, "元", "万元", "RMB", *_ISO_CODES))
 _PRICE_CURRENCIES = frozenset((*_ISO_CODES, "RMB", "€"))
 
@@ -136,6 +139,10 @@ def _rank_dimension_problem(field, number, units):
         prefix, suffix = units
         if prefix is not None or suffix not in _RATIO_SCALES:
             return "原文单位不是比例单位，不能据此比较增长率或目标完成率。"
+    if field in _MASS_FIELDS:
+        prefix, suffix = units
+        if prefix is not None or suffix not in (None, "g", "kg"):
+            return "原文标注的单位不是重量单位，不能据此排名。"
     if field in _MONEY_FIELDS and units[1] not in _MONEY_SUFFIXES:
         return "原文标注的单位不是金额单位，不能据此排名。"
 

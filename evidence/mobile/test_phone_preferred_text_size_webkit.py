@@ -79,10 +79,31 @@ class PreferredTextSize(unittest.TestCase):
                     })()""","header labels and send control fit without clipped or overlapping text")
                     b.expect("document.activeElement===d&&d.value==="+json.dumps(draft)+
                              "&&d.selectionStart===2&&d.selectionEnd===5", "exact unsent selection survived")
+            # At landscape widths, a fixed 14rem sidebar used to leave only
+            # a few characters per line in the editable field at large type.
+            ui = Input(stack,b)
+            before_layout=list(wire)
+            for width,height,size,stacked in ((720,360,32,True),(844,390,32,True),(844,390,16,False)):
+                with self.subTest(landscape=width,size=size):
+                    b.size(width,height); font_size(settings,size)
+                    b.expect(f"innerWidth==={width}&&getComputedStyle(d).fontSize==='{size}px'","actual landscape/type setting")
+                    geometry=ui.read("""(()=>{
+                        const s=getComputedStyle(d), m=document.querySelector('.mc-main').getBoundingClientRect(),
+                          a=document.querySelector('.mc-aside').getBoundingClientRect(),
+                          c=document.createElement('canvas').getContext('2d');c.font=s.fontSize+' '+s.fontFamily;
+                        return [d.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight),
+                          c.measureText('明天上午十点开会').width,a.top>=m.bottom-1,document.documentElement.scrollWidth];
+                    })()""","actual editable line, phrase width and panel positions")
+                    self.assertGreaterEqual(geometry[0],geometry[1],f"{width}px with {size}px type: one short phrase cannot fit: {geometry}")
+                    self.assertEqual(geometry[2],stacked)
+                    self.assertLessEqual(geometry[3],width)
+                    b.expect("document.activeElement===d&&d.value===" + json.dumps(draft) +
+                             "&&d.selectionStart===2&&d.selectionEnd===5&&!document.querySelector('[data-el=send]').disabled",
+                             "changing orientation or preferred type leaves the same editable selection")
+            self.assertEqual(wire,before_layout)
             # A sighted reader already sees remaining characters. Test the
             # same association at the editor, including a bounded oversize
             # paste. An astral emoji is one scalar despite two UTF-16 units.
-            ui=Input(stack,b)
             before=list(wire)
             b.act("""window.q=k=>document.querySelector('[data-el='+k+']');
                      window.write=t=>{d.value=t;d.dispatchEvent(new Event('input',{bubbles:true}));d.focus();d.setSelectionRange(2,5)};

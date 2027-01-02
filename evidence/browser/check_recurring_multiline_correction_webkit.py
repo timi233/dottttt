@@ -13,6 +13,39 @@ class RecurringMultilineCorrection(unittest.TestCase):
     setUp = fixture.RecurringWorkspaceWebKit.setUp
     traffic = fixture.RecurringWorkspaceWebKit.traffic
 
+    def test_invisible_input_does_not_enable_an_empty_recurring_notification(self):
+        b = self.b
+        raw = "\u3164 \ufe0f"
+        corrected = "下班前联系同事 ✈️"
+        with self.traffic() as (posts, _):
+            b.act("$('rcTime').value='17:30';$('rcZone').value='UTC';$('rcRepeat').value='4';"
+                  "$('prompt').value='独立未发消息';")
+            def edit(text):
+                b.act("$('rcText').focus();$('rcText').value=" + json.dumps(text) +
+                      ";$('rcText').dispatchEvent(new Event('input',{bubbles:true}))")
+            edit(raw)
+            b.act("$('rcCreate').click()")
+            b.expect("$('rcText').getAttribute('aria-invalid')==='true'||!!$('rcRules').querySelector('[data-rc-id]')",
+                     "neither a correction cue nor an active rule")
+            self.assertEqual(posts, [], 'a blank-looking weekly reminder was sent and enabled')
+            self.assertEqual(self.api.request(BASE+'/recurring')['rules'], [])
+            b.expect("$('rcText').value===" + json.dumps(raw) +
+                     "&&document.activeElement===$('rcText')&&!$('rcTextError').hidden&&"
+                     "$('rcTextError').textContent.includes('可见')&&$('rcTime').value==='17:30'&&"
+                     "$('rcZone').value==='UTC'&&$('rcRepeat').value==='4'&&"
+                     "!sessionStorage.getItem('dottttt.recurring-review.v1')", "cannot correct exact schedule")
+            edit(corrected)
+            b.expect("!$('rcText').hasAttribute('aria-invalid')&&$('rcTextError').hidden", "stale invalid state")
+            self.assertEqual(posts, [])
+            b.act("$('rcCreate').click()")
+            b.expect("$('rcStatus').textContent.includes('保存并启用')&&$('prompt').value==='独立未发消息'",
+                     "corrected rule or separate chat draft lost")
+            rule, = self.api.request(BASE+'/recurring')['rules']
+            self.assertEqual((rule['text'], rule['weekday'], rule['minute'], rule['zone'], rule['active']),
+                             (corrected, 4, '17:30', 'UTC', True))
+            self.assertEqual(posts, [200])
+            self.assertFalse(self.turns)
+
     def test_keep_multiline_draft_until_explicit_single_line_correction(self):
         b = self.b
         gtk, gdk = CDLL('libgtk-3.so.0'), CDLL('libgdk-3.so.0')

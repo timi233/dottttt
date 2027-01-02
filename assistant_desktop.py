@@ -5570,6 +5570,22 @@ class AssistantWindow:
             # overview. Neither a filter nor a newer copy renumbers an older row.
             totals = Counter(row_text(row) for row in rows)
             captions = _distinct_list_captions(totals)
+            # List rows flatten whitespace; distinguish different literal notes
+            # that would otherwise look identical before opening their detail.
+            # Compute from all loaded notes, not just the filtered result.
+            layouts = {}
+            for body in dict.fromkeys(row_text(r) for r in reversed(rows)):
+                layouts.setdefault(" ".join(body.split()), []).append(body)
+            for variants in layouts.values():
+                if len(variants) < 2:
+                    continue
+                cues = [f"{len(body.splitlines()) or 1} 行 · {body.count(' ')} 个空格"
+                        for body in variants]
+                counts, seen_layout = Counter(cues), Counter()
+                for body, cue in zip(variants, cues):
+                    seen_layout[cue] += 1
+                    extra = f" · 排版 {seen_layout[cue]}/{counts[cue]}" if counts[cue] > 1 else ""
+                    captions[body] = f"{cue}{extra}    {captions[body]}"
             seen = Counter()
             box._memory_copy_labels = {}
             for row in reversed(rows):

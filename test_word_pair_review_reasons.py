@@ -106,11 +106,15 @@ class WordReviewReasons(TestCase):
         self.inference.assert_not_called()
 
     def test_pending_export_is_not_a_value_but_similar_record_id_stays_literal(self):
+        self._check_export_errors(("\u202f#GETTING_DATA\u00a0",), ("#GETTING_DATA-17", "#getting_data"))
+
+    def test_linked_data_errors_not_verified_as_ids(self):
+        self._check_export_errors(("\u3000#CONNECT!\u00a0", "#BLOCKED!"), ("#CONNECT!-17", "#blocked!"))
+
+    def _check_export_errors(self, errors, valid):
         command = "请先核对「Record ID」字段，再生成两份 Word 文档。"
-        pending = "\u202f#GETTING_DATA\u00a0"
-        valid = ("#GETTING_DATA-17", "#getting_data")
-        docs = [s.encode() for s in ("record ID：WRONG\r\nRecord ID：" + pending,
-                "Record ID：" + valid[0], "Record ID：" + valid[1])]
+        docs = [("record ID：WRONG\r\nRecord ID：" + error).encode() for error in errors]
+        docs += [("Record ID：" + literal).encode() for literal in valid]
         with running_service(self.db) as port:
             owner, other = self.thread(port), self.thread(port)
             task, originals = self.batch(port, owner, instruction=command, docs=docs)
@@ -125,13 +129,15 @@ class WordReviewReasons(TestCase):
                 self.assertEqual(code, 200)
                 saved.append(body)
             report, review = map(read_docx, saved)
-            self.assertNotIn(pending, "".join(report + review), "pending spreadsheet data published as a verified ID")
             self.assertNotIn("WRONG", "".join(report + review))
-            item = next(p for p in review if p.startswith("附件 1 · "))
-            self.assertIn("第 2 行是电子表格错误标记", item)
-            self.assertEqual(review[review.index(item) + 1], "原件 SHA-256：" + originals[0]["sha256"])
-            self.assertIn(f"附件 1 · {SAME_NAME}：无法确认可引用的值。", report)
-            for i, value in enumerate(valid, 2):
+            for i, error in enumerate(errors, 1):
+                self.assertNotIn(error, "".join(report + review),
+                                 "spreadsheet error published as a verified ID")
+                item = next(p for p in review if p.startswith(f"附件 {i} · "))
+                self.assertIn("第 2 行是电子表格错误标记", item)
+                self.assertEqual(review[review.index(item) + 1], "原件 SHA-256：" + originals[i-1]["sha256"])
+                self.assertIn(f"附件 {i} · {SAME_NAME}：无法确认可引用的值。", report)
+            for i, value in enumerate(valid, len(errors) + 1):
                 item = f"附件 {i} · {SAME_NAME} · 第 1 行 · 原文字段值：{value}"
                 self.assertEqual(report[report.index(item) + 1], "原件 SHA-256：" + originals[i-1]["sha256"])
                 self.assertFalse(any(p.startswith(f"附件 {i} · ") for p in review))

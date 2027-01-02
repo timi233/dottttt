@@ -295,44 +295,80 @@ def replay_attachment(page, task_id, file, fixture):
     assert status == 200, f"same-event attachment replay status {status}"
 
 
-def complete_last_attachment(page, port, task_id, upload):
+def complete_last_attachment(page, port, task_id, pick_files, click_upload):
     """Measure the final upload and the user's terminal display separately, without replay."""
-    from playwright.sync_api import Error, expect
+    from playwright.sync_api import Error, TimeoutError as PlaywrightTimeout, expect
 
     origin = f"http://127.0.0.1:{port}"
     endpoint = "/api/tasks/" + task_id
     route = origin + endpoint + "/files"
     task_list = origin + "/api/tasks"
     posts = polls = 0
-    upload_status = poll_status = None
-    stage = "upload"
+    selected = upload_status = poll_status = None
+    started = time.monotonic_ns()
+    observed = dict.fromkeys(("post", "headers", "finished", "failed"))
+    stage = "arm_receipt"
+
+    def offset():
+        return (time.monotonic_ns() - started) // 1_000_000
 
     def count(request):
-        nonlocal posts, polls
+        nonlocal posts, polls, selected
         if request.method == "POST" and request.url == route:
             posts += 1
+            if posts == 1:
+                selected = request
+                observed["post"] = offset()
         elif request.method == "GET" and request.url == task_list:
             polls += 1
 
     def observe(response):
         nonlocal upload_status, poll_status
-        if response.request.method == "POST" and response.url == route:
-            upload_status = response.status
+        if selected is not None and response.request is selected:
+            if observed["headers"] is None:
+                observed["headers"] = offset()
+                upload_status = response.status
         elif response.request.method == "GET" and response.url == task_list:
             poll_status = response.status
 
-    page.on("request", count)
-    page.on("response", observe)
+    def finished(request):
+        if request is selected and observed["finished"] is None:
+            observed["finished"] = offset()
+
+    def failed(request):
+        if request is selected and observed["failed"] is None:
+            observed["failed"] = offset()
+
+    listeners = (("request", count), ("response", observe),
+                 ("requestfinished", finished), ("requestfailed", failed))
+    for event, callback in listeners:
+        page.on(event, callback)
     try:
-        # Listening is passive. Only upload() may issue the final file POST.
+        # Passive observers only; the original picker and click each run once.
         with page.expect_response(lambda r: r.request.method == "POST" and r.url == route,
                                   timeout=5000) as uploaded:
-            upload()
-        assert uploaded.value.status == 200
+            stage = "picker"
+            pick_files()
+            stage = "click"
+            click_upload()
+            stage = "receipt_wait"
+        response = uploaded.value
+        stage = "receipt_status"
+        assert response.status == 200
         stage = "render"
         expect(page.locator("#state")).to_have_text("已完成")
+        stage = "post_count"
         assert posts == 1
-    except (AssertionError, Error):
+    except (AssertionError, Error) as exc:
+        # Callback delivery times (not wire/worker times). Freeze before either
+        # post-failure read: driving the page can dispatch delayed callbacks.
+        category = ("timeout" if isinstance(exc, PlaywrightTimeout) else
+                    "assertion" if isinstance(exc, AssertionError) else "playwright_error")
+        gate_exit = offset()
+        sample = (f"stage={stage}; error={category}; posts={posts}/{upload_status}; "
+                  f"polls={polls}/{poll_status}; callback_ms=" +
+                  ",".join(f"{key}:{value}" for key, value in observed.items()) +
+                  f"; gate_exit_ms={gate_exit}")
         # One bounded, exact task read only AFTER the assertion failed. The worker
         # can advance between these samples, so they do not establish causality.
         states = {"collecting", "queued", "running", "complete", "failed"}
@@ -349,23 +385,24 @@ def complete_last_attachment(page, port, task_id, upload):
                 page.locator("#state").text_content(timeout=300), "unknown")
         except Error:
             display = "unknown"
-        raise AssertionError(f"final attachment stage={stage}; posts={posts}/{upload_status}; "
-                             f"polls={polls}/{poll_status}; after_deadline_store={stored}/{ready}; "
+        raise AssertionError(f"final attachment {sample}; after_deadline_store={stored}/{ready}; "
                              f"after_deadline_display={display}") from None
     finally:
-        page.remove_listener("request", count)
-        page.remove_listener("response", observe)
+        for event, callback in listeners:
+            page.remove_listener(event, callback)
 
 
 def attachment_browser_flow(page, port, first, task_id=None):
     """Use the packaged Edge workflow across two actual installations."""
     from playwright.sync_api import expect
 
-    def add_files(fixtures):
+    def pick_files(fixtures):
         page.locator("#picker").set_input_files([
             {"name": name, "mimeType": "text/plain", "buffer": body.encode("utf-8")}
             for name, body in fixtures
         ])
+
+    def click_upload():
         page.locator("#upload").click()
 
     home = f"http://127.0.0.1:{port}/"
@@ -375,7 +412,8 @@ def attachment_browser_flow(page, port, first, task_id=None):
         page.locator("#count").fill("3")
         page.locator("#create").click()
         expect(page.locator("#instruction")).to_have_text(WORKBENCH_TASK)
-        add_files(WORKBENCH_FILES[:2])
+        pick_files(WORKBENCH_FILES[:2])
+        click_upload()
         expect(page.locator("#counts")).to_have_text("已就绪 2 / 3")
         expect(page.locator("#state")).to_have_text("收集中")
         tasks = [row for row in api(port, "/api/tasks")["tasks"] if row["instruction"] == WORKBENCH_TASK]
@@ -392,7 +430,7 @@ def attachment_browser_flow(page, port, first, task_id=None):
     assert collecting["state"] == "collecting" and collecting["result"] is None and not task_alerts(port, task_id)
     replay_attachment(page, task_id, collecting["files"][0], WORKBENCH_FILES[0])
     assert api(port, endpoint) == collecting and not task_alerts(port, task_id), "replay consumed a third file slot"
-    complete_last_attachment(page, port, task_id, lambda: add_files(WORKBENCH_FILES[2:]))
+    complete_last_attachment(page, port, task_id, lambda: pick_files(WORKBENCH_FILES[2:]), click_upload)
     expect(page.locator("#counts")).to_have_text("已就绪 3 / 3")
     alerts = task_alerts(port, task_id)
     assert len(alerts) == 1 and alerts[0]["state"] == "unread" and alerts[0]["outcome"] == "complete"

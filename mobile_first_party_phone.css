@@ -4,6 +4,12 @@ body{margin:0}
    the editable draft. Reflow the brand and badge rather than clipping them. */
 .fp-phone .mc-shell{font-size:1rem}
 .fp-phone .mc-bar,.fp-phone .mc-name{flex-wrap:wrap}
+/* Landscape phones at large type can otherwise reserve 14rem for the
+   status sidebar, leaving as little as three characters per editable line.
+   Preserve the timeline layout once a message is on screen. */
+@media (min-width:720px) and (width < 45em){
+  .fp-phone .mc-layout:has(.mc-conversation[hidden]){grid-template-columns:minmax(0,1fr)}
+}
 /* Messages are original text, not interface labels. Resolve each authored
    paragraph independently, as in the read-only history and follow-up views. */
 .fp-phone .mc-message :is([data-el="question"],[data-el="reply"]){unicode-bidi:plaintext}

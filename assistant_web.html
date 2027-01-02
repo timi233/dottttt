@@ -6360,6 +6360,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
  // A single-line input rewrites pasted newlines before validation. Keep
  // the original draft and let the owner choose a single-line instruction.
  const ruleTextError=text=>/[\r\n\u0085\u2028\u2029]/.test(text)?'尚未启用：周期提醒只支持单行。原文已保留，请改成一行后再保存。':
+  !hasVisibleFormText(text)?'尚未启用：提醒内容需要可见文字。原文已保留，请修改后再保存。':
   tooLong(text)?'尚未启用：提醒内容最多 160 字，原文已保留，请缩短后再保存。':'';
  $('rcText').addEventListener('input',()=>{
   if($('rcText').hasAttribute('aria-invalid'))formFieldError('rcText',ruleTextError($('rcText').value));

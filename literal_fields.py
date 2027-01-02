@@ -593,7 +593,7 @@ class Lookup:
 
 # Never call a set of empty/placeholder records a confirmed common value.
 _SHEET_ERROR_TOKENS = frozenset(("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A",
-                                 "#GETTING_DATA", "#SPILL!", "#CALC!"))
+                                 "#GETTING_DATA", "#SPILL!", "#CALC!", "#CONNECT!", "#BLOCKED!"))
 _PLACEHOLDERS = {"", "-", "--", "—", "/", "?", "？", "n/a", "na", "none", "null", "unknown",
                  "tbd", "未填写", "未填", "未知", "未提供", "暂无", "待定", "缺失", "待补"}
 _UNRESOLVED = _PLACEHOLDERS | {
