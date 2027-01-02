@@ -6029,6 +6029,9 @@ class AssistantWindow:
         detail.bind("<Tab>", self.traverse_composer)
         detail.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
         if self.root.tk.call("tk", "windowingsystem") == "x11":
+            # Ctrl+A on stock X11 Text is line motion; copy the reviewed
+            # thread summary, without touching the result or the chat draft.
+            detail.bind("<Control-a>", self._select_all_chat_text)
             detail.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
 
         def paint_info(text):

@@ -91,3 +91,48 @@ class PriceQuestions(TestCase):
         for value in ("12", "$12", "¥12"):
             self.assertIn("未比较数值", query(*(f"报价：{value}\n来源：{i}" for i in range(3)),
                                          question=Q).report(expected=3))
+
+    def test_named_tax_basis_is_not_an_instruction_to_compute_tax(self):
+        db = Path(self.enterContext(TemporaryDirectory())) / "tax-basis.sqlite"
+        self.enterContext(patch("server.ask_model", side_effect=AssertionError("offline only")))
+        saved = []
+        with running_service(db) as port:
+            for field, other, third, edge, ok in (
+                ("含税报价", "未税报价", "CNY 10.00", "最便宜", True),
+                ("不含税单价", "含税单价", "CNY 10.00", "最贵", True),
+                ("未税总价", "含税总价", "10.00 kg", "最便宜", False),
+                ("含税报价", "未税报价", "10.00", "最便宜", False),
+                ("未税报价", "含税报价", "10.00 USD", "最贵", False),
+            ):
+                with self.subTest(field=field, third=third):
+                    rows = (txt(f"{other}：0.12 CNY\n{field}：11 CNY"),
+                            word(f"{other}：500 CNY", f"{field}：CNY 9"),
+                            book(cols(8, other, "36.27 CNY"), cols(17, field, third)))
+                    prompt = f"这三份附件里，哪份附件的{field}{edge}？"
+                    task, _, result = self.start(port, rows, prompt=prompt)
+                    self.assertEqual(result["mode"], "literal-fields", result["text"])
+                    text = result["text"]
+                    if ok:
+                        first = 2 if edge == "最便宜" else 1
+                        self.assertIn(f'：附件 {first} ·', text.splitlines()[0])
+                        for pos, val in zip(("第 2 行", "正文第 2 段", "字段 A17 / 值 B17"),
+                                            ("11 CNY", "CNY 9", third)):
+                            self.assertIn(f'{pos}：「{field}」 = "{val}"', text)
+                    else:
+                        self.assertTrue(text.startswith("未比较数值"), text)
+                        self.assertNotIn(' = "', text)
+                    self.assertNotIn("36.27", text)
+                    self.assertEqual(result["files"], [{"filename":n,"sha256":h} for n,_,h in rows])
+                    status, md = self.call(port, task + "/result.md")
+                    self.assertEqual(status, 200)
+                    self.assertIn(text.encode(), md)
+                    saved.append((task,result,md,ok))
+        with running_service(db) as port:
+            for task,result,md,ok in saved:
+                self.assertEqual(self.call(port, task)[1]["result"], result)
+                self.assertEqual(self.call(port, task + "/result.md"), (200, md))
+                code, _ = self.call(port, task+"/sources/2/cell", {"sheet":"项目","cell":"B17"})
+                self.assertEqual(code, 200 if ok else 409)
+        for q in ("哪份附件的含税报价换算成人民币最便宜？", "哪份附件的含税报价最便宜？再替我下单",
+                  "哪份附件的含税报价涨幅最便宜？", "哪份附件的含税或未税报价最便宜？"):
+            self.assertIsNone(NumericComparison.parse(q), q)

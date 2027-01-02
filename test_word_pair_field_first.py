@@ -92,7 +92,9 @@ class FieldFirstWordPair(TestCase):
         commands = ('请核对字段「字段编号」，并生成两份 Word 文档。',
                     '生成两份 Word：核对 字段 「字段编号」',
                     '请核对「字段编号」字段，并生成两份 Word 文档。',
-                    '生成两份 Word：核对「字段编号」 字段')
+                    '生成两份 Word：核对「字段编号」 字段',
+                    '请先核对「字段编号」字段，再生成两份 Word 文档。',
+                    '先核对字段「字段编号」再生成两份 Word')
         docs = [s.encode() for s in ("编号：WRONG-A\n字段编号：SYN-17", "编号：WRONG-B")]
         saved = []
         with running_service(self.db) as port:
@@ -124,6 +126,16 @@ class FieldFirstWordPair(TestCase):
                     self.assertEqual(self.slot(port, owner, task, slot)[:2], (200, original))
                     self.assertEqual(self.slot(port, other, task, slot)[0], 404)
         self.inference.assert_not_called()
+
+    def test_first_then_requires_two_unconditional_complete_clauses(self):
+        clause = '请先核对「字段编号」字段'
+        action = '生成两份 Word 文档'
+        for middle in ('，是否再', '，如果有误再', '再考虑', '，不要再', '，稍后再决定是否'):
+            self.assertIsNone(WordPairRequest.parse(clause + middle + action, 2))
+        for extra in ('吗？', '再发送', '和一份 PDF'):
+            with self.assertRaises(ValueError):
+                WordPairRequest.parse(clause + '，再' + action + extra, 2)
+        self.assertIsNone(WordPairRequest.parse('她说' + clause + '，再' + action, 2))
 
     def test_noun_does_not_allow_unquoted_extra_or_negated_field(self):
         cmd = "生成两份 Word：核对字段「字段编号」"

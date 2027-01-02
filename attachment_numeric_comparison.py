@@ -36,7 +36,10 @@ _CARDINAL_QUESTION = re.compile(
 # Cheap/expensive describes the one printed price, not a recommendation or
 # the total cost of ownership. No implied discount, tax, or exchange rate.
 _PRICE_FIELDS = ("报价", "单价", "总价")
-_PRICE_FIELD = "|".join(_PRICE_FIELDS)
+# A named tax basis belongs to the literal source label, not a request to
+# infer tax from a different field. Reuse the same exact monetary vocabulary.
+_TAX_PRICES = {tax + price for tax in ("含税", "未税", "不含税") for price in _PRICE_FIELDS}
+_PRICE_FIELD = "|".join((*_PRICE_FIELDS, *sorted(_TAX_PRICES)))
 _PRICE_QUESTION = re.compile(
     rf"(?:请问[，, ]*)?(?:{_ZH_FILES}[里中][，, ]*)?哪(?:一)?份(?:附件|文件)的"
     rf"(?:「(?P<quoted>{_PRICE_FIELD})」|(?P<plain>{_PRICE_FIELD}))"
@@ -103,7 +106,6 @@ _CARDINAL_UNITS = {"人数": _PEOPLE_UNITS, "headcount": _PEOPLE_UNITS,
 
 # Exact field names only. Do not mistake a rate/weight derived from a
 # monetary value (e.g. 金额增长率) for a monetary value itself.
-_TAX_PRICES = {tax + price for tax in ("含税", "未税", "不含税") for price in _PRICE_FIELDS}
 _MONEY_FIELDS = frozenset((*_PRICE_FIELDS, *_TAX_PRICES, *_AMOUNT_ALIASES, "总金额", "合同金额", "发票金额", "含税金额",
                            "未税金额", "付款金额", "应付金额", "实付金额"))
 _MONEY_SUFFIXES = frozenset((None, "元", "万元", "RMB", *_ISO_CODES))

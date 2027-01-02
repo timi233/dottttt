@@ -101,6 +101,37 @@ class ExactReader(unittest.TestCase):
                             self.assertGreater(suffix, digit, f"{width}px: Latin basename extension on wrong side")
                     self.assertEqual(ui.read("all('#attachment-files li').map(e=>e.innerText)", "unmodified names"),
                                      list(names))
+                # The same literal appears inside Chinese replace/remove buttons.
+                # Index the rendered text, not a specific markup shape.
+                b.activate("#attachment-correction summary")
+                b.expect("document.querySelectorAll('#attachment-replace-options button').length===2", "current file choices")
+                for width in (320, 390):
+                    b.size(width, 568)
+                    for group in ("replace", "remove", "move"):
+                        buttons = ui.read("""all('#attachment-""" + group + """-options button').map(el=>{
+                            const text=el.textContent, start=text.indexOf(' · ')+3;
+                            const end=text.indexOf('（',start);
+                            const glyph=at=>{
+                                const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+                                let n;
+                                while(n=walk.nextNode()){
+                                    if(at>=n.length){at-=n.length;continue}
+                                    const r=document.createRange();r.setStart(n,at);r.setEnd(n,at+1);
+                                    const b=r.getBoundingClientRect();return [b.x+b.width/2,b.y];
+                                }
+                            };
+                            return [text.slice(start,end),glyph(start+text.slice(start,end).search(/[0-9]/)),glyph(end-1)];
+                        })""", "rendered extension relative to digits within each action")
+                        self.assertEqual([row[0] for row in buttons], list(names[1:] if group=="move" else names))
+                        for name, (digit, dy), (suffix, sy) in buttons:
+                            self.assertLessEqual(abs(dy-sy), 1, f"one line in this sample: {buttons}")
+                            if name==names[0]:
+                                self.assertLess(suffix, digit, f"{width}px: {group} reverses the Arabic filename's extension")
+                            else:
+                                self.assertGreater(suffix, digit, f"{width}px: {group} reverses the Latin filename's extension")
+                b.activate("#attachment-correction summary")
+                b.expect("d.value==='对照表格，不要发送'&&d.selectionStart===1&&d.selectionEnd===4&&d.selectionDirection==='backward'",
+                         "reviewing action names leaves the chat draft intact")
                 self.assertEqual(self.counts(task), (0, 0, 1, 0))
             b.activate("#attachment-upload")
             end = monotonic() + 6

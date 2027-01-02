@@ -26,6 +26,9 @@ _COMMAND = re.compile(_PREFIX.pattern + _DOC + r"[ \u3000]*[：:,，][ \u3000]*"
 # punctuation; never infer a second action from two adjacent fragments.
 _FIELD_JOIN = r"[ \u3000]*(?:[,，][ \u3000]*并?|并)[ \u3000]*"
 _FIELD_FIRST = re.compile(_POLITE + _CHECK_FIELD + _FIELD_JOIN + _GENERATE)
+# The paired “先…再…” states the same two steps in sequence. Do not
+# accept a conditional or a second unspecified action between them.
+_FIRST_THEN = re.compile(_POLITE + "先" + _CHECK_FIELD + r"[ \u3000]*[,，]?[ \u3000]*再[ \u3000]*" + _GENERATE)
 _FIELD_FIRST_END = re.compile(_DOC + r"[。]?")
 WORD_PAIR_TITLES = ("原文核对报告", "待复核清单")
 _INCOMPLETE = {
@@ -73,7 +76,7 @@ class WordPairRequest(EvidencePacket):
     @classmethod
     def parse(cls, instruction, expected=None):
         text = instruction.strip()
-        field_first = _FIELD_FIRST.match(text)
+        field_first = _FIELD_FIRST.match(text) or _FIRST_THEN.match(text)
         if not field_first and not _PREFIX.match(text):
             return None
         if expected is not None and (type(expected) is not int or not 2 <= expected <= 8):

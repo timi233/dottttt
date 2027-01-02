@@ -518,14 +518,21 @@ function mountAttachmentPanel() {
     // Only the explicit, current choice may clear a staged in-page reference.
     // An ordinal and byte count distinguish equal names without reading bytes.
     const scope = access.scope;
-    const label = (item, at) => '第 ' + (at + 1) + ' 份 · ' + item.file.name + '（' + item.file.size + ' 字节）';
+    const choiceFor = (verb, item, at) => {
+      const choice = document.createElement('button');
+      choice.type = 'button';
+      // A filename reads in its own direction, just as in the review list.
+      // Keep the surrounding action, slot number and byte count in UI order.
+      const name = document.createElement('bdi');
+      name.textContent = item.file.name;
+      choice.append(verb + '第 ' + (at + 1) + ' 份 · ', name, '（' + item.file.size + ' 字节）');
+      return choice;
+    };
     const stillCurrent = (choice, item, at) => choice.isConnected && ui.correction.open
       && !ui.correction.hidden && liveAccess() && access.scope === scope && phase === 'review'
       && !started && !transfer && files[at] === item;
     ui['replace-options'].replaceChildren(...files.map((item, at) => {
-      const choice = document.createElement('button');
-      choice.type = 'button';
-      choice.textContent = '替换' + label(item, at);
+      const choice = choiceFor('替换', item, at);
       choice.addEventListener('click', () => {
         if (stillCurrent(choice, item, at)) select({at, id: item.id});
       });
@@ -535,9 +542,7 @@ function mountAttachmentPanel() {
     // recreate them from matching filenames or read bytes in the review UI.
     moves.replaceChildren(...files.slice(1).map((item, before) => {
       const at = before + 1, neighbor = files[before];
-      const choice = document.createElement('button');
-      choice.type = 'button';
-      choice.textContent = '上移' + label(item, at);
+      const choice = choiceFor('上移', item, at);
       choice.addEventListener('click', () => {
         if (!stillCurrent(choice, item, at) || files[before] !== neighbor) return;
         pendingPicker = null;
@@ -549,9 +554,7 @@ function mountAttachmentPanel() {
       return choice;
     }));
     options.replaceChildren(...files.map((item, index) => {
-      const choice = document.createElement('button');
-      choice.type = 'button';
-      choice.textContent = '移除' + label(item, index);
+      const choice = choiceFor('移除', item, index);
       choice.addEventListener('click', () => {
         if (!stillCurrent(choice, item, index)) return;
         pendingPicker = null;

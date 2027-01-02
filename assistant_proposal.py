@@ -362,6 +362,12 @@ def _clock_tail(clock, day=None):
     if SUBMINUTE_CLOCK.match(clock.string, clock.start()):
         return "", "", "minute_precision_required"
     raw = clock.string[clock.end():]
+    # 十来分 and 二十几分钟 are estimates. Do not save their numeric
+    # prefix as an exact clock and move the rest into the task. Require
+    # an adjacent bare minute number: “三点十分来分配座位” stays literal.
+    if (clock.re is O_CLOCK and re.fullmatch(NUMBER, clock[2] or "")
+            and raw.startswith(("来分", "几分"))):
+        return "", "", "single_time_required"
     # 三点钟 is an exact spoken hour, but 三点钟楼集合 names a place.
     # Consume 钟 only at a visible boundary or before a clock qualifier;
     # then use the normal ambiguity checks (三点钟左右 is not 15:00).

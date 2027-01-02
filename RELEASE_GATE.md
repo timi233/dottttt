@@ -4,15 +4,17 @@
 
 ## 当前候选：能否交付
 
-**仍不能正式交付。** [R239 候选](https://github.com/timi233/dottttt/commit/abf118f5e9c7f8960e29d2f2e17cf57df67ce3b9) 托管验收已终结（北京时间 2027-01-02）。四平台普通回归零失败，原百分号证据冲突消除；Windows 安装组会话仍有旧 5 秒门槛超时。不能认定全部 CI 通过。
+**仍不能正式交付。** [R240 候选](https://github.com/timi233/dottttt/commit/7e2824a113751071a056e954e8338dc53500f5da) 托管验收已终结（北京时间 2027-01-02）。四平台普通回归零失败，Windows 安装组与双 Linux 开发包通过；仍不能认定全部 CI 通过。
 
 | 平台 | 已核实 | 仍不能据此认定 |
 | --- | --- | --- |
-| Ubuntu、Arch x86_64 | [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/53251869749/job/164910778022) 2680 通过、381 条件跳过；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/53251869749/job/164910777994) 2617 通过、444 条件跳过。开发包 [Ubuntu](https://github.com/timi233/dottttt/actions/runs/53251869756/job/164910777584) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53251869756/job/164910777910) 各 202/202。 | 两 Unix 后续取消；开发包不等同签名发行或独立实体机验收。 |
-| Windows x64 | [安装组](https://github.com/timi233/dottttt/actions/runs/53251869740/job/164910777538) Edge 32/32、手机 40/40、会话 9/10、Word 3/3；首条回复 3812ms。[普通源码](https://github.com/timi233/dottttt/actions/runs/53251869740/job/164910777783) 3223 项、2043 通过、1180 条件跳过、0 失败。 | 旧首写候选保护仍拒绝；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户。会话创建原 5 秒门槛未通过。 |
-| macOS Apple silicon | [R239 冻结包](https://github.com/timi233/dottttt/actions/runs/53251869826/job/164910778135) 持有 FD 源端 4/4，实际 Aqua 选择器 rc=22, posted=0。[R239 普通源码](https://github.com/timi233/dottttt/actions/runs/53251869749/job/164910777669) 3208 项、2409 通过、799 条件跳过、0 失败。 | 无真实 Aqua 目录选择归档证据，无签名公证分发验收。 |
+| Ubuntu、Arch x86_64 | [Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/53259228555/job/164934165622) 2682 通过、382 条件跳过；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/53259228555/job/164934165628) 2619 通过、445 条件跳过。两平台安装子套件均44项、9条件跳过、0失败。开发包 [Ubuntu](https://github.com/timi233/dottttt/actions/runs/53259228675/job/164934165100) 与 [Arch](https://github.com/timi233/dottttt/actions/runs/53259228675/job/164934165399) 各 202/202。 | 两 Unix 后续取消；开发包不等同签名发行或独立实体机验收。 |
+| Windows x64 | [安装组](https://github.com/timi233/dottttt/actions/runs/53259228534/job/164934164987) Edge 32/32、手机 40/40、会话 10/10、Word 3/3；首条回复 2531ms。[普通源码](https://github.com/timi233/dottttt/actions/runs/53259228534/job/164934165326) 3226 项、2045 通过、1181 条件跳过、0 失败。 | 旧首写候选保护仍拒绝；workspace_not_proved。托管 Windows Server 管理员不等于 Win11 标准用户。历史 5 秒超时根因未确认。 |
+| macOS Apple silicon | [R240 冻结包](https://github.com/timi233/dottttt/actions/runs/53259228504/job/164934164937) 持有 FD 源端 4/4，实际 Aqua 选择器 rc=22, posted=0。[R240 普通源码](https://github.com/timi233/dottttt/actions/runs/53259228555/job/164934165350) 3211 项、2411 通过、800 条件跳过、0 失败。 | 后续取消；无真实 Aqua 目录选择归档证据，无签名公证分发验收。 |
 
-R239 安装组同名旧会话不能当新建回执的用例在原 4984ms 等待预算内仍显示等待确认；服务端处理/分派/存储进入 47ms，断言时原 COMMIT 已等待 3750ms，之后返回 5422ms，采样线程 CPU 为 0us。没有相关联的同实例磁盘、锁所有权或调度因果证据。保留原 5 秒、不降低持久性和授权门槛；其他用例通过不构成根因证明。
+R239 安装组同名旧会话不能当新建回执的用例在原 4984ms 等待预算内仍显示等待确认；服务端处理/分派/存储进入 47ms，断言时原 COMMIT 已等待 3750ms，之后返回 5422ms，采样线程 CPU 为 0us。没有相关联的同实例磁盘、锁所有权或调度因果证据。R240 原用例通过并不证明根因解决；保留原 5 秒、不降低持久性和授权门槛。
+
+R241 开发候选：六项实际场景修复。附件明确问含税、未税、不含税报价中哪份最贵或最便宜时，仅比较该原文字段、明确同币种，不计算税额或汇率；Linux 桌面会话查找可复制当前核对的完整编号、标题和时间，不进入会话；Web 新跟进事项及下一步不能只含不可见排版字符，纠正前不发请求，保留实际多语言文字；手机文件纠错按钮的阿拉伯语文件名按原文字方向显示，顺序、名称、字节数和草稿不变；口述“十来分”“二十几分钟”先澄清而不保存近似假精确时间；两份 Word 完整“先…再…”命令按明确字段生成，条件句及其他动作不推断。合并定向及相关 36/36（HTTP/语义30、实际Tk2、实际WebKit4），手机状态机27/27。另 Linux Tk 会话查找全模块20/22，旧焦点两项失败在精确 R240 未修改基线上同样复现，不计为通过、未降低断言时限。均为隔离合成资料，无真机、模型、授权或时限变更，待托管回归。
 
 R240 开发候选：六项独立实际场景修补。未税及含税报价字段不再以公斤、件数或比例作金额比较，原 R148 混合百分号拒绝金标保持；Linux 桌面在 144 DPI 小窗口保留五行记忆正文和选中行；Web 外观不可区分的含零宽字符会话标题显示独立编号，原文和搜索不变；手机附件清单聚焦全选仅在有序文件名范围，不清空草稿、不读取原件；周末改期要求明确周六或周日而非保留旧闹钟；两种语序的 Word 核对完整引用字段后可接“字段”一词，仍输出确切两份文件。合并定向及相邻 27/27（HTTP/语义 22、实际 Tk 2、实际 WebKit 3），手机状态机 27/27。均为隔离合成资料，无真机、模型、授权或时限变更，待托管回归。
 

@@ -32,6 +32,17 @@ class MinutesPast(unittest.TestCase):
                 self.assertEqual((p["status"], p.get("reason")), ("clarify", reason))
                 self.assertNotIn("payload", p)
 
+    def test_approximate_spoken_minutes_are_not_an_exact_alarm(self):
+        for clock in ("三点十来分", "三点二十几分钟", "三点零几分", "３点２０来分钟"):
+            with self.subTest(clock=clock):
+                p = self.parse("提醒我明天下午" + clock + "取书")
+                self.assertEqual((p["status"], p.get("reason")), ("clarify", "single_time_required"))
+                self.assertNotIn("payload", p)
+        for clock, task in (("三点十分", "来分配座位"), ("三点", "来分发讲义"),
+                            ("三点十五分，", "核对十来分钟的录音")):
+            with self.subTest(task=task):
+                self.assertEqual(self.parse("提醒我明天下午" + clock + task)["payload"]["text"], task)
+
     def test_literal_task_start_is_not_consumed(self):
         for separator, task in (("", "过安检"), ("，", "过十分拥挤的闸口"), ("", "过几道检查关")):
             with self.subTest(task=task):
@@ -51,6 +62,9 @@ class MinutesPast(unittest.TestCase):
                 route = f"{BASE}/threads/{thread}/proposals"
                 def post(text):
                     return call(port, route, {"text": "提醒我2095-04-11下午三点" + text + "核对样品", "timezone": "+08:00"})
+                for vague in ("十来分钟", "二十几分"):
+                    self.assertEqual(post(vague).get("reason"), "single_time_required")
+                self.assertEqual(call(port, route)["proposals"], [])
                 p = post("过十分钟")["proposal"]
                 self.assertEqual((p["payload"]["text"], p["preview_local_time"]),
                                  ("核对样品", "2095-04-11T15:10:00+08:00"))

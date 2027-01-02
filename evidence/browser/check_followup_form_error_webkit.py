@@ -8,6 +8,40 @@ from server import Handler
 class FollowupFormError(unittest.TestCase):
     setUp = fixture.DashboardPollWebKit.setUp
 
+    def test_only_formatting_is_not_a_readable_plan_but_mixed_text_is_preserved(self):
+        b,store=self.b,self.srv.assistant.store
+        b.act("""$('followupPanel').open=true;
+            window.fillF=(id,v)=>{const f=$(id);f.value=v;f.dispatchEvent(new Event('input',{bubbles:true}));};
+            window.sendF=()=>$('followupForm').querySelector('button[type=submit]').click();
+            window.emptyTitle='\\u200b\\u2060',emptyStep='\\u2067 \\ufe0f\\u2069';
+            window.titleF='联络👩‍💻',stepF='确认 می‌روم 的拼写';
+            fillF('followText',emptyTitle);fillF('followStep',emptyStep);""")
+        old=Handler.reply
+        posts=[]
+        def observe(h,status,body,html=False):
+            if h.server is self.srv and h.command=='POST':posts.append((h.path,status))
+            return old(h,status,body,html)
+        with patch.object(Handler,'reply',observe):
+            for field,expr,correct in (('followText','emptyTitle','titleF'),('followStep','emptyStep','stepF')):
+                b.act('sendF()')
+                b.expect("$('followupForm').querySelector('[aria-invalid=true]')||"
+                         "$('followups').querySelector('[data-followup-id]')",
+                         'no field correction or saved row')
+                self.assertEqual(posts,[],field+' must be corrected locally before any POST')
+                b.expect(f"document.activeElement===$('{field}')&&$('{field}').value==={expr}&&"
+                         f"$('{field}').getAttribute('aria-invalid')==='true'&&"
+                         f"!$('{field}Error').hidden&&$('{field}Error').textContent.includes('可见')",
+                         'format-only '+field+' was accepted as a readable follow-up')
+                self.assertEqual(store.followups(),[])
+                self.assertEqual(store.reminders(),[])
+                b.act(f"fillF('{field}',{correct})")
+            b.act('sendF()')
+            b.expect("$('followups').textContent.includes(stepF)", 'corrected explicit save not visible')
+            self.assertEqual(posts,[('/api/assistant/followups',200)])
+            row,=store.followups()
+            self.assertEqual((row['text'],row['next_step'],row['due_at']),('联络👩‍💻','确认 می‌روم 的拼写',None))
+            self.assertEqual(store.reminders(),[])
+
     def test_fix_the_three_fields_then_record_without_a_reminder(self):
         b = self.b
         b.act("""$('followupPanel').open=true;
